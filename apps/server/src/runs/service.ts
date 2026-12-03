@@ -155,9 +155,13 @@ export async function createRun(db: Db, input: NewRun): Promise<Run> {
   try {
     return await insertRun(db, input);
   } catch (error) {
-    // El índice único de la base es quien garantiza una sola ejecución activa por hilo.
+    // El índice único de la base garantiza una sola ejecución activa por hilo y por agente.
     if (input.slack !== undefined && isUniqueViolation(error)) {
-      throw new HttpError(409, 'conflict', 'Ya hay una ejecución en curso en este hilo');
+      throw new HttpError(
+        409,
+        'conflict',
+        'Este agente ya tiene una ejecución en curso en este hilo',
+      );
     }
     throw error;
   }

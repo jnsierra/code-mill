@@ -16,7 +16,7 @@ Al cerrar una fase: llena sus "Notas de cierre" y cambia su estado en esta tabla
 | 7 | [07-sandbox-motores.md](07-sandbox-motores.md) | Ejecuciones reales con Claude Code y Codex | Terminada |
 | 8 | [08-ejecuciones-panel.md](08-ejecuciones-panel.md) | Lanzar, ver en vivo y cancelar desde el panel | Terminada |
 | 9 | [09-slack.md](09-slack.md) | Lanzar desde Slack con la app existente | Terminada |
-| 10 | [10-segundo-agente.md](10-segundo-agente.md) | `agente-question` y `agente-fabric` separados | Pendiente |
+| 10 | [10-segundo-agente.md](10-segundo-agente.md) | `agente-question` y `agente-fabric` separados | Terminada |
 | 11 | [11-linux-aws.md](11-linux-aws.md) | Despliegue en el Linux de destino | Pendiente |
 
 Después de la fase 11 se definen, cada uno como fase nueva, el comportamiento de `agente-question` (investigación y pruebas e2e con video) y de `agente-fabric` (ciclo de desarrollo hasta pull request).

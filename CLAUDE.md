@@ -49,7 +49,7 @@ TypeScript, Node 22, pnpm workspaces, Fastify, Postgres 17 con Drizzle, Zod, Bol
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
-3. Solo usuarios y canales permitidos lanzan ejecuciones; una ejecución activa por hilo de Slack; concurrencia global limitada.
+3. Solo usuarios y canales permitidos lanzan ejecuciones; una ejecución activa por hilo de Slack y por agente; concurrencia global limitada.
 4. Cada ejecución registra la versión exacta del agente y de las skills que usó.
 5. Los secretos se guardan cifrados, nunca se devuelven completos por la API y no entran al sandbox. Las credenciales de los motores las inyecta el proxy de `sbx` desde el host.
 6. Toda ejecución tiene tiempo máximo; al terminar o fallar, su sandbox se elimina.
@@ -186,6 +186,8 @@ Todo vive en `apps/server/src/slack/`. `handler.ts` decide qué hacer con un eve
 `SlackManager` mantiene un listener por agente activo con sus dos tokens. Toda ruta que cambie un agente o el valor de un secreto termina con `void slack?.sync()`.
 
 Slack entrega cada mención dos veces (`message` y `app_mention`, con `event_id` distintos): al tocar el manejador, comprueba que sigue creando una sola ejecución. El texto de Slack solo se compara con la palabra de cancelar o se guarda como instrucción.
+
+En un hilo pueden trabajar varios agentes a la vez: cada listener decide mirando solo las ejecuciones de su agente. Dar de alta un agente no requiere código; los pasos están en `docs/alta-de-agente.md`.
 
 El final se publica por sondeo de `runs.slack_reported_at`, no por un aviso del servicio de ejecuciones. Los enlaces usan `PANEL_URL`.
 

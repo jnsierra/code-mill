@@ -95,19 +95,23 @@ describe('restricciones de la base', () => {
       .returning();
   }
 
-  describe('una sola ejecución activa por hilo de Slack', () => {
+  describe('una sola ejecución activa por hilo de Slack y por agente', () => {
     it('rechaza la segunda ejecución activa en el mismo hilo', async () => {
       const thread = newThread();
       await slackRun(thread);
 
-      expect(await violatedConstraint(slackRun(thread))).toBe('runs_one_active_per_slack_thread');
+      expect(await violatedConstraint(slackRun(thread))).toBe(
+        'runs_one_active_per_slack_thread_agent',
+      );
     });
 
     it.each(ACTIVE_RUN_STATUSES)('el estado %s ocupa el hilo', async (status) => {
       const thread = newThread();
       await slackRun(thread, status);
 
-      expect(await violatedConstraint(slackRun(thread))).toBe('runs_one_active_per_slack_thread');
+      expect(await violatedConstraint(slackRun(thread))).toBe(
+        'runs_one_active_per_slack_thread_agent',
+      );
     });
 
     it.each(TERMINAL_RUN_STATUSES)('el estado %s libera el hilo', async (status) => {
@@ -130,7 +134,7 @@ describe('restricciones de la base', () => {
         .update(runs)
         .set({ status: 'running' })
         .where(eq(runs.id, first.id));
-      expect(await violatedConstraint(reactivate)).toBe('runs_one_active_per_slack_thread');
+      expect(await violatedConstraint(reactivate)).toBe('runs_one_active_per_slack_thread_agent');
     });
 
     it('hilos distintos y canales distintos no se estorban', async () => {

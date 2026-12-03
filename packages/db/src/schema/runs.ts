@@ -75,9 +75,9 @@ export const runs = pgTable(
       columns: [t.agentId, t.agentVersionId],
       foreignColumns: [agentVersions.agentId, agentVersions.id],
     }).onDelete('restrict'),
-    // Regla 3: una sola ejecución activa por hilo de Slack.
-    uniqueIndex('runs_one_active_per_slack_thread')
-      .on(t.slackChannelId, t.slackThreadTs)
+    // Regla 3: una sola ejecución activa por hilo de Slack y por agente.
+    uniqueIndex('runs_one_active_per_slack_thread_agent')
+      .on(t.slackChannelId, t.slackThreadTs, t.agentId)
       .where(sql`${t.slackThreadTs} is not null and ${t.status} in (${activeStatuses})`),
     check(
       'runs_slack_thread_complete',

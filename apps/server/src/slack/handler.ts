@@ -115,18 +115,30 @@ export async function handleSlackEvent(
   }
 
   const threadTs = event.thread_ts ?? event.ts;
+  const inThread = and(eq(runs.slackChannelId, event.channel), eq(runs.slackThreadTs, threadTs));
+  // En un hilo pueden trabajar varios agentes; cada uno responde solo por sus ejecuciones.
   const [latest] = await db
-    .select({ id: runs.id, agentId: runs.agentId, status: runs.status })
+    .select({ agentId: runs.agentId })
     .from(runs)
-    .where(and(eq(runs.slackChannelId, event.channel), eq(runs.slackThreadTs, threadTs)))
+    .where(inThread)
     .orderBy(desc(runs.createdAt))
     .limit(1);
-  const active = latest !== undefined && !isTerminalRunStatus(latest.status) ? latest : undefined;
+  const [own] = await db
+    .select({ id: runs.id, status: runs.status })
+    .from(runs)
+    .where(and(inThread, eq(runs.agentId, agentId)))
+    .orderBy(desc(runs.createdAt))
+    .limit(1);
+  const active = own !== undefined && !isTerminalRunStatus(own.status) ? own : undefined;
+  const request = slackRequestText(rawText, botUserId);
 
-  // Una respuesta sin mención sigue la conversación con el agente que atendió el hilo la última
-  // vez. Si ese no es este agente, el evento le corresponde a la app del otro.
-  if (event.type === 'message' && latest?.agentId !== agentId) {
-    return { result: 'ignored', reason: 'thread_of_another_agent' };
+  if (event.type === 'message') {
+    const cancelsOwn = active !== undefined && isSlackCancelText(request);
+    // Una respuesta sin mención sigue la conversación con el agente que atendió el hilo la
+    // última vez; a los demás solo les concierne si es la orden de cancelar lo suyo.
+    if (!cancelsOwn && latest?.agentId !== agentId) {
+      return { result: 'ignored', reason: 'thread_of_another_agent' };
+    }
   }
 
   const reply = (text: string) =>
@@ -135,8 +147,6 @@ export async function handleSlackEvent(
       threadTs,
       text: `${SLACK_STATUS_PREFIX} ${text}`,
     });
-  const request = slackRequestText(rawText, botUserId);
-
   if (isSlackCancelText(request)) {
     if (!active) {
       await reply('No hay ninguna ejecución en curso en este hilo.');
@@ -151,7 +161,7 @@ export async function handleSlackEvent(
     // Sin mención, la gente puede estar conversando en el hilo: no se interrumpe.
     if (event.type === 'app_mention') {
       await reply(
-        `Ya hay una ejecución en curso en este hilo: ${runUrl(context.panelUrl, active.id)}\n` +
+        `Ya tengo una ejecución en curso en este hilo: ${runUrl(context.panelUrl, active.id)}\n` +
           'Espera a que termine o responde `cancelar` para detenerla.',
       );
     }
@@ -188,7 +198,7 @@ export async function handleSlackEvent(
     runId = run.id;
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;
-    // Agente o proyecto inactivos, u otra ejecución que ganó la carrera por el hilo.
+    // Agente o proyecto inactivos, u otra ejecución suya que ganó la carrera por el hilo.
     await reply(`No pude crear la ejecución: ${error.message}.`);
     return { result: 'rejected', reason: error.message };
   }

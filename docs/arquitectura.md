@@ -124,7 +124,7 @@ docker-compose.yml, Dockerfile, CLAUDE.md, AGENTS.md
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
-3. Solo usuarios y canales permitidos lanzan ejecuciones; una ejecución activa por hilo; concurrencia global limitada.
+3. Solo usuarios y canales permitidos lanzan ejecuciones; una ejecución activa por hilo y por agente; concurrencia global limitada.
 4. Agentes y skills son datos versionados; cada ejecución registra las versiones exactas que usó.
 5. Los secretos se guardan cifrados, nunca se devuelven completos por la API y no entran al sandbox.
 6. Toda ejecución tiene tiempo máximo; al terminar o fallar, su sandbox se elimina.

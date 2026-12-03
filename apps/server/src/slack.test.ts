@@ -387,7 +387,7 @@ describe('respuestas en el hilo', () => {
       envelope(reply, { type: 'app_mention', text: `<@${BOT}> ¿y esto?` }, 'Ev0MENCION03'),
     );
     expect(mentioned).toEqual({ result: 'busy', runId: active?.id });
-    expect(slack.posts[0]?.text).toContain('Ya hay una ejecución en curso en este hilo');
+    expect(slack.posts[0]?.text).toContain('Ya tengo una ejecución en curso en este hilo');
     expect(slack.posts[0]?.text).toContain(`${PANEL}/ejecuciones/${active?.id}`);
     expect(await threadRuns()).toHaveLength(1);
   });
@@ -442,6 +442,112 @@ describe('respuestas en el hilo', () => {
     expect(own.result).toBe('created');
     const all = await threadRuns();
     expect(all.map((run) => run.agentId)).toEqual([agentId, agentId]);
+  });
+});
+
+describe('dos agentes en un mismo hilo', () => {
+  const FABRIC_BOT = 'U0FABRIC01';
+  const fabric = () => handler({ agentId: otherAgentId, botUserId: FABRIC_BOT });
+  const both = `<@${BOT}> <@${FABRIC_BOT}> revisen el README`;
+
+  /** Un mensaje que menciona a los dos llega a cada app como su propio `app_mention`. */
+  async function mentionBoth() {
+    const first = await handleSlackEvent(handler(), envelope(mention, { text: both }));
+    const second = await handleSlackEvent(
+      fabric(),
+      envelope(mention, { text: both }, 'Ev0FABRIC001'),
+    );
+    return [first, second] as const;
+  }
+
+  it('mencionar a los dos crea una ejecución por agente, a la vez', async () => {
+    const [first, second] = await mentionBoth();
+    expect(first.result).toBe('created');
+    expect(second.result).toBe('created');
+    const all = await threadRuns();
+    expect(all.map((run) => run.agentId).sort()).toEqual([agentId, otherAgentId].sort());
+    expect(all.every((run) => run.status === 'queued')).toBe(true);
+    // A cada uno le llega el pedido sin su propia mención; la del otro se conserva.
+    const instructions = Object.fromEntries(all.map((run) => [run.agentId, run.instruction]));
+    expect(instructions[agentId]).toBe(`<@${FABRIC_BOT}> revisen el README`);
+    expect(instructions[otherAgentId]).toBe(`<@${BOT}> revisen el README`);
+  });
+
+  it('cada agente sigue limitado a una ejecución activa por hilo', async () => {
+    await mentionBoth();
+    slack.posts = [];
+    const again = await handleSlackEvent(
+      fabric(),
+      envelope(reply, { type: 'app_mention', text: `<@${FABRIC_BOT}> otra cosa` }, 'Ev0FABRIC002'),
+    );
+    expect(again.result).toBe('busy');
+    expect(slack.posts[0]?.text).toContain('Ya tengo una ejecución en curso');
+    expect(await threadRuns()).toHaveLength(2);
+  });
+
+  it('la base rechaza una segunda ejecución activa del mismo agente en el hilo', async () => {
+    await mentionBoth();
+    const [existing] = await threadRuns();
+    if (!existing) throw new Error('sin ejecución');
+    await expect(
+      ctx.database.db.insert(runs).values({
+        agentId: existing.agentId,
+        agentVersionId: existing.agentVersionId,
+        projectId,
+        origin: 'slack',
+        instruction: 'duplicada',
+        slackChannelId: CHANNEL,
+        slackThreadTs: '1796321000.000100',
+        slackUserId: USER,
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('"cancelar" sin mención cancela las de los dos; con mención, solo la de ese agente', async () => {
+    await mentionBoth();
+    const plainA = await handleSlackEvent(handler(), envelope(reply, { text: 'cancelar' }));
+    const plainB = await handleSlackEvent(
+      fabric(),
+      envelope(reply, { text: 'cancelar' }, 'Ev0FABRIC003'),
+    );
+    expect(plainA.result).toBe('cancel_requested');
+    expect(plainB.result).toBe('cancel_requested');
+    expect((await threadRuns()).map((run) => run.status)).toEqual(['cancelled', 'cancelled']);
+
+    await ctx.database.db.delete(runs);
+    await ctx.database.db.delete(slackEvents);
+    await mentionBoth();
+    const onlyFabric = await handleSlackEvent(
+      fabric(),
+      envelope(reply, { type: 'app_mention', text: `<@${FABRIC_BOT}> cancelar` }, 'Ev0FABRIC004'),
+    );
+    expect(onlyFabric.result).toBe('cancel_requested');
+    const status = Object.fromEntries((await threadRuns()).map((run) => [run.agentId, run.status]));
+    expect(status[otherAgentId]).toBe('cancelled');
+    expect(status[agentId]).toBe('queued');
+  });
+
+  it('una respuesta sin mención es para el agente que atendió el hilo la última vez', async () => {
+    await handleSlackEvent(handler(), envelope(mention));
+    const [first] = await threadRuns();
+    await finishRun(first?.id ?? '', 'succeeded');
+    await handleSlackEvent(
+      fabric(),
+      envelope(reply, { type: 'app_mention', text: `<@${FABRIC_BOT}> ahora tú` }, 'Ev0FABRIC005'),
+    );
+    const [, second] = await threadRuns();
+    await finishRun(second?.id ?? '', 'succeeded');
+
+    const toQuestion = await handleSlackEvent(
+      handler(),
+      envelope(reply, { ts: '1796321200.000500' }, 'Ev0SEGUIR001'),
+    );
+    const toFabric = await handleSlackEvent(
+      fabric(),
+      envelope(reply, { ts: '1796321200.000500' }, 'Ev0SEGUIR002'),
+    );
+    expect(toQuestion).toEqual({ result: 'ignored', reason: 'thread_of_another_agent' });
+    expect(toFabric.result).toBe('created');
   });
 });
 

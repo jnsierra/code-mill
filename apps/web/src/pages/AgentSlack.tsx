@@ -66,8 +66,9 @@ export function SlackAssistant({ agentName }: { agentName: string }) {
       <ol className="steps">
         <li>
           Abre <span className="mono">api.slack.com/apps</span> → <em>Create New App</em> →{' '}
-          <em>From a manifest</em>, elige el espacio de trabajo, pasa a la pestaña JSON y pega este
-          manifiesto:
+          <em>Paste a manifest</em> (antes <em>From a manifest</em>), elige el espacio de trabajo y
+          pega este manifiesto en la pestaña JSON. Si la app ya existe, pégalo en su página{' '}
+          <em>App Manifest</em> y reinstálala cuando Slack lo pida:
           <pre className="event-text mono">{manifest}</pre>
           <button
             type="button"

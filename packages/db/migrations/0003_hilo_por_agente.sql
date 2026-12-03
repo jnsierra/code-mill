@@ -1,0 +1,2 @@
+DROP INDEX "runs_one_active_per_slack_thread";--> statement-breakpoint
+CREATE UNIQUE INDEX "runs_one_active_per_slack_thread_agent" ON "runs" USING btree ("slack_channel_id","slack_thread_ts","agent_id") WHERE "runs"."slack_thread_ts" is not null and "runs"."status" in ('queued', 'preparing', 'running', 'cancelling');
