@@ -99,7 +99,7 @@ Los comandos exactos, las rutas de skills y las medidas de capacidad están en l
 | Slack | Bolt for JS en Socket Mode, una instancia por agente |
 | Panel | React + Vite + TanStack Query, servido por el contenedor `app` |
 | Validación | Zod, compartido entre API, panel y runner |
-| Autenticación | Usuario y contraseña (argon2) con cookie de sesión; inicio con Slack más adelante |
+| Autenticación | Correo y contraseña (argon2id) con cookie de sesión `HttpOnly` y token CSRF; roles aplicados en un único punto de la API; inicio con Slack más adelante |
 | Sandbox | Docker Sandboxes (`sbx`) detrás de la interfaz `SandboxDriver` |
 | Despliegue | `docker compose` (servicios `app` y `db`); runner con launchd en Mac y systemd en Linux |
 | Pruebas | Vitest |

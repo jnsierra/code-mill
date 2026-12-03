@@ -8,6 +8,9 @@
       "@code-mill/source": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./testing": {
+      "@code-mill/source": "./src/testing.ts"
     }
   },
   "files": [

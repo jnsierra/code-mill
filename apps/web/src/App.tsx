@@ -1,28 +1,98 @@
-import { useQuery } from '@tanstack/react-query';
-import { fetchHealth } from './health.js';
+import { PANEL_SECTIONS, roleAtLeast, sectionsForRole, type PanelSection } from '@code-mill/core';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, type ReactNode } from 'react';
+import { Navigate, Route, Routes } from 'react-router';
+import { errorMessage } from './api.js';
+import { Layout } from './Layout.js';
+import { LoginPage } from './LoginPage.js';
+import { EmptyPage } from './pages/EmptyPage.js';
+import { Message } from './pages/Message.js';
+import { UsersPage } from './pages/UsersPage.js';
+import { CurrentUserProvider, endSession, useCurrentUser, useSessionQuery } from './session.js';
+
+/** Pantallas con contenido. Las demás son páginas vacías hasta que llegue su fase. */
+const PAGES: Partial<Record<PanelSection['path'], ReactNode>> = {
+  usuarios: <UsersPage />,
+};
 
 export function App() {
-  const health = useQuery({ queryKey: ['health'], queryFn: fetchHealth, refetchInterval: 5000 });
+  const session = useSessionQuery();
+  const client = useQueryClient();
+
+  // Al llegar la hora de vencimiento se sale del panel, aunque no haya ninguna petición en curso.
+  const expiresAt = session.data?.expiresAt.getTime();
+  useEffect(() => {
+    if (expiresAt === undefined) return;
+    const timer = setTimeout(
+      () => {
+        endSession(client, 'expired');
+      },
+      Math.min(Math.max(expiresAt - Date.now(), 0), 2_000_000_000),
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [client, expiresAt]);
+
+  if (session.isPending) return <p className="splash">Cargando…</p>;
+  if (session.isError) {
+    return (
+      <div className="splash">
+        <p role="alert">{errorMessage(session.error)}</p>
+        <button type="button" onClick={() => void session.refetch()}>
+          Reintentar
+        </button>
+      </div>
+    );
+  }
+  if (session.data === null) return <LoginPage />;
 
   return (
-    <main style={{ fontFamily: 'system-ui, sans-serif', margin: '4rem auto', maxWidth: '32rem' }}>
-      <h1>code-mill</h1>
-      <p>Panel de administración. Todavía no hay nada que administrar.</p>
-      <p>
-        Servidor: <strong>{serverLabel(health.isPending, health.isError)}</strong>
-        <br />
-        Base de datos: <strong>{databaseLabel(health.data?.db)}</strong>
-      </p>
-    </main>
+    <CurrentUserProvider value={session.data.user}>
+      <PanelRoutes />
+    </CurrentUserProvider>
   );
 }
 
-function serverLabel(isPending: boolean, isError: boolean): string {
-  if (isPending) return 'comprobando…';
-  return isError ? 'sin respuesta' : 'en línea';
+function PanelRoutes() {
+  const user = useCurrentUser();
+  const home = sectionsForRole(user.role)[0]?.path ?? 'tablero';
+
+  return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<Navigate to={`/${home}`} replace />} />
+        {PANEL_SECTIONS.map((section) => (
+          <Route
+            key={section.path}
+            path={section.path}
+            element={
+              <RequireRole section={section}>
+                {PAGES[section.path] ?? <EmptyPage title={section.label} />}
+              </RequireRole>
+            }
+          />
+        ))}
+        <Route
+          path="*"
+          element={
+            <Message title="Página no encontrada">Esa dirección no existe en el panel.</Message>
+          }
+        />
+      </Route>
+    </Routes>
+  );
 }
 
-function databaseLabel(db: 'up' | 'down' | undefined): string {
-  if (db === undefined) return 'desconocida';
-  return db === 'up' ? 'conectada' : 'sin conexión';
+/** Solo evita mostrar la pantalla; quien impide la acción es la API. */
+function RequireRole({ section, children }: { section: PanelSection; children: ReactNode }) {
+  const user = useCurrentUser();
+  if (!roleAtLeast(user.role, section.minRole)) {
+    return (
+      <Message title="Sin permiso">
+        Tu rol ({user.role}) no puede ver {section.label}. Pídele acceso a un administrador.
+      </Message>
+    );
+  }
+  return children;
 }

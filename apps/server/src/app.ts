@@ -1,20 +1,77 @@
+import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import type { HealthResponse } from '@code-mill/core';
+import type { ApiError, HealthResponse } from '@code-mill/core';
+import type { Db } from '@code-mill/db';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import { ZodError } from 'zod';
+import { installAccessControl } from './auth/access-control.js';
+import { LoginThrottle } from './auth/login-throttle.js';
+import { HttpError } from './http-error.js';
+import { registerAuthRoutes } from './routes/auth.js';
+import { registerUserRoutes } from './routes/users.js';
 
 export interface AppOptions {
+  db: Db;
   /** Resuelve si la base responde; rechaza si no. */
   pingDatabase: () => Promise<void>;
   /** Carpeta con el build del panel. Si falta, no se sirven archivos estáticos. */
   webDist?: string | undefined;
+  /** Cuánto dura una sesión desde que se inicia. */
+  sessionTtlMs?: number;
+  /** Límite de intentos de inicio de sesión; las pruebas pasan el suyo. */
+  loginThrottle?: LoginThrottle;
   logger?: FastifyServerOptions['logger'];
 }
+
+export const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 /** Rutas que nunca caen en el `index.html` del panel. */
 const API_PREFIXES = ['/api', '/health'];
 
+function isApiUrl(url: string): boolean {
+  const path = url.split('?')[0] ?? '';
+  return API_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+}
+
 export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false });
+
+  app.addHook('onSend', async (request, reply) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+    reply.header('referrer-policy', 'same-origin');
+    if (isApiUrl(request.url)) reply.header('cache-control', 'no-store');
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof HttpError) {
+      return reply
+        .code(error.statusCode)
+        .headers(error.headers)
+        .send({ error: error.message, code: error.code } satisfies ApiError);
+    }
+    if (error instanceof ZodError) {
+      const first = error.issues[0];
+      const where = first && first.path.length > 0 ? `${first.path.join('.')}: ` : '';
+      return reply.code(400).send({
+        error: `Datos inválidos. ${where}${first?.message ?? ''}`.trim(),
+        code: 'invalid_request',
+      } satisfies ApiError);
+    }
+    const statusCode = (error as { statusCode?: unknown }).statusCode;
+    if (typeof statusCode === 'number' && statusCode >= 400 && statusCode < 500) {
+      // Errores del propio Fastify: JSON mal formado, tipo de contenido no admitido, cuerpo enorme.
+      return reply
+        .code(statusCode)
+        .send({ error: 'Petición inválida', code: 'invalid_request' } satisfies ApiError);
+    }
+    request.log.error({ err: error }, 'error no controlado');
+    return reply.code(500).send({ error: 'Error interno', code: 'internal' } satisfies ApiError);
+  });
+
+  await app.register(fastifyCookie);
+  // Antes de cualquier ruta: toda ruta de /api pasa por este control.
+  installAccessControl(app, options.db);
 
   app.get('/health', async (request, reply): Promise<HealthResponse> => {
     try {
@@ -27,19 +84,24 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     }
   });
 
+  registerAuthRoutes(app, {
+    db: options.db,
+    throttle: options.loginThrottle ?? new LoginThrottle(),
+    sessionTtlMs: options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS,
+  });
+  registerUserRoutes(app, options.db);
+
   if (options.webDist !== undefined) {
     await app.register(fastifyStatic, { root: options.webDist });
-
-    // El panel es una SPA: cualquier ruta de navegación desconocida devuelve index.html.
-    app.setNotFoundHandler((request, reply) => {
-      const path = request.url.split('?')[0] ?? '';
-      const isApi = API_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
-      if (request.method !== 'GET' || isApi) {
-        return reply.code(404).send({ error: 'No encontrado' });
-      }
-      return reply.sendFile('index.html');
-    });
   }
+
+  // El panel es una SPA: cualquier ruta de navegación desconocida devuelve index.html.
+  app.setNotFoundHandler((request, reply) => {
+    if (options.webDist === undefined || request.method !== 'GET' || isApiUrl(request.url)) {
+      return reply.code(404).send({ error: 'No encontrado', code: 'not_found' } satisfies ApiError);
+    }
+    return reply.sendFile('index.html');
+  });
 
   return app;
 }

@@ -5,7 +5,9 @@ import {
   seedDatabaseIfEmpty,
 } from '@code-mill/db';
 import { buildApp } from './app.js';
+import { deleteExpiredSessions } from './auth/sessions.js';
 import { loadConfig } from './config.js';
+import { ensureFirstAdmin } from './first-admin.js';
 
 const config = loadConfig();
 
@@ -18,6 +20,8 @@ const database = createDatabase(config.databaseUrl, {
 const app = await buildApp({
   logger: { level: config.logLevel },
   webDist: config.webDist,
+  db: database.db,
+  sessionTtlMs: config.sessionTtlMs,
   pingDatabase: () => database.ping(),
 });
 
@@ -33,6 +37,16 @@ if (config.seedsDir !== undefined) {
     app.log.info({ created: seeded.created }, 'datos iniciales cargados');
   }
 }
+
+const firstAdmin = await ensureFirstAdmin(database.db, config.firstAdmin);
+if (firstAdmin === 'created') {
+  app.log.info('primer administrador creado desde ADMIN_EMAIL');
+} else if (firstAdmin === 'not-configured') {
+  app.log.warn(
+    'no hay usuarios y faltan ADMIN_EMAIL y ADMIN_PASSWORD: nadie puede iniciar sesión en el panel',
+  );
+}
+await deleteExpiredSessions(database.db);
 
 let closing = false;
 async function shutdown(signal: string): Promise<void> {

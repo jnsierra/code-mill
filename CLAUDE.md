@@ -59,7 +59,7 @@ TypeScript, Node 22, pnpm workspaces, Fastify, Postgres 17 con Drizzle, Zod, Bol
 
 ## Comandos
 
-Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión de pnpm la fija `packageManager`. Antes de nada, copia `.env.example` a `.env` y define `POSTGRES_PASSWORD`.
+Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión de pnpm la fija `packageManager`. Antes de nada, copia `.env.example` a `.env` y define `POSTGRES_PASSWORD`, `ADMIN_EMAIL` y `ADMIN_PASSWORD`.
 
 | Para | Comando |
 |---|---|
@@ -86,10 +86,51 @@ Puertos, todos en `127.0.0.1` y configurables en `.env`: **3100** panel y API (`
 
 `pnpm dev` corre el servidor (`tsx watch`, puerto 3100) y Vite (puerto 5173, reenvía `/health` y `/api` al servidor); el panel se abre en `http://localhost:5173`. Usa el mismo puerto 3100 que el contenedor `app`, así que antes hay que detenerlo: `docker compose stop app`.
 
-Las pruebas de `packages/db` corren contra el Postgres de Docker: cada archivo crea una base temporal, le aplica las migraciones y la borra. Usan `DATABASE_URL` del `.env` (o `TEST_DATABASE_URL`).
+Las pruebas de `packages/db` y de `apps/server` corren contra el Postgres de Docker: cada archivo crea una base temporal, le aplica las migraciones y la borra. Usan `DATABASE_URL` del `.env` (o `TEST_DATABASE_URL`).
 
 `app` aplica las migraciones al arrancar y, si la base no tiene proyectos, skills ni agentes, carga `seeds/`. El esquema vive en `packages/db/src/schema/` y cada tabla tiene su esquema Zod en `packages/core/src/entities.ts`; `pnpm typecheck` falla si dejan de coincidir. Las migraciones ya aplicadas no se editan: se genera una nueva.
 
 Los paquetes internos (`@code-mill/core`, `@code-mill/db`) se consumen desde su código fuente en desarrollo, pruebas, lint y typecheck mediante la condición de exports `@code-mill/source`; no hace falta compilarlos antes. Solo los builds y Docker usan `dist/`. Un paquete nuevo debe copiar el `package.json` y los dos `tsconfig` de `packages/core`.
 
 Al agregar un paquete del que dependa el servidor, inclúyelo en las etapas `manifests` y `runtime` del `Dockerfile`. Si una dependencia nueva trae script de instalación, pnpm falla hasta que se apruebe o deniegue en `allowBuilds` de `pnpm-workspace.yaml`.
+
+## Autenticación, roles y auditoría
+
+Variables (en `.env`, documentadas en `.env.example`): `ADMIN_EMAIL` y `ADMIN_PASSWORD` crean el primer administrador al arrancar **solo si no hay ningún usuario** (contraseña de 12 caracteres o más); `SESSION_TTL_HOURS` es la duración de la sesión (12 por defecto). Los usuarios inician sesión con su correo.
+
+`/health` es público. Todo `/api` exige sesión salvo `POST /api/auth/login`.
+
+**Proteger una ruta.** Toda ruta bajo `/api` declara su acceso; si no, el servidor no arranca:
+
+```ts
+app.post('/api/projects', { config: { access: 'admin' } }, async (request) => {
+  const actor = requireAuth(request).user;
+  const body = createProjectRequestSchema.parse(request.body); // un fallo sale como 400
+  ...
+});
+```
+
+`access` es `'public'` o el rol mínimo: `'lector'` (cualquier sesión), `'operador'` o `'admin'`. Los roles son jerárquicos. El único punto de control es `installAccessControl` en `apps/server/src/auth/access-control.ts` (origen, sesión, CSRF y rol); no se comprueban roles dentro de los manejadores. Los errores se lanzan con `HttpError` y salen como `{ error, code }`.
+
+**CSRF.** Toda petición que no sea `GET` necesita la cabecera `X-CSRF-Token`. En el panel la pone `apiRequest` (`apps/web/src/api.ts`); no uses `fetch` directo contra `/api`.
+
+**Auditoría.** Toda ruta que cambie algo llama a `recordAudit` (`apps/server/src/audit.ts`) dentro de la misma transacción:
+
+```ts
+await db.transaction(async (tx) => {
+  const [row] = await tx.insert(projects).values(body).returning();
+  await recordAudit(tx, {
+    actorUserId: actor.id,
+    action: 'project.create', // entidad.verbo
+    entityType: 'project',
+    entityId: row.id,
+    details: { name: row.name },
+  });
+});
+```
+
+Nunca pongas contraseñas, tokens ni identificadores de sesión en `details`; `recordAudit` además descarta las claves que lo parezcan. Las respuestas de usuarios se arman con `publicUserColumns`, que no incluye `password_hash`.
+
+**Panel.** Las pantallas y el rol mínimo para verlas están en `PANEL_SECTIONS` (`packages/core/src/access.ts`); el contenido de cada una se registra en `PAGES` de `apps/web/src/App.tsx`. El panel solo oculta; la API es quien impide.
+
+**Pruebas de API.** `createTestContext()` de `apps/server/src/testing.ts` levanta la aplicación sobre una base temporal y da `loginAs('admin' | 'operador' | 'lector')`, cuyo `request()` ya envía cookie y token CSRF. Necesitan `pnpm db:up`, como las de `packages/db`.

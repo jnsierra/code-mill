@@ -29,8 +29,12 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      # Primer administrador: solo se usa si la base no tiene ningún usuario.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
     ports:
-      # Solo en la interfaz local mientras el panel no tenga autenticación (fase 3).
+      # Solo en la interfaz local: el panel se sirve por http, sin TLS (llega en la fase 11).
       - '127.0.0.1:${APP_PORT:-3100}:3100'
     healthcheck:
       test:
