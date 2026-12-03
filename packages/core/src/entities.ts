@@ -147,6 +147,8 @@ export const runSchema = z.object({
   slackChannelId: z.string().nullable(),
   slackThreadTs: z.string().nullable(),
   slackUserId: z.string().nullable(),
+  /** Cuándo se publicó el final en el hilo de Slack. */
+  slackReportedAt: date.nullable(),
   requestedByUserId: id.nullable(),
   runnerId: id.nullable(),
   /** Veces que un runner la reclamó. */

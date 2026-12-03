@@ -1,0 +1,21 @@
+{
+  "token": "verification-token-de-ejemplo",
+  "team_id": "T0C9NGV6CKU",
+  "api_app_id": "A0C9HK1L4AZ",
+  "event": {
+    "type": "app_mention",
+    "user": "U0USUARIA1",
+    "ts": "1796321000.000100",
+    "client_msg_id": "5c2f4c0e-0000-4000-8000-000000000001",
+    "text": "<@U0AGENTE01> ¿qué hace este repo?",
+    "team": "T0C9NGV6CKU",
+    "blocks": [],
+    "channel": "C0C9LQHURJS",
+    "event_ts": "1796321000.000100"
+  },
+  "type": "event_callback",
+  "event_id": "Ev0MENCION01",
+  "event_time": 1796321000,
+  "authorizations": [{ "team_id": "T0C9NGV6CKU", "user_id": "U0AGENTE01", "is_bot": true }],
+  "event_context": "4-contexto-de-ejemplo"
+}

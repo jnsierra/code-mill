@@ -8,6 +8,7 @@ import {
 import { schema, type Db } from '@code-mill/db';
 import { asc, eq, or } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import type { SlackControl } from '../app.js';
 import { recordAudit } from '../audit.js';
 import { requireAuth } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
@@ -27,7 +28,12 @@ const publicSecretColumns = {
 };
 
 /** Secretos: todo es de `admin`, también listarlos. Ninguna respuesta lleva el valor. */
-export function registerSecretRoutes(app: FastifyInstance, db: Db, masterKey: Buffer): void {
+export function registerSecretRoutes(
+  app: FastifyInstance,
+  db: Db,
+  masterKey: Buffer,
+  slack?: SlackControl,
+): void {
   app.get('/api/secrets', { config: { access: 'admin' } }, async () => {
     const [rows, users] = await Promise.all([
       db.select(publicSecretColumns).from(secrets).orderBy(asc(secrets.name)),
@@ -111,6 +117,8 @@ export function registerSecretRoutes(app: FastifyInstance, db: Db, masterKey: Bu
       });
       return row;
     });
+    // Si era el token de un agente, su listener se reabre con el valor nuevo. No se espera.
+    void slack?.sync();
     return { secret };
   });
 

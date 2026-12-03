@@ -1,0 +1,1 @@
+ALTER TABLE "runs" ADD COLUMN "slack_reported_at" timestamp with time zone;

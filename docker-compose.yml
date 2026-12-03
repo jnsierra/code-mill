@@ -35,6 +35,7 @@ services:
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
       # Clave con la que se cifran los secretos. Si se pierde, los secretos guardados no se recuperan.
       SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:?define SECRETS_MASTER_KEY en .env}
+      PANEL_URL: ${PANEL_URL:-http://localhost:${APP_PORT:-3100}}
     volumes:
       # Artefactos de las ejecuciones.
       - app-data:/data

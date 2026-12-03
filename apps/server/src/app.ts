@@ -1,6 +1,6 @@
 import fastifyCookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
-import type { ApiError, HealthResponse } from '@code-mill/core';
+import type { ApiError, HealthResponse, SlackConnection } from '@code-mill/core';
 import type { Db } from '@code-mill/db';
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
 import { ZodError } from 'zod';
@@ -19,8 +19,17 @@ import { registerSecretRoutes } from './routes/secrets.js';
 import { registerSkillRoutes } from './routes/skills.js';
 import { registerUserRoutes } from './routes/users.js';
 
+/** Lo que las rutas necesitan del gestor de listeners de Slack. */
+export interface SlackControl {
+  /** Vuelve a comparar agentes y tokens con los listeners abiertos. */
+  sync(): Promise<void>;
+  status(agentId: string): Promise<SlackConnection>;
+}
+
 export interface AppOptions {
   db: Db;
+  /** Gestor de listeners de Slack. Sin él (pruebas), ningún agente se conecta. */
+  slack?: SlackControl;
   /** Clave maestra (32 bytes) con la que se cifran los secretos. */
   secretsKey: Buffer;
   /** Carpeta donde se guardan los artefactos de las ejecuciones. */
@@ -114,8 +123,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerUserRoutes(app, options.db);
   registerProjectRoutes(app, options.db);
   registerSkillRoutes(app, options.db);
-  registerSecretRoutes(app, options.db, options.secretsKey);
-  registerAgentRoutes(app, options.db);
+  registerSecretRoutes(app, options.db, options.secretsKey, options.slack);
+  registerAgentRoutes(app, options.db, options.slack);
   const artifacts = new ArtifactStore(options.artifactsDir);
   registerRunnerRoutes(app, options.db);
   registerRunRoutes(app, options.db, artifacts);

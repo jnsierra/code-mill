@@ -15,6 +15,8 @@
     "@fastify/cookie": "^11.1.5",
     "@fastify/static": "^11.0.0",
     "@node-rs/argon2": "^2.2.2",
+    "@slack/bolt": "^5.1.0",
+    "@slack/web-api": "^8.5.0",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.8",
     "fflate": "^0.8.3",

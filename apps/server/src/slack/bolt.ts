@@ -1,0 +1,145 @@
+import { App, LogLevel, SocketModeReceiver, type Logger } from '@slack/bolt';
+import { WebClient } from '@slack/web-api';
+import { createReadStream } from 'node:fs';
+import type { SlackApi } from './api.js';
+import type { SlackConnect } from './manager.js';
+
+interface Log {
+  warn(data: object, message: string): void;
+}
+
+/** Bolt escribe en consola por defecto; aquí solo pasan sus avisos y errores, al log del servidor. */
+function boltLogger(log: Log, agentName: string): Logger {
+  const forward = (...parts: unknown[]) => {
+    log.warn({ agent: agentName }, `slack: ${parts.map(String).join(' ').slice(0, 500)}`);
+  };
+  return {
+    debug: () => undefined,
+    info: () => undefined,
+    warn: forward,
+    error: forward,
+    setLevel: () => undefined,
+    getLevel: () => LogLevel.WARN,
+    setName: () => undefined,
+  };
+}
+
+/** Sin esto Slack agrega una tarjeta de vista previa por cada enlace de la respuesta. */
+const NO_PREVIEWS = { unfurl_links: false, unfurl_media: false } as const;
+
+/** `SlackApi` sobre el cliente web de Slack. */
+export function webSlackApi(client: WebClient, botUserId?: string): SlackApi {
+  return {
+    async postMessage({ channel, threadTs, text, markdown }) {
+      if (markdown !== undefined) {
+        try {
+          await client.chat.postMessage({
+            channel,
+            thread_ts: threadTs,
+            text,
+            blocks: [{ type: 'markdown', text: markdown }],
+            ...NO_PREVIEWS,
+          });
+          return;
+        } catch {
+          // Si Slack no acepta el bloque, el mensaje sale igual como texto plano.
+        }
+      }
+      await client.chat.postMessage({ channel, thread_ts: threadTs, text, ...NO_PREVIEWS });
+    },
+    async addReaction(channel, ts, name) {
+      await client.reactions.add({ channel, timestamp: ts, name });
+    },
+    async threadMessages(channel, threadTs) {
+      const response = await client.conversations.replies({ channel, ts: threadTs, limit: 100 });
+      return (response.messages ?? []).flatMap((message) =>
+        message.ts === undefined
+          ? []
+          : [
+              {
+                ts: message.ts,
+                user: message.user,
+                fromAgent:
+                  message.bot_id !== undefined ||
+                  (botUserId !== undefined && message.user === botUserId),
+                text: message.text ?? '',
+              },
+            ],
+      );
+    },
+    async uploadFile({ channel, threadTs, filename, path }) {
+      await client.filesUploadV2({
+        channel_id: channel,
+        thread_ts: threadTs,
+        filename,
+        file: createReadStream(path),
+      });
+    },
+  };
+}
+
+export function createWebSlackApi(botToken: string): SlackApi {
+  return webSlackApi(new WebClient(botToken));
+}
+
+const START_TIMEOUT_MS = 20_000;
+
+/** Conexión real: una app de Bolt en Socket Mode. */
+export function boltConnect(log: Log): SlackConnect {
+  return async (options) => {
+    const logger = boltLogger(log, options.agentName);
+    const receiver = new SocketModeReceiver({ appToken: options.appToken, logger });
+    const app = new App({ token: options.botToken, receiver, logger });
+
+    // Valida el token del bot y dice quién es; con uno malo falla aquí, antes de abrir nada.
+    const auth = await app.client.auth.test();
+    if (auth.user_id === undefined) throw new Error('Slack no devolvió el usuario del bot');
+    const botUserId = auth.user_id;
+
+    app.event('app_mention', async ({ event, body }) => {
+      options.onEvent({ eventId: body.event_id, event });
+      await Promise.resolve();
+    });
+    app.event('message', async ({ event, body }) => {
+      options.onEvent({ eventId: body.event_id, event });
+      await Promise.resolve();
+    });
+    app.error(async (error) => {
+      log.warn({ agent: options.agentName }, `slack: ${error.message.slice(0, 300)}`);
+      await Promise.resolve();
+    });
+    receiver.client.on('connected', () => {
+      options.onState('connected');
+    });
+    receiver.client.on('reconnecting', () => {
+      options.onState('reconnecting');
+    });
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        app.start(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error('Slack no respondió al abrir la conexión'));
+          }, START_TIMEOUT_MS);
+        }),
+      ]);
+    } catch (error) {
+      await app.stop().catch(() => undefined);
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
+
+    return {
+      api: webSlackApi(app.client, botUserId),
+      botUserId,
+      botName: auth.user ?? null,
+      team: auth.team ?? null,
+      stop: async () => {
+        await app.stop();
+      },
+    };
+  };
+}

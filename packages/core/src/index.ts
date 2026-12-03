@@ -9,3 +9,4 @@ export * from './runner-protocol.js';
 export * from './runs-api.js';
 export * from './settings.js';
 export * from './skills.js';
+export * from './slack.js';

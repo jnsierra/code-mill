@@ -1,0 +1,19 @@
+{
+  "team_id": "T0C9NGV6CKU",
+  "api_app_id": "A0C9HK1L4AZ",
+  "event": {
+    "type": "message",
+    "user": "U0AGENTE01",
+    "bot_id": "B0AGENTE01",
+    "app_id": "A0C9HK1L4AZ",
+    "ts": "1796321010.000200",
+    "text": "⚙️ Recibido. Puedes seguir la ejecución aquí: http://localhost:3100/ejecuciones/x",
+    "thread_ts": "1796321000.000100",
+    "channel": "C0C9LQHURJS",
+    "event_ts": "1796321010.000200",
+    "channel_type": "channel"
+  },
+  "type": "event_callback",
+  "event_id": "Ev0BOT000001",
+  "event_time": 1796321010
+}

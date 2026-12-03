@@ -22,6 +22,7 @@ import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
 import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
 import { HttpError } from '../http-error.js';
+import { isUniqueViolation } from '../pg-errors.js';
 import type { DbOrTx } from '../skills/service.js';
 
 const {
@@ -142,6 +143,8 @@ export interface NewRun {
   requestedByUserId: string | null;
   /** Ejecución de la que esta es un relanzamiento. Solo queda en la auditoría. */
   relaunchOf?: string;
+  /** Hilo de Slack donde se pidió. Obligatorio con `origin: 'slack'`. */
+  slack?: { channelId: string; threadTs: string; userId: string };
 }
 
 /**
@@ -149,6 +152,18 @@ export interface NewRun {
  * lo que se edite después no cambia lo que esta ejecución va a recibir.
  */
 export async function createRun(db: Db, input: NewRun): Promise<Run> {
+  try {
+    return await insertRun(db, input);
+  } catch (error) {
+    // El índice único de la base es quien garantiza una sola ejecución activa por hilo.
+    if (input.slack !== undefined && isUniqueViolation(error)) {
+      throw new HttpError(409, 'conflict', 'Ya hay una ejecución en curso en este hilo');
+    }
+    throw error;
+  }
+}
+
+async function insertRun(db: Db, input: NewRun): Promise<Run> {
   return db.transaction(async (tx) => {
     const [agent] = await tx.select().from(agents).where(eq(agents.id, input.agentId));
     if (!agent) throw new HttpError(400, 'invalid_request', 'El agente no existe');
@@ -173,6 +188,13 @@ export async function createRun(db: Db, input: NewRun): Promise<Run> {
         origin: input.origin,
         instruction: input.instruction,
         requestedByUserId: input.requestedByUserId,
+        ...(input.slack === undefined
+          ? {}
+          : {
+              slackChannelId: input.slack.channelId,
+              slackThreadTs: input.slack.threadTs,
+              slackUserId: input.slack.userId,
+            }),
       })
       .returning();
     if (!run) throw new Error('no se pudo crear la ejecución');
@@ -193,6 +215,9 @@ export async function createRun(db: Db, input: NewRun): Promise<Run> {
         project: project.name,
         origin: input.origin,
         ...(input.relaunchOf === undefined ? {} : { relaunchOf: input.relaunchOf }),
+        ...(input.slack === undefined
+          ? {}
+          : { slackChannel: input.slack.channelId, slackUser: input.slack.userId }),
       },
     });
     return run;

@@ -1,0 +1,21 @@
+{
+  "team_id": "T0C9NGV6CKU",
+  "api_app_id": "A0C9HK1L4AZ",
+  "event": {
+    "type": "message",
+    "user": "U0USUARIA1",
+    "ts": "1796321090.000300",
+    "client_msg_id": "5c2f4c0e-0000-4000-8000-000000000002",
+    "text": "¿y cuántos commits tiene?",
+    "team": "T0C9NGV6CKU",
+    "thread_ts": "1796321000.000100",
+    "parent_user_id": "U0USUARIA1",
+    "blocks": [],
+    "channel": "C0C9LQHURJS",
+    "event_ts": "1796321090.000300",
+    "channel_type": "channel"
+  },
+  "type": "event_callback",
+  "event_id": "Ev0RESPUESTA1",
+  "event_time": 1796321090
+}

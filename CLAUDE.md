@@ -179,3 +179,13 @@ Los esquemas de ejecuciones, tablero y ajustes están en `packages/core/src/runs
 
 Tras cambiar algo del ciclo de una ejecución, prueba también cancelar **mientras el sandbox se prepara** y reiniciar `app` a mitad de una ejecución: los dos casos fallaron en su momento y solo se ven con un runner real.
 
+## Slack
+
+Todo vive en `apps/server/src/slack/`. `handler.ts` decide qué hacer con un evento y `notifier.ts` publica los finales; los dos hablan con Slack solo por la interfaz `SlackApi`, y sus pruebas (`apps/server/src/slack.test.ts`) usan un Slack de mentira. `bolt.ts` es el único archivo que importa `@slack/bolt` y `@slack/web-api`. Las reglas de texto y el manifiesto están en `packages/core/src/slack.ts`.
+
+`SlackManager` mantiene un listener por agente activo con sus dos tokens. Toda ruta que cambie un agente o el valor de un secreto termina con `void slack?.sync()`.
+
+Slack entrega cada mención dos veces (`message` y `app_mention`, con `event_id` distintos): al tocar el manejador, comprueba que sigue creando una sola ejecución. El texto de Slack solo se compara con la palabra de cancelar o se guarda como instrucción.
+
+El final se publica por sondeo de `runs.slack_reported_at`, no por un aviso del servicio de ejecuciones. Los enlaces usan `PANEL_URL`.
+

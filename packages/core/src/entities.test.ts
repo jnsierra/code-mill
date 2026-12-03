@@ -12,6 +12,7 @@ const run = {
   slackChannelId: 'C0C9LQHURJS',
   slackThreadTs: '1796314019.000100',
   slackUserId: 'U123',
+  slackReportedAt: null,
   requestedByUserId: null,
   runnerId: null,
   attempt: 0,

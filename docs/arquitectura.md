@@ -69,7 +69,7 @@ Camino común:
 1. El plano de control crea la ejecución en estado `en cola`.
 2. Un runner libre la reclama (`SELECT … FOR UPDATE SKIP LOCKED`, sin Redis).
 3. El runner mantiene en el host una copia del repo del proyecto y crea el sandbox a partir de ella (`sbx create --clone --skills=off`, con `--memory` y `--cpus` fijos). Copia las skills del agente a la carpeta de usuario del sandbox (fuera del repo, para que no entren en commits) y ejecuta el motor en modo headless.
-4. Los eventos del motor suben al plano de control, se guardan y se ven en vivo en el panel; el resumen se publica en el hilo de Slack.
+4. Los eventos del motor suben al plano de control, se guardan y se ven en vivo en el panel; el resumen se publica en el hilo de Slack. Para Slack, el plano de control revisa cada pocos segundos qué ejecuciones terminaron sin publicar (`runs.slack_reported_at`) y publica la última respuesta del motor.
 5. Al terminar, el runner trae al repo del host las ramas que creó el agente (`git fetch sandbox-<nombre>`), entrega artefactos y elimina el sandbox. Cancelar desde el panel o Slack llega al runner en el siguiente latido; el runner cancela eliminando el sandbox con `sbx rm --force`, porque matar el `sbx exec` del host no detiene el proceso dentro del sandbox.
 
 Si un runner deja de latir (45 s), el plano de control devuelve sus ejecuciones a la cola; a la tercera vez que una pierde su runner, queda fallida. Los artefactos se guardan como archivos en un volumen del servicio `app`. Para pruebas existe un tercer driver, `fake`, que simula el sandbox sin `sbx` ni motores. Lo que el agente deje en `/home/agent/artifacts` se adjunta a la ejecución como artefactos.

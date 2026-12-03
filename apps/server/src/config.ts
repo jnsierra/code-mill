@@ -15,6 +15,8 @@ const envSchema = z.object({
   SEEDS_DIR: z.string().min(1).optional(),
   /** Carpeta donde se guardan los artefactos de las ejecuciones. */
   ARTIFACTS_DIR: z.string().min(1).default('./data/artifacts'),
+  /** Dirección con la que la gente abre el panel; va en los enlaces que se publican en Slack. */
+  PANEL_URL: z.preprocess(emptyAsUndefined, z.url({ protocol: /^https?$/ }).optional()),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   /** Clave maestra de cifrado de secretos: 32 bytes en base64 o hexadecimal. */
   SECRETS_MASTER_KEY: z.string().min(1),
@@ -42,6 +44,7 @@ export interface Config {
   sessionTtlMs: number;
   secretsKey: Buffer;
   artifactsDir: string;
+  panelUrl: string;
   /** Credenciales del primer administrador, si están las dos variables. */
   firstAdmin: { email: string; password: string } | undefined;
 }
@@ -70,6 +73,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     secretsKey,
     artifactsDir: resolve(parsed.data.ARTIFACTS_DIR),
+    panelUrl: parsed.data.PANEL_URL ?? `http://localhost:${parsed.data.PORT}`,
     host: parsed.data.HOST,
     port: parsed.data.PORT,
     databaseUrl: parsed.data.DATABASE_URL,

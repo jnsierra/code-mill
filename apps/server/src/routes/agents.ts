@@ -6,12 +6,14 @@ import {
   updateAgentRequestSchema,
   type AgentDetailResponse,
   type AgentPreviewResponse,
+  type SlackConnection,
   type User,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import type { SlackControl } from '../app.js';
 import { recordAudit } from '../audit.js';
 import { requireAuth } from '../auth/access-control.js';
 import {
@@ -38,7 +40,7 @@ const previewQuerySchema = z.object({ instruction: z.string().max(10_000).option
 const PREVIEW_PLACEHOLDER = '(aquí va la instrucción de quien lanza la ejecución)';
 
 /** Agentes: cualquier sesión los consulta; solo `admin` los cambia. */
-export function registerAgentRoutes(app: FastifyInstance, db: Db): void {
+export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackControl): void {
   /** Único camino por el que nace una versión de un agente que ya existe: editar y restaurar. */
   async function addVersion(
     actor: User,
@@ -297,6 +299,26 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db): void {
     }
     const agent = await loadAgentInfo(db, id);
     if (!agent) throw new HttpError(404, 'not_found', 'El agente no existe');
+    // Activar, desactivar o cambiar tokens abre o cierra su listener. No se espera a Slack.
+    void slack?.sync();
     return { agent };
+  });
+
+  // Estado de la conexión del agente con Slack. Nunca lleva tokens.
+  app.get('/api/agents/:id/slack', { config: { access: 'lector' } }, async (request) => {
+    const { id } = idParamsSchema.parse(request.params);
+    if (!(await loadAgentInfo(db, id)))
+      throw new HttpError(404, 'not_found', 'El agente no existe');
+    const status: SlackConnection = slack
+      ? await slack.status(id)
+      : {
+          state: 'not_configured',
+          error: null,
+          team: null,
+          botUserId: null,
+          botName: null,
+          since: null,
+        };
+    return { slack: status };
   });
 }

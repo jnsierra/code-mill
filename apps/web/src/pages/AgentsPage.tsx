@@ -22,6 +22,7 @@ import { apiRequest, errorMessage } from '../api.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
 import { formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
+import { SlackAssistant, SlackStatus } from './AgentSlack.js';
 import { Message } from './Message.js';
 import { SECRETS_KEY } from './SecretsPage.js';
 import { DiffBlock } from './SkillsPage.js';
@@ -416,6 +417,7 @@ function AgentDetail() {
         canEdit={canEdit}
         onSaved={reload}
       />
+      {canEdit && <SlackAssistant agentName={agent.name} />}
       <AgentPreview agentId={id} version={current.version} />
 
       <div className="card stack">
@@ -582,9 +584,10 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
           {secretSelect('Token de app (xapp-…)', appToken, setAppToken, agent.slackAppTokenSecret)}
         </div>
         <p className="muted">
-          Los tokens se crean en Secretos y aquí solo se eligen. Por ahora se guardan; la conexión
-          con Slack todavía no los usa.
+          Los tokens se crean en Secretos y aquí solo se eligen. Al guardar, la conexión con Slack
+          se abre, se cierra o se reinicia sola.
         </p>
+        <SlackStatus agentId={agent.id} />
         {props.canEdit && (
           <div className="toolbar">
             <button type="submit" className="button primary" disabled={update.isPending}>

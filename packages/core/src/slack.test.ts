@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import {
+  buildSlackManifest,
+  buildThreadInstruction,
+  isSlackCancelText,
+  slackRequestText,
+} from './slack.js';
+
+describe('texto de Slack', () => {
+  it('quita la mención al agente y deshace el escapado de Slack', () => {
+    expect(slackRequestText('<@U0BOT> ¿qué hace   este repo?', 'U0BOT')).toBe(
+      '¿qué hace este repo?',
+    );
+    expect(slackRequestText('compara a &lt; b &amp;&amp; c &gt; d', 'U0BOT')).toBe(
+      'compara a < b && c > d',
+    );
+    // La mención a otra persona se conserva: es parte del pedido.
+    expect(slackRequestText('<@U0BOT> avisa a <@U0OTRA>', 'U0BOT')).toBe('avisa a <@U0OTRA>');
+    expect(slackRequestText('<@U0BOT>', 'U0BOT')).toBe('');
+  });
+
+  it.each(['cancelar', 'Cancelar.', ' CANCELA ', 'stop', 'detener', '¡cancelar!'])(
+    '"%s" cancela',
+    (text) => {
+      expect(isSlackCancelText(text)).toBe(true);
+    },
+  );
+
+  it.each(['cancelar la suscripción del cliente', 'no canceles', '', 'cancelado'])(
+    '"%s" no cancela',
+    (text) => {
+      expect(isSlackCancelText(text)).toBe(false);
+    },
+  );
+});
+
+describe('buildThreadInstruction', () => {
+  it('sin mensajes previos es solo el pedido', () => {
+    expect(buildThreadInstruction([], 'hola', 'U0BOT')).toBe('hola');
+  });
+
+  it('arma la conversación previa y deja fuera los avisos de estado', () => {
+    const instruction = buildThreadInstruction(
+      [
+        { ts: '1.0', user: 'U1', fromAgent: false, text: '<@U0BOT> ¿qué hace este repo?' },
+        { ts: '1.1', fromAgent: true, text: '⚙️ Recibido. Puedes seguirla en http://panel/x' },
+        {
+          ts: '1.2',
+          fromAgent: true,
+          text: 'Es un repo de ejemplo.\n\n⚙️ terminada · 12 s · http://panel/x',
+        },
+      ],
+      '¿y cuántos commits tiene?',
+      'U0BOT',
+    );
+    expect(instruction).toBe(
+      [
+        'Conversación previa en este hilo de Slack, del mensaje más antiguo al más reciente:',
+        '',
+        '[usuario U1]\n¿qué hace este repo?',
+        '',
+        '[agente]\nEs un repo de ejemplo.',
+        '',
+        'Mensaje nuevo, que es lo que debes atender ahora:',
+        '',
+        '¿y cuántos commits tiene?',
+      ].join('\n'),
+    );
+  });
+
+  it('se queda con los 20 mensajes más recientes y recorta los muy largos', () => {
+    const previous = Array.from({ length: 30 }, (_, index) => ({
+      ts: `1.${index}`,
+      user: 'U1',
+      fromAgent: false,
+      text: index === 29 ? 'x'.repeat(5000) : `mensaje ${index}`,
+    }));
+    const instruction = buildThreadInstruction(previous, 'sigue', 'U0BOT');
+    expect(instruction).not.toContain('mensaje 9\n');
+    expect(instruction).toContain('mensaje 10');
+    expect(instruction).toContain(`${'x'.repeat(3000)}…`);
+    expect(instruction).not.toContain('x'.repeat(3001));
+  });
+});
+
+describe('buildSlackManifest', () => {
+  it('pide Socket Mode, los permisos y los eventos que usa code-mill', () => {
+    const manifest = buildSlackManifest('agente-fabric') as {
+      display_information: { name: string };
+      features: { bot_user: { display_name: string } };
+      oauth_config: { scopes: { bot: string[] } };
+      settings: { socket_mode_enabled: boolean; event_subscriptions: { bot_events: string[] } };
+    };
+    expect(manifest.display_information.name).toBe('agente-fabric');
+    expect(manifest.features.bot_user.display_name).toBe('agente-fabric');
+    expect(manifest.settings.socket_mode_enabled).toBe(true);
+    expect(manifest.oauth_config.scopes.bot).toEqual(
+      expect.arrayContaining(['app_mentions:read', 'chat:write', 'files:write', 'reactions:write']),
+    );
+    expect(manifest.settings.event_subscriptions.bot_events).toEqual([
+      'app_mention',
+      'message.channels',
+      'message.groups',
+    ]);
+  });
+});

@@ -664,3 +664,17 @@ pre.event-text.mono {
 .event-usage .event-body {
   font-size: 0.9rem;
 }
+
+/* ---------- Asistente de Slack ---------- */
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+details.card > summary {
+  cursor: pointer;
+}

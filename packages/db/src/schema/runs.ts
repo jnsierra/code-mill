@@ -46,6 +46,8 @@ export const runs = pgTable(
     slackChannelId: text('slack_channel_id'),
     slackThreadTs: text('slack_thread_ts'),
     slackUserId: text('slack_user_id'),
+    /** Cuándo se publicó el final en el hilo de Slack. Vacío: todavía falta publicarlo. */
+    slackReportedAt: timestamp('slack_reported_at', { withTimezone: true }),
     /** Usuario del panel que la lanzó, si vino del panel o de la API. */
     requestedByUserId: uuid('requested_by_user_id').references(() => users.id, {
       onDelete: 'set null',

@@ -15,6 +15,13 @@
       "when": 1796318509844,
       "tag": "0001_runner_y_cola",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796326496581,
+      "tag": "0002_slack_reportado",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,21 @@
+{
+  "team_id": "T0C9NGV6CKU",
+  "api_app_id": "A0C9HK1L4AZ",
+  "event": {
+    "type": "message",
+    "subtype": "message_changed",
+    "message": {
+      "type": "message",
+      "user": "U0USUARIA1",
+      "text": "<@U0AGENTE01> ¿qué hace este repositorio?",
+      "ts": "1796321000.000100"
+    },
+    "channel": "C0C9LQHURJS",
+    "ts": "1796321050.000400",
+    "event_ts": "1796321050.000400",
+    "channel_type": "channel"
+  },
+  "type": "event_callback",
+  "event_id": "Ev0EDITADO01",
+  "event_time": 1796321050
+}

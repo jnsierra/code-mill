@@ -8,8 +8,11 @@ import { buildApp } from './app.js';
 import { deleteExpiredSessions } from './auth/sessions.js';
 import { loadConfig } from './config.js';
 import { ensureFirstAdmin } from './first-admin.js';
+import { ArtifactStore } from './runs/artifacts.js';
 import { startRunSweeper } from './runs/sweeper.js';
 import { assertMasterKeyMatches } from './secrets/store.js';
+import { boltConnect, createWebSlackApi } from './slack/bolt.js';
+import { SlackManager, type SlackManagerOptions } from './slack/manager.js';
 
 const config = loadConfig();
 
@@ -19,7 +22,30 @@ const database = createDatabase(config.databaseUrl, {
   },
 });
 
+// El gestor de Slack escribe en el log de la aplicación, que se crea después.
+const slackLog: SlackManagerOptions['log'] = {
+  info: (data, message) => {
+    app.log.info(data, message);
+  },
+  warn: (data, message) => {
+    app.log.warn(data, message);
+  },
+  error: (data, message) => {
+    app.log.error(data, message);
+  },
+};
+const slack = new SlackManager({
+  db: database.db,
+  secretsKey: config.secretsKey,
+  artifacts: new ArtifactStore(config.artifactsDir),
+  panelUrl: config.panelUrl,
+  connect: boltConnect(slackLog),
+  createApi: createWebSlackApi,
+  log: slackLog,
+});
+
 const app = await buildApp({
+  slack,
   logger: { level: config.logLevel },
   webDist: config.webDist,
   db: database.db,
@@ -53,6 +79,7 @@ if (firstAdmin === 'created') {
 }
 await deleteExpiredSessions(database.db);
 const stopSweeper = startRunSweeper(database.db, app.log);
+slack.start();
 
 let closing = false;
 async function shutdown(signal: string): Promise<void> {
@@ -61,6 +88,7 @@ async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'cerrando');
   try {
     stopSweeper();
+    await slack.stop();
     await app.close();
     await database.close();
     process.exitCode = 0;
