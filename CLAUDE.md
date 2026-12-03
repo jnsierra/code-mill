@@ -59,4 +59,30 @@ TypeScript, Node 22, pnpm workspaces, Fastify, Postgres 17 con Drizzle, Zod, Bol
 
 ## Comandos
 
-Aún no hay código. Los comandos de instalación, pruebas, lint y arranque se definen en la fase 1 y se documentan aquí al cerrarla.
+Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión de pnpm la fija `packageManager`. Antes de nada, copia `.env.example` a `.env` y define `POSTGRES_PASSWORD`.
+
+| Para | Comando |
+|---|---|
+| Instalar dependencias | `pnpm install` |
+| Desarrollo con recarga | `pnpm db:up` y luego `pnpm dev` |
+| Build de todo | `pnpm build` |
+| Lint y formato (ESLint + Prettier) | `pnpm lint` |
+| Corregir formato | `pnpm format` |
+| Tipos | `pnpm typecheck` |
+| Todas las pruebas | `pnpm test` |
+| Un archivo de pruebas | `pnpm test apps/server/src/app.test.ts` |
+| Una prueba por nombre | `pnpm test -t "responde 503"` |
+| Las pruebas de un paquete | `pnpm test --project server` (`server`, `web`, `core`) |
+| Pruebas en modo observador | `pnpm test:watch` |
+| Levantar Docker (`app` y `db`) | `docker compose up -d --build` (o `pnpm docker:up`) |
+| Bajar Docker | `docker compose down` (o `pnpm docker:down`); con `-v` borra también la base |
+| Logs de `app` | `pnpm docker:logs` |
+| Comprobar salud | `curl -f http://localhost:3100/health` |
+
+Puertos, todos en `127.0.0.1` y configurables en `.env`: **3100** panel y API (`APP_PORT` en Docker, `PORT` en desarrollo), **5433** Postgres en el host (`DB_PORT`), **5173** Vite en desarrollo.
+
+`pnpm dev` corre el servidor (`tsx watch`, puerto 3100) y Vite (puerto 5173, reenvía `/health` y `/api` al servidor); el panel se abre en `http://localhost:5173`. Usa el mismo puerto 3100 que el contenedor `app`, así que antes hay que detenerlo: `docker compose stop app`.
+
+Los paquetes internos (`@code-mill/core`) se consumen desde su código fuente en desarrollo, pruebas, lint y typecheck mediante la condición de exports `@code-mill/source`; no hace falta compilarlos antes. Solo los builds y Docker usan `dist/`. Un paquete nuevo debe copiar el `package.json` y los dos `tsconfig` de `packages/core`.
+
+Al agregar un paquete del que dependa el servidor, inclúyelo en las etapas `manifests` y `runtime` del `Dockerfile`. Si una dependencia nueva trae script de instalación, pnpm falla hasta que se apruebe o deniegue en `allowBuilds` de `pnpm-workspace.yaml`.
