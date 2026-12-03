@@ -10,6 +10,7 @@
     "dev": "pnpm --parallel --filter @code-mill/server --filter @code-mill/web dev",
     "build": "pnpm -r build",
     "start": "pnpm --filter @code-mill/server start",
+    "runner": "pnpm --filter @code-mill/runner dev",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",

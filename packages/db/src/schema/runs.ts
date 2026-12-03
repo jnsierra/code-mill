@@ -51,6 +51,13 @@ export const runs = pgTable(
       onDelete: 'set null',
     }),
     runnerId: uuid('runner_id').references(() => runners.id, { onDelete: 'set null' }),
+    /** Veces que un runner la reclamó. Sube si vuelve a la cola porque su runner se perdió. */
+    attempt: integer('attempt').notNull().default(0),
+    /**
+     * Cuántos eventos del runner se aceptaron en el intento actual. Con esto un lote reenviado
+     * tras un fallo de red no se guarda dos veces.
+     */
+    runnerEventCursor: integer('runner_event_cursor').notNull().default(0),
     error: text('error'),
     costUsd: numeric('cost_usd', { precision: 12, scale: 6, mode: 'number' }),
     createdAt: createdAt(),

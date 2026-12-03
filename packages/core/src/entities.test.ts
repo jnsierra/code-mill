@@ -14,6 +14,8 @@ const run = {
   slackUserId: 'U123',
   requestedByUserId: null,
   runnerId: null,
+  attempt: 0,
+  runnerEventCursor: 0,
   error: null,
   costUsd: null,
   createdAt: '2026-12-03T16:00:00.000Z',

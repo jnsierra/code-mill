@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { z } from 'zod';
 import { parseMasterKey } from './secrets/crypto.js';
 
@@ -12,6 +13,8 @@ const envSchema = z.object({
   WEB_DIST: z.string().min(1).optional(),
   /** Carpeta de datos iniciales. Si está, una base sin proyectos, skills ni agentes se llena al arrancar. */
   SEEDS_DIR: z.string().min(1).optional(),
+  /** Carpeta donde se guardan los artefactos de las ejecuciones. */
+  ARTIFACTS_DIR: z.string().min(1).default('./data/artifacts'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
   /** Clave maestra de cifrado de secretos: 32 bytes en base64 o hexadecimal. */
   SECRETS_MASTER_KEY: z.string().min(1),
@@ -38,6 +41,7 @@ export interface Config {
   logLevel: string;
   sessionTtlMs: number;
   secretsKey: Buffer;
+  artifactsDir: string;
   /** Credenciales del primer administrador, si están las dos variables. */
   firstAdmin: { email: string; password: string } | undefined;
 }
@@ -65,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
   return {
     secretsKey,
+    artifactsDir: resolve(parsed.data.ARTIFACTS_DIR),
     host: parsed.data.HOST,
     port: parsed.data.PORT,
     databaseUrl: parsed.data.DATABASE_URL,

@@ -1,0 +1,49 @@
+import { resolve } from 'node:path';
+import { z } from 'zod';
+
+const envSchema = z.object({
+  /** Dirección del plano de control. El runner solo hace conexiones salientes hacia ella. */
+  CODE_MILL_URL: z.url({ protocol: /^https?$/ }).default('http://127.0.0.1:3100'),
+  /** Token creado en la pantalla Runners del panel. */
+  RUNNER_TOKEN: z.string().min(1),
+  /** `fake` simula los sandboxes; sirve para probar la cola sin `sbx` ni motores. */
+  RUNNER_DRIVER: z.enum(['fake']).default('fake'),
+  /** Ejecuciones simultáneas que acepta este runner. */
+  RUNNER_CAPACITY: z.coerce.number().int().min(1).max(64).default(2),
+  /** Carpeta de trabajo: skills de cada ejecución mientras corre. */
+  RUNNER_WORK_DIR: z.string().min(1).default('./data/runner'),
+  /** Segundos entre dos consultas a la cola cuando no hay trabajo. */
+  RUNNER_POLL_SECONDS: z.coerce.number().min(0.2).max(60).default(2),
+  /** Solo con el driver `fake`: cuánto dura cada ejecución simulada. */
+  RUNNER_FAKE_SECONDS: z.coerce.number().min(0).max(3600).default(3),
+});
+
+export interface RunnerConfig {
+  baseUrl: string;
+  token: string;
+  driver: 'fake';
+  capacity: number;
+  workDir: string;
+  pollMs: number;
+  fakeSeconds: number;
+}
+
+export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
+  const parsed = envSchema.safeParse(env);
+  if (!parsed.success) {
+    // Solo nombres de variables y motivos; nunca valores.
+    const problems = parsed.error.issues
+      .map((issue) => `${issue.path.join('.')}: ${issue.message}`)
+      .join('; ');
+    throw new Error(`Configuración inválida: ${problems}`);
+  }
+  return {
+    baseUrl: parsed.data.CODE_MILL_URL.replace(/\/+$/, ''),
+    token: parsed.data.RUNNER_TOKEN,
+    driver: parsed.data.RUNNER_DRIVER,
+    capacity: parsed.data.RUNNER_CAPACITY,
+    workDir: resolve(parsed.data.RUNNER_WORK_DIR),
+    pollMs: parsed.data.RUNNER_POLL_SECONDS * 1000,
+    fakeSeconds: parsed.data.RUNNER_FAKE_SECONDS,
+  };
+}

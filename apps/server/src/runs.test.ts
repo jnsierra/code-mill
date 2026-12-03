@@ -1,0 +1,649 @@
+import { MAX_RUN_ATTEMPTS, RUNNER_LOST_AFTER_SECONDS, type RunnerJob } from '@code-mill/core';
+import { schema } from '@code-mill/db';
+import { asc, eq } from 'drizzle-orm';
+import type { LightMyRequestResponse } from 'fastify';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { recoverLostRuns } from './runs/service.js';
+import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
+
+const { auditLog, runEvents, runSkills, runners, runs, settings, skillVersions } = schema;
+
+let ctx: TestContext;
+let admin: LoggedIn;
+let operador: LoggedIn;
+let lector: LoggedIn;
+let agentId: string;
+let projectId: string;
+let skillId: string;
+
+interface TestRunner {
+  id: string;
+  token: string;
+  call(path: string, payload?: object): Promise<LightMyRequestResponse>;
+  claim(): Promise<RunnerJob | null>;
+}
+
+let runnerCounter = 0;
+async function createRunner(capacity = 1): Promise<TestRunner> {
+  runnerCounter += 1;
+  const created = await admin.request({
+    method: 'POST',
+    url: '/api/runners',
+    payload: { name: `runner-${runnerCounter}` },
+  });
+  expect(created.statusCode).toBe(201);
+  const { runner, token } = created.json<{ runner: { id: string }; token: string }>();
+  const call = (path: string, payload: object = {}) =>
+    ctx.app.inject({
+      method: 'POST',
+      url: `/api/runner/${path}`,
+      headers: { authorization: `Bearer ${token}` },
+      payload,
+    });
+  const registered = await call('register', { driver: 'fake', capacity });
+  expect(registered.statusCode).toBe(200);
+  return {
+    id: runner.id,
+    token,
+    call,
+    claim: async () => (await call('claim')).json<{ job: RunnerJob | null }>().job,
+  };
+}
+
+async function createRun(instruction = 'Explica el README'): Promise<string> {
+  const response = await operador.request({
+    method: 'POST',
+    url: '/api/runs',
+    payload: { agentId, projectId, instruction },
+  });
+  expect(response.statusCode).toBe(201);
+  return response.json<{ run: { id: string } }>().run.id;
+}
+
+const statusOf = async (id: string) =>
+  (await ctx.database.db.select().from(runs).where(eq(runs.id, id)))[0];
+
+const eventsOf = async (id: string) =>
+  ctx.database.db
+    .select({ seq: runEvents.seq, type: runEvents.type, payload: runEvents.payload })
+    .from(runEvents)
+    .where(eq(runEvents.runId, id))
+    .orderBy(asc(runEvents.seq));
+
+async function setSetting(key: 'max_concurrent_runs' | 'paused', value: unknown): Promise<void> {
+  await ctx.database.db.update(settings).set({ value }).where(eq(settings.key, key));
+}
+
+/** Simula que un runner lleva rato sin latir. */
+async function silence(runnerId: string): Promise<void> {
+  await ctx.database.db
+    .update(runners)
+    .set({ lastHeartbeatAt: new Date(Date.now() - (RUNNER_LOST_AFTER_SECONDS + 5) * 1000) })
+    .where(eq(runners.id, runnerId));
+}
+
+beforeAll(async () => {
+  ctx = await createTestContext();
+  await ctx.database.db
+    .insert(settings)
+    .values([
+      { key: 'max_concurrent_runs', value: 4 },
+      { key: 'paused', value: false },
+    ])
+    .onConflictDoNothing();
+  admin = await ctx.loginAs('admin');
+  operador = await ctx.loginAs('operador');
+  lector = await ctx.loginAs('lector');
+
+  const project = await admin.request({
+    method: 'POST',
+    url: '/api/projects',
+    payload: {
+      name: 'demo',
+      repoUrl: 'https://github.com/example/demo.git',
+      defaultBranch: 'main',
+      allowedNetworkHosts: ['registry.npmjs.org'],
+    },
+  });
+  expect(project.statusCode).toBe(201);
+  projectId = project.json<{ project: { id: string } }>().project.id;
+
+  const skill = await admin.request({
+    method: 'POST',
+    url: '/api/skills',
+    payload: {
+      skillMd: '---\nname: explorar\ndescription: Explora el repo\n---\nLee el README.\n',
+      files: [{ path: 'notas/guia.md', contentBase64: Buffer.from('guía').toString('base64') }],
+    },
+  });
+  expect(skill.statusCode).toBe(201);
+  skillId = skill.json<{ skill: { id: string } }>().skill.id;
+
+  const agent = await admin.request({
+    method: 'POST',
+    url: '/api/agents',
+    payload: {
+      name: 'agente-cola',
+      description: '',
+      engine: 'claude',
+      model: 'sonnet',
+      rolePrompt: 'Eres un agente de prueba.',
+      maxDurationSeconds: 600,
+      maxTurns: 20,
+      skills: [{ skillId, version: null }],
+    },
+  });
+  expect(agent.statusCode).toBe(201);
+  agentId = agent.json<{ agentId: string }>().agentId;
+});
+
+afterAll(async () => {
+  await ctx.destroy();
+});
+
+beforeEach(async () => {
+  // Cada prueba empieza sin ejecuciones ni runners de la anterior.
+  await ctx.database.db.delete(runs);
+  await ctx.database.db.delete(runners);
+  await setSetting('max_concurrent_runs', 4);
+  await setSetting('paused', false);
+});
+
+describe('crear una ejecución', () => {
+  it('queda en cola con la versión vigente del agente y de sus skills, y se audita', async () => {
+    const id = await createRun('  Explica el README  ');
+    const run = await statusOf(id);
+    expect(run).toMatchObject({
+      status: 'queued',
+      origin: 'api',
+      instruction: 'Explica el README',
+    });
+    expect(run?.requestedByUserId).toBe(operador.user.id);
+
+    const used = await ctx.database.db
+      .select({ version: skillVersions.version })
+      .from(runSkills)
+      .innerJoin(skillVersions, eq(skillVersions.id, runSkills.skillVersionId))
+      .where(eq(runSkills.runId, id));
+    expect(used).toEqual([{ version: 1 }]);
+    expect(await eventsOf(id)).toEqual([{ seq: 1, type: 'status', payload: { status: 'queued' } }]);
+
+    const audits = await ctx.database.db.select().from(auditLog).where(eq(auditLog.entityId, id));
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({ action: 'run.create', actorUserId: operador.user.id });
+  });
+
+  it('editar la skill después no cambia lo que la ejecución ya tiene asignado', async () => {
+    const id = await createRun();
+    const edited = await admin.request({
+      method: 'POST',
+      url: `/api/skills/${skillId}/versions`,
+      payload: {
+        skillMd: '---\nname: explorar\ndescription: Explora el repo\n---\nVersión nueva.\n',
+        files: [],
+      },
+    });
+    expect(edited.statusCode).toBeLessThan(300);
+
+    const runner = await createRunner();
+    const job = await runner.claim();
+    expect(job?.runId).toBe(id);
+    expect(job?.skills).toHaveLength(1);
+    expect(job?.skills[0]).toMatchObject({ name: 'explorar', version: 1 });
+    const files = Object.fromEntries(
+      (job?.skills[0]?.files ?? []).map((file) => [
+        file.path,
+        Buffer.from(file.contentBase64, 'base64').toString(),
+      ]),
+    );
+    expect(files['SKILL.md']).toContain('Lee el README.');
+    expect(files['notas/guia.md']).toBe('guía');
+  });
+
+  it('el lector no puede lanzar ni cancelar; sin sesión, 401', async () => {
+    const payload = { agentId, projectId, instruction: 'x' };
+    expect((await lector.request({ method: 'POST', url: '/api/runs', payload })).statusCode).toBe(
+      403,
+    );
+    expect((await ctx.app.inject({ method: 'POST', url: '/api/runs', payload })).statusCode).toBe(
+      401,
+    );
+    const id = await createRun();
+    const cancel = await lector.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    expect(cancel.statusCode).toBe(403);
+    expect((await lector.request({ method: 'GET', url: `/api/runs/${id}` })).statusCode).toBe(200);
+  });
+
+  it('rechaza un agente inactivo o datos que no existen', async () => {
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/agents/${agentId}`,
+      payload: { active: false },
+    });
+    const inactive = await operador.request({
+      method: 'POST',
+      url: '/api/runs',
+      payload: { agentId, projectId, instruction: 'x' },
+    });
+    expect(inactive.statusCode).toBe(409);
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/agents/${agentId}`,
+      payload: { active: true },
+    });
+
+    const missing = await operador.request({
+      method: 'POST',
+      url: '/api/runs',
+      payload: { agentId, projectId: '00000000-0000-4000-8000-000000000000', instruction: 'x' },
+    });
+    expect(missing.statusCode).toBe(400);
+  });
+});
+
+describe('token del runner', () => {
+  it('se guarda solo su hash y ninguna respuesta posterior lo devuelve', async () => {
+    const runner = await createRunner();
+    const [row] = await ctx.database.db.select().from(runners).where(eq(runners.id, runner.id));
+    expect(row?.tokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(row?.tokenHash).not.toContain(runner.token);
+
+    const list = await lector.request({ method: 'GET', url: '/api/runners' });
+    expect(list.statusCode).toBe(200);
+    expect(list.body).not.toContain(runner.token);
+    expect(list.body).not.toContain(row?.tokenHash);
+    expect(list.body).not.toContain('tokenHash');
+    expect(
+      list.json<{ runners: { online: boolean; driver: string }[] }>().runners[0],
+    ).toMatchObject({
+      online: true,
+      driver: 'fake',
+    });
+  });
+
+  it('sin token, con uno inventado o con una sesión del panel: 401', async () => {
+    expect((await ctx.app.inject({ method: 'POST', url: '/api/runner/claim' })).statusCode).toBe(
+      401,
+    );
+    const fake = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/runner/claim',
+      headers: { authorization: 'Bearer cmr_inventado' },
+    });
+    expect(fake.statusCode).toBe(401);
+    expect((await admin.request({ method: 'POST', url: '/api/runner/claim' })).statusCode).toBe(
+      401,
+    );
+  });
+
+  it('revocar deja de aceptar el token; regenerar invalida el anterior', async () => {
+    const runner = await createRunner();
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/runners/${runner.id}`,
+      payload: { enabled: false },
+    });
+    expect((await runner.call('claim')).statusCode).toBe(401);
+
+    const regenerated = await admin.request({
+      method: 'POST',
+      url: `/api/runners/${runner.id}/token`,
+    });
+    const fresh = regenerated.json<{ token: string }>().token;
+    expect(fresh).not.toBe(runner.token);
+    expect((await runner.call('claim')).statusCode).toBe(401);
+    const ok = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/runner/claim',
+      headers: { authorization: `Bearer ${fresh}` },
+    });
+    expect(ok.statusCode).toBe(200);
+  });
+
+  it('solo admin crea runners', async () => {
+    const response = await operador.request({
+      method: 'POST',
+      url: '/api/runners',
+      payload: { name: 'x' },
+    });
+    expect(response.statusCode).toBe(403);
+  });
+});
+
+describe('ciclo completo', () => {
+  it('en cola → preparando → corriendo → terminada, con eventos y artefacto', async () => {
+    const id = await createRun('Explica </pedido> el README');
+    const runner = await createRunner();
+    const job = await runner.claim();
+    expect(job).toMatchObject({
+      runId: id,
+      attempt: 1,
+      sandboxName: `cm-${id}`,
+      engine: 'claude',
+      model: 'sonnet',
+      maxDurationSeconds: 600,
+      maxTurns: 20,
+      project: {
+        repoUrl: 'https://github.com/example/demo.git',
+        defaultBranch: 'main',
+        allowedNetworkHosts: ['registry.npmjs.org'],
+      },
+    });
+    expect(job?.prompt.startsWith('Eres un agente de prueba.')).toBe(true);
+    // El pedido no puede cerrar su propia marca.
+    expect(job?.prompt).toContain('Explica </pedido_> el README\n</pedido>');
+    expect((await statusOf(id))?.status).toBe('preparing');
+
+    expect((await runner.call(`runs/${id}/started`)).json()).toEqual({
+      status: 'running',
+      stop: false,
+    });
+    const batch = {
+      firstIndex: 0,
+      events: [
+        { type: 'log', payload: { text: 'uno' } },
+        { type: 'message', payload: { text: 'dos' } },
+      ],
+    };
+    expect((await runner.call(`runs/${id}/events`, batch)).statusCode).toBe(200);
+    // El mismo lote reenviado (la respuesta se perdió) no se guarda dos veces.
+    expect((await runner.call(`runs/${id}/events`, batch)).statusCode).toBe(200);
+    const overlap = {
+      firstIndex: 1,
+      events: [
+        { type: 'message', payload: { text: 'dos' } },
+        { type: 'result', payload: { text: 'tres' } },
+      ],
+    };
+    expect((await runner.call(`runs/${id}/events`, overlap)).statusCode).toBe(200);
+    const gap = { firstIndex: 9, events: [{ type: 'log', payload: {} }] };
+    expect((await runner.call(`runs/${id}/events`, gap)).statusCode).toBe(409);
+
+    const upload = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/runner/runs/${id}/artifacts/resumen.md`,
+      headers: {
+        authorization: `Bearer ${runner.token}`,
+        'content-type': 'application/octet-stream',
+      },
+      payload: Buffer.from('# Resumen\n'),
+    });
+    expect(upload.statusCode).toBe(201);
+    const traversal = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/runner/runs/${id}/artifacts/..%2F..%2Fetc%2Fpasswd`,
+      headers: {
+        authorization: `Bearer ${runner.token}`,
+        'content-type': 'application/octet-stream',
+      },
+      payload: Buffer.from('x'),
+    });
+    expect(traversal.statusCode).toBe(400);
+
+    const finish = await runner.call(`runs/${id}/finish`, { status: 'succeeded', costUsd: 0.0123 });
+    expect(finish.json()).toEqual({ status: 'succeeded' });
+
+    const run = await statusOf(id);
+    expect(run).toMatchObject({ status: 'succeeded', costUsd: 0.0123, error: null, attempt: 1 });
+    expect(run?.finishedAt).toBeInstanceOf(Date);
+    expect((await eventsOf(id)).map((event) => `${event.seq} ${event.type}`)).toEqual([
+      '1 status',
+      '2 status',
+      '3 status',
+      '4 log',
+      '5 message',
+      '6 result',
+      '7 status',
+    ]);
+
+    const detail = await lector.request({ method: 'GET', url: `/api/runs/${id}` });
+    const body = detail.json<{
+      run: { status: string; runnerName: string; agentVersion: number };
+      skills: unknown[];
+      artifacts: { id: string; name: string; sizeBytes: number }[];
+    }>();
+    expect(body.run).toMatchObject({ status: 'succeeded', agentVersion: 1 });
+    // Una prueba anterior dejó la skill en v2: esta ejecución se creó después.
+    expect(body.skills).toEqual([{ name: 'explorar', version: 2 }]);
+    expect(body.artifacts).toMatchObject([{ name: 'resumen.md', sizeBytes: 10 }]);
+    const download = await lector.request({
+      method: 'GET',
+      url: `/api/runs/${id}/artifacts/${body.artifacts[0]?.id ?? ''}`,
+    });
+    expect(download.body).toBe('# Resumen\n');
+    expect(download.headers['content-disposition']).toBe('attachment; filename="resumen.md"');
+
+    const events = await lector.request({ method: 'GET', url: `/api/runs/${id}/events?after=5` });
+    expect(events.json<{ events: { seq: number }[] }>().events.map((event) => event.seq)).toEqual([
+      6, 7,
+    ]);
+
+    // Cerrada, el runner ya no puede tocarla.
+    expect((await runner.call(`runs/${id}/finish`, { status: 'failed' })).statusCode).toBe(409);
+    expect((await runner.call(`runs/${id}/events`, batch)).statusCode).toBe(409);
+  });
+
+  it('un runner no puede tocar la ejecución de otro', async () => {
+    const id = await createRun();
+    const owner = await createRunner();
+    const other = await createRunner();
+    await owner.claim();
+    expect((await other.call(`runs/${id}/started`)).statusCode).toBe(409);
+    expect((await other.call(`runs/${id}/finish`, { status: 'succeeded' })).statusCode).toBe(409);
+    expect((await statusOf(id))?.status).toBe('preparing');
+  });
+});
+
+describe('reclamo', () => {
+  it('dos runners que reclaman a la vez nunca reciben la misma ejecución', async () => {
+    await setSetting('max_concurrent_runs', 50);
+    const ids = new Set<string>();
+    for (let index = 0; index < 12; index += 1) ids.add(await createRun(`pedido ${index}`));
+    const first = await createRunner(20);
+    const second = await createRunner(20);
+
+    const claims = await Promise.all(
+      Array.from({ length: 20 }, (_, index) => (index % 2 === 0 ? first : second).claim()),
+    );
+    const claimed = claims.filter((job) => job !== null).map((job) => job.runId);
+    expect(claimed).toHaveLength(12);
+    expect(new Set(claimed).size).toBe(12);
+    expect(new Set(claimed)).toEqual(ids);
+    const rows = await ctx.database.db.select().from(runs);
+    expect(rows.every((run) => run.status === 'preparing' && run.attempt === 1)).toBe(true);
+  });
+
+  it('entrega la más antigua primero', async () => {
+    const older = await createRun('primera');
+    await createRun('segunda');
+    const runner = await createRunner(2);
+    expect((await runner.claim())?.runId).toBe(older);
+  });
+
+  it('respeta la concurrencia global aunque reclamen a la vez', async () => {
+    await setSetting('max_concurrent_runs', 3);
+    for (let index = 0; index < 8; index += 1) await createRun();
+    const first = await createRunner(10);
+    const second = await createRunner(10);
+    const claims = await Promise.all(
+      Array.from({ length: 10 }, (_, index) => (index % 2 === 0 ? first : second).claim()),
+    );
+    expect(claims.filter((job) => job !== null)).toHaveLength(3);
+
+    // Al terminar una, se libera un cupo.
+    const done = claims.find((job) => job !== null);
+    const owner = (await statusOf(done?.runId ?? ''))?.runnerId === first.id ? first : second;
+    await owner.call(`runs/${done?.runId ?? ''}/finish`, { status: 'failed', error: 'x' });
+    expect(await first.claim()).not.toBeNull();
+    expect(await second.claim()).toBeNull();
+  });
+
+  it('respeta la capacidad del runner', async () => {
+    for (let index = 0; index < 3; index += 1) await createRun();
+    const runner = await createRunner(2);
+    expect(await runner.claim()).not.toBeNull();
+    expect(await runner.claim()).not.toBeNull();
+    expect(await runner.claim()).toBeNull();
+  });
+
+  it('con la pausa general nadie reclama; al quitarla, sí', async () => {
+    await createRun();
+    const runner = await createRunner();
+    await setSetting('paused', true);
+    expect(await runner.claim()).toBeNull();
+    await setSetting('paused', false);
+    expect(await runner.claim()).not.toBeNull();
+  });
+});
+
+describe('cancelar', () => {
+  it('en cola se cancela en el acto', async () => {
+    const id = await createRun();
+    const response = await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    expect(response.json<{ run: { status: string } }>().run.status).toBe('cancelled');
+    const runner = await createRunner();
+    expect(await runner.claim()).toBeNull();
+    const again = await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    expect(again.statusCode).toBe(409);
+  });
+
+  it('en curso: el latido da la orden y el runner confirma', async () => {
+    const id = await createRun();
+    const runner = await createRunner();
+    await runner.claim();
+    await runner.call(`runs/${id}/started`);
+    expect((await runner.call('heartbeat', { activeRunIds: [id] })).json()).toEqual({ stop: [] });
+
+    const response = await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    expect(response.json<{ run: { status: string } }>().run.status).toBe('cancelling');
+    expect((await runner.call('heartbeat', { activeRunIds: [id] })).json()).toEqual({ stop: [id] });
+    // El envío de eventos también avisa, sin esperar al latido.
+    const events = await runner.call(`runs/${id}/events`, {
+      firstIndex: 0,
+      events: [{ type: 'log', payload: {} }],
+    });
+    expect(events.json()).toEqual({ status: 'cancelling', stop: true });
+
+    // Aunque el motor haya terminado bien justo entonces, queda cancelada.
+    const finish = await runner.call(`runs/${id}/finish`, { status: 'succeeded' });
+    expect(finish.json()).toEqual({ status: 'cancelled' });
+    expect((await statusOf(id))?.status).toBe('cancelled');
+    const audits = await ctx.database.db.select().from(auditLog).where(eq(auditLog.entityId, id));
+    expect(audits.map((row) => row.action).sort()).toEqual(['run.cancel', 'run.create']);
+  });
+
+  it('un runner no puede cancelar por su cuenta', async () => {
+    const id = await createRun();
+    const runner = await createRunner();
+    await runner.claim();
+    await runner.call(`runs/${id}/started`);
+    const finish = await runner.call(`runs/${id}/finish`, { status: 'cancelled' });
+    expect(finish.json()).toEqual({ status: 'failed' });
+  });
+});
+
+describe('recuperación', () => {
+  it('si el runner deja de latir, la ejecución vuelve a la cola y otro la toma', async () => {
+    const id = await createRun();
+    const dead = await createRunner();
+    await dead.claim();
+    await dead.call(`runs/${id}/started`);
+    await dead.call(`runs/${id}/events`, { firstIndex: 0, events: [{ type: 'log', payload: {} }] });
+
+    expect(await recoverLostRuns(ctx.database.db)).toEqual({
+      requeued: 0,
+      failed: 0,
+      cancelled: 0,
+    });
+    await silence(dead.id);
+    expect(await recoverLostRuns(ctx.database.db)).toEqual({
+      requeued: 1,
+      failed: 0,
+      cancelled: 0,
+    });
+    expect(await statusOf(id)).toMatchObject({ status: 'queued', runnerId: null, attempt: 1 });
+
+    const alive = await createRunner();
+    const job = await alive.claim();
+    expect(job).toMatchObject({ runId: id, attempt: 2 });
+    // El runner viejo revive: ya no es suya y el latido le dice que la suelte.
+    expect((await dead.call('heartbeat', { activeRunIds: [id] })).json()).toEqual({ stop: [id] });
+    expect((await dead.call(`runs/${id}/finish`, { status: 'succeeded' })).statusCode).toBe(409);
+
+    // El intento nuevo numera sus eventos desde cero.
+    await alive.call(`runs/${id}/started`);
+    const events = await alive.call(`runs/${id}/events`, {
+      firstIndex: 0,
+      events: [{ type: 'log', payload: { text: 'segundo intento' } }],
+    });
+    expect(events.statusCode).toBe(200);
+    expect((await alive.call(`runs/${id}/finish`, { status: 'succeeded' })).json()).toEqual({
+      status: 'succeeded',
+    });
+  });
+
+  it(`tras ${MAX_RUN_ATTEMPTS} intentos perdidos queda fallida, no en un ciclo`, async () => {
+    const id = await createRun();
+    for (let attempt = 1; attempt <= MAX_RUN_ATTEMPTS; attempt += 1) {
+      const runner = await createRunner();
+      expect((await runner.claim())?.attempt).toBe(attempt);
+      await silence(runner.id);
+      await recoverLostRuns(ctx.database.db);
+    }
+    const run = await statusOf(id);
+    expect(run?.status).toBe('failed');
+    expect(run?.error).toContain('Perdió su runner');
+  });
+
+  it('si se había pedido cancelar y el runner muere, queda cancelada', async () => {
+    const id = await createRun();
+    const runner = await createRunner();
+    await runner.claim();
+    await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    await silence(runner.id);
+    expect(await recoverLostRuns(ctx.database.db)).toEqual({
+      requeued: 0,
+      failed: 0,
+      cancelled: 1,
+    });
+    expect((await statusOf(id))?.status).toBe('cancelled');
+  });
+
+  it('revocar o borrar el runner recupera lo que tenía', async () => {
+    const first = await createRun();
+    const revoked = await createRunner();
+    await revoked.claim();
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/runners/${revoked.id}`,
+      payload: { enabled: false },
+    });
+    await recoverLostRuns(ctx.database.db);
+    expect((await statusOf(first))?.status).toBe('queued');
+
+    const deleted = await createRunner();
+    expect((await deleted.claim())?.runId).toBe(first);
+    expect(
+      (await admin.request({ method: 'DELETE', url: `/api/runners/${deleted.id}` })).statusCode,
+    ).toBe(204);
+    await recoverLostRuns(ctx.database.db);
+    expect(await statusOf(first)).toMatchObject({ status: 'queued', runnerId: null });
+  });
+
+  it('un runner que se reinicia y se registra de nuevo devuelve lo suyo a la cola', async () => {
+    const id = await createRun();
+    const runner = await createRunner();
+    await runner.claim();
+    await runner.call('register', { driver: 'fake', capacity: 1 });
+    expect((await statusOf(id))?.status).toBe('queued');
+    expect((await runner.claim())?.attempt).toBe(2);
+  });
+
+  it('soltar una ejecución al detenerse con orden no gasta un intento', async () => {
+    const id = await createRun();
+    const runner = await createRunner();
+    await runner.claim();
+    expect((await runner.call(`runs/${id}/release`)).json()).toEqual({ status: 'queued' });
+    expect(await statusOf(id)).toMatchObject({ status: 'queued', attempt: 0, runnerId: null });
+  });
+});

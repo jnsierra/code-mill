@@ -9,6 +9,7 @@ import { AgentsPage } from './pages/AgentsPage.js';
 import { EmptyPage } from './pages/EmptyPage.js';
 import { Message } from './pages/Message.js';
 import { ProjectsPage } from './pages/ProjectsPage.js';
+import { RunnersPage } from './pages/RunnersPage.js';
 import { SecretsPage } from './pages/SecretsPage.js';
 import { SkillsPage } from './pages/SkillsPage.js';
 import { UsersPage } from './pages/UsersPage.js';
@@ -18,6 +19,7 @@ import { CurrentUserProvider, endSession, useCurrentUser, useSessionQuery } from
 const PAGES: Partial<Record<PanelSection['path'], ReactNode>> = {
   agentes: <AgentsPage />,
   proyectos: <ProjectsPage />,
+  runners: <RunnersPage />,
   secretos: <SecretsPage />,
   skills: <SkillsPage />,
   usuarios: <UsersPage />,

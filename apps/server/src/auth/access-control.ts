@@ -2,14 +2,16 @@ import { CSRF_HEADER, roleAtLeast, type User, type UserRole } from '@code-mill/c
 import type { Db } from '@code-mill/db';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { HttpError } from '../http-error.js';
+import { findRunnerByToken, type AuthenticatedRunner } from './runner-tokens.js';
 import { SESSION_COOKIE, csrfTokenMatches, findActiveSession } from './sessions.js';
 
 /**
  * Quién puede llamar una ruta de `/api`:
  * - `'public'`: cualquiera, sin sesión (solo iniciar sesión).
+ * - `'runner'`: un runner habilitado, con su token en `Authorization: Bearer`. No usa sesión.
  * - un rol: sesión vigente con ese rol o uno superior. `'lector'` equivale a "cualquier sesión".
  */
-export type Access = 'public' | UserRole;
+export type Access = 'public' | 'runner' | UserRole;
 
 export interface AccessRule {
   method: string;
@@ -35,8 +37,10 @@ declare module 'fastify' {
     accessRules: AccessRule[];
   }
   interface FastifyRequest {
-    /** Sesión de quien llama. `null` en rutas públicas y fuera de `/api`. */
+    /** Sesión de quien llama. `null` en rutas públicas, de runner y fuera de `/api`. */
     auth: AuthContext | null;
+    /** Runner que llama. Solo en rutas con acceso `'runner'`. */
+    runner: AuthenticatedRunner | null;
   }
 }
 
@@ -57,6 +61,12 @@ export function clearSessionCookie(request: FastifyRequest, reply: FastifyReply)
   void reply.clearCookie(SESSION_COOKIE, cookieOptions(request));
 }
 
+/** Runner de la petición en una ruta con acceso `'runner'`. */
+export function requireRunner(request: FastifyRequest): AuthenticatedRunner {
+  if (!request.runner) throw new Error('requireRunner en una ruta que no es de runner');
+  return request.runner;
+}
+
 /** Sesión de la petición en una ruta que exige rol. Falla si la ruta se declaró pública. */
 export function requireAuth(request: FastifyRequest): AuthContext {
   if (!request.auth) throw new Error('requireAuth en una ruta sin sesión');
@@ -71,6 +81,8 @@ function isApiPath(url: string): boolean {
  * Único punto de control de acceso de la API. Cada ruta declara `config: { access }` y este
  * gancho decide, antes de que corra el manejador:
  *
+ * Las rutas de runner (`access: 'runner'`) solo comprueban el token del runner. Para el resto:
+ *
  * 1. origen de la petición (CSRF) en todo método que modifica datos, incluido iniciar sesión;
  * 2. sesión vigente de un usuario activo (401 si no);
  * 3. token CSRF de la sesión en todo método que modifica datos (403 si falta o no coincide);
@@ -80,6 +92,7 @@ function isApiPath(url: string): boolean {
  */
 export function installAccessControl(app: FastifyInstance, db: Db): void {
   app.decorateRequest('auth', null);
+  app.decorateRequest('runner', null);
 
   app.decorate('accessRules', []);
 
@@ -97,6 +110,17 @@ export function installAccessControl(app: FastifyInstance, db: Db): void {
   app.addHook('onRequest', async (request, reply) => {
     const access = request.routeOptions.config.access;
     if (access === undefined) return; // fuera de /api: /health y archivos del panel
+
+    if (access === 'runner') {
+      // Los runners no tienen cookie ni navegador: solo cuenta su token.
+      const header = request.headers.authorization ?? '';
+      const bearer = header.startsWith('Bearer ') ? header.slice('Bearer '.length) : '';
+      const runner = bearer === '' ? null : await findRunnerByToken(db, bearer);
+      if (!runner)
+        throw new HttpError(401, 'unauthenticated', 'Token de runner inválido o revocado');
+      request.runner = runner;
+      return;
+    }
 
     const mutates = !SAFE_METHODS.has(request.method);
     if (mutates) assertSameOrigin(request);

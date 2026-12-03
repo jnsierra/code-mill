@@ -216,7 +216,21 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@types/node@22.20.7)(vite@8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15))
 
-  apps/runner: {}
+  apps/runner:
+    dependencies:
+      '@code-mill/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@code-mill/sandbox':
+        specifier: workspace:*
+        version: link:../../packages/sandbox
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      tsx:
+        specifier: ^4.23.15
+        version: 4.23.15
 
   apps/server:
     dependencies:
@@ -322,6 +336,12 @@ importers:
       vite:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
+
+  packages/sandbox:
+    dependencies:
+      '@code-mill/core':
+        specifier: workspace:*
+        version: link:../core
 
 packages:
 

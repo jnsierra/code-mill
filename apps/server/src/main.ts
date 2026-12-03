@@ -8,6 +8,7 @@ import { buildApp } from './app.js';
 import { deleteExpiredSessions } from './auth/sessions.js';
 import { loadConfig } from './config.js';
 import { ensureFirstAdmin } from './first-admin.js';
+import { startRunSweeper } from './runs/sweeper.js';
 import { assertMasterKeyMatches } from './secrets/store.js';
 
 const config = loadConfig();
@@ -23,6 +24,7 @@ const app = await buildApp({
   webDist: config.webDist,
   db: database.db,
   secretsKey: config.secretsKey,
+  artifactsDir: config.artifactsDir,
   sessionTtlMs: config.sessionTtlMs,
   pingDatabase: () => database.ping(),
 });
@@ -50,6 +52,7 @@ if (firstAdmin === 'created') {
   );
 }
 await deleteExpiredSessions(database.db);
+const stopSweeper = startRunSweeper(database.db, app.log);
 
 let closing = false;
 async function shutdown(signal: string): Promise<void> {
@@ -57,6 +60,7 @@ async function shutdown(signal: string): Promise<void> {
   closing = true;
   app.log.info({ signal }, 'cerrando');
   try {
+    stopSweeper();
     await app.close();
     await database.close();
     process.exitCode = 0;

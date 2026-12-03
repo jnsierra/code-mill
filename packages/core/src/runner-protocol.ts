@@ -1,0 +1,212 @@
+import { z } from 'zod';
+import { engineSchema, runOriginSchema, runnerDriverSchema, type RunnerDriver } from './enums.js';
+import { runStatusSchema } from './run-status.js';
+
+/*
+ * Protocolo entre el runner y el plano de control. Todo lo inicia el runner con HTTP saliente
+ * hacia `/api/runner/*`, identificándose con `Authorization: Bearer <token>`.
+ */
+
+/** Prefijo del nombre de los sandboxes de code-mill; el resto es el identificador de la ejecución. */
+export const SANDBOX_NAME_PREFIX = 'cm-';
+export const sandboxNameForRun = (runId: string): string => `${SANDBOX_NAME_PREFIX}${runId}`;
+
+/** Cada cuánto late un runner y cuánto silencio hace falta para darlo por perdido. */
+export const RUNNER_HEARTBEAT_SECONDS = 5;
+export const RUNNER_LOST_AFTER_SECONDS = 45;
+/** Veces que una ejecución puede volver a la cola por perder su runner antes de darla por fallida. */
+export const MAX_RUN_ATTEMPTS = 3;
+
+// ---------- Eventos de una ejecución ----------
+
+/**
+ * Tipos de evento comunes a todos los motores:
+ * - `status`: cambio de estado, lo escribe el plano de control.
+ * - `log`: línea de texto del sandbox o del runner.
+ * - `message`, `tool_use`, `tool_result`, `result`, `error`, `usage`: lo que hace el motor.
+ */
+export const RUN_EVENT_TYPES = [
+  'status',
+  'log',
+  'message',
+  'tool_use',
+  'tool_result',
+  'result',
+  'error',
+  'usage',
+] as const;
+export const runEventTypeSchema = z.enum(RUN_EVENT_TYPES);
+export type RunEventType = z.infer<typeof runEventTypeSchema>;
+
+export const runnerEventSchema = z.object({
+  type: runEventTypeSchema.exclude(['status']),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type RunnerEvent = z.infer<typeof runnerEventSchema>;
+
+// ---------- Registro y latido ----------
+
+export interface RunnerRegistration {
+  driver: RunnerDriver;
+  capacity: number;
+}
+export const runnerRegisterRequestSchema = z.object({
+  driver: runnerDriverSchema,
+  capacity: z.number().int().min(1).max(64),
+});
+export const runnerRegisterResponseSchema = z.object({
+  runnerId: z.uuid(),
+  name: z.string(),
+  heartbeatSeconds: z.number(),
+});
+
+export const runnerHeartbeatRequestSchema = z.object({
+  /** Ejecuciones que el runner tiene en marcha ahora mismo. */
+  activeRunIds: z.array(z.uuid()).max(64),
+});
+export const runnerHeartbeatResponseSchema = z.object({
+  /** Ejecuciones que hay que detener: se pidió cancelar o ya no son de este runner. */
+  stop: z.array(z.uuid()),
+});
+
+// ---------- Trabajo ----------
+
+export const runnerJobSchema = z.object({
+  runId: z.uuid(),
+  attempt: z.number().int(),
+  sandboxName: z.string(),
+  project: z.object({
+    name: z.string(),
+    repoUrl: z.string(),
+    defaultBranch: z.string(),
+    allowedNetworkHosts: z.array(z.string()),
+  }),
+  agentName: z.string(),
+  engine: engineSchema,
+  model: z.string(),
+  /** Prompt completo: rol del agente y pedido del usuario marcado como dato. */
+  prompt: z.string(),
+  maxDurationSeconds: z.number().int(),
+  maxTurns: z.number().int(),
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      version: z.number().int(),
+      /** Todos los archivos de la skill, `SKILL.md` incluido, con su contenido en base64. */
+      files: z.array(z.object({ path: z.string(), contentBase64: z.string() })),
+    }),
+  ),
+});
+export type RunnerJob = z.infer<typeof runnerJobSchema>;
+
+export const runnerClaimResponseSchema = z.object({ job: runnerJobSchema.nullable() });
+
+export const runnerEventsRequestSchema = z.object({
+  /** Posición del primer evento del lote dentro de este intento, desde 0. */
+  firstIndex: z.number().int().min(0),
+  events: z.array(runnerEventSchema).min(1).max(500),
+});
+export const runnerRunStateSchema = z.object({
+  status: runStatusSchema,
+  /** `true` si el runner debe detener la ejecución y eliminar el sandbox. */
+  stop: z.boolean(),
+});
+
+export const runnerFinishRequestSchema = z.object({
+  status: z.enum(['succeeded', 'failed', 'cancelled', 'timed_out']),
+  error: z.string().max(4000).optional(),
+  costUsd: z.number().min(0).optional(),
+});
+export type RunnerFinishRequest = z.infer<typeof runnerFinishRequestSchema>;
+
+// ---------- API del panel: runners y ejecuciones ----------
+
+export const createRunnerRequestSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .regex(
+      /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+      'El nombre solo admite letras, números, punto y guiones',
+    ),
+});
+export const updateRunnerRequestSchema = z.object({ enabled: z.boolean() });
+
+export const runnerSummarySchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  driver: runnerDriverSchema,
+  capacity: z.number().int(),
+  enabled: z.boolean(),
+  lastHeartbeatAt: z.coerce.date().nullable(),
+  /** Latió hace poco. */
+  online: z.boolean(),
+  activeRuns: z.number().int(),
+  createdAt: z.coerce.date(),
+});
+export type RunnerSummary = z.infer<typeof runnerSummarySchema>;
+export const runnerListResponseSchema = z.object({ runners: z.array(runnerSummarySchema) });
+/** El token solo viaja en esta respuesta, al crear el runner o al regenerarlo. */
+export const runnerTokenResponseSchema = z.object({
+  runner: runnerSummarySchema,
+  token: z.string(),
+});
+
+export const createRunRequestSchema = z.object({
+  agentId: z.uuid(),
+  projectId: z.uuid(),
+  instruction: z.string().trim().min(1, 'Escribe la instrucción').max(20_000),
+});
+export type CreateRunRequest = z.infer<typeof createRunRequestSchema>;
+
+/** Una ejecución como la muestra el panel, con los nombres de lo que referencia. */
+export const runSummarySchema = z.object({
+  id: z.uuid(),
+  status: runStatusSchema,
+  origin: runOriginSchema,
+  instruction: z.string(),
+  agentId: z.uuid(),
+  agentName: z.string(),
+  agentVersion: z.number().int(),
+  engine: engineSchema,
+  model: z.string(),
+  projectId: z.uuid(),
+  projectName: z.string(),
+  runnerName: z.string().nullable(),
+  requestedByEmail: z.string().nullable(),
+  attempt: z.number().int(),
+  error: z.string().nullable(),
+  costUsd: z.number().nullable(),
+  createdAt: z.coerce.date(),
+  claimedAt: z.coerce.date().nullable(),
+  startedAt: z.coerce.date().nullable(),
+  finishedAt: z.coerce.date().nullable(),
+});
+export type RunSummary = z.infer<typeof runSummarySchema>;
+
+export const runEventViewSchema = z.object({
+  seq: z.number().int(),
+  type: z.string(),
+  payload: z.record(z.string(), z.unknown()),
+  createdAt: z.coerce.date(),
+});
+export type RunEventView = z.infer<typeof runEventViewSchema>;
+
+export const runArtifactViewSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int(),
+  createdAt: z.coerce.date(),
+});
+export type RunArtifactView = z.infer<typeof runArtifactViewSchema>;
+
+export const runListResponseSchema = z.object({ runs: z.array(runSummarySchema) });
+export const runResponseSchema = z.object({ run: runSummarySchema });
+export const runDetailResponseSchema = z.object({
+  run: runSummarySchema,
+  skills: z.array(z.object({ name: z.string(), version: z.number().int() })),
+  artifacts: z.array(runArtifactViewSchema),
+});
+export type RunDetailResponse = z.infer<typeof runDetailResponseSchema>;
+export const runEventsResponseSchema = z.object({ events: z.array(runEventViewSchema) });

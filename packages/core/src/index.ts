@@ -5,5 +5,6 @@ export * from './enums.js';
 export * from './health.js';
 export * from './prompt.js';
 export * from './run-status.js';
+export * from './runner-protocol.js';
 export * from './settings.js';
 export * from './skills.js';

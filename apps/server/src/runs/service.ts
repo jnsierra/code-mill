@@ -1,0 +1,564 @@
+import {
+  MAX_RUN_ATTEMPTS,
+  RUNNER_LOST_AFTER_SECONDS,
+  assertRunTransition,
+  buildRunPrompt,
+  isTerminalRunStatus,
+  sandboxNameForRun,
+  settingsSchema,
+  type Run,
+  type RunOrigin,
+  type RunStatus,
+  type RunnerEvent,
+  type RunnerFinishRequest,
+  type RunnerJob,
+  type RunnerRegistration,
+  type Settings,
+} from '@code-mill/core';
+import { schema, type Db } from '@code-mill/db';
+import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
+import { recordAudit } from '../audit.js';
+import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
+import { HttpError } from '../http-error.js';
+import type { DbOrTx } from '../skills/service.js';
+
+const {
+  agentVersions,
+  agents,
+  projects,
+  runEvents,
+  runSkills,
+  runners,
+  runs,
+  settings,
+  skillFiles,
+  skillVersions,
+  skills,
+} = schema;
+
+/** Estados en los que una ejecución está en manos de un runner y ocupa un cupo. */
+const HELD_STATUSES = [
+  'preparing',
+  'running',
+  'cancelling',
+] as const satisfies readonly RunStatus[];
+
+// Identificador arbitrario del candado que serializa los reclamos: así el conteo de la
+// concurrencia global y el reclamo ocurren como una sola operación.
+const CLAIM_LOCK_ID = 727_003;
+
+/** Tiempo de gracia para que un runner empiece a informar una ejecución recién reclamada. */
+const UNREPORTED_GRACE_MS = 30_000;
+
+async function lockRun(tx: DbOrTx, runId: string): Promise<Run> {
+  const [run] = await tx.select().from(runs).where(eq(runs.id, runId)).for('update');
+  if (!run) throw new HttpError(404, 'not_found', 'La ejecución no existe');
+  return run;
+}
+
+/** Agrega un evento al final. Quien llama tiene bloqueada la fila de la ejecución. */
+async function appendEvents(
+  tx: DbOrTx,
+  runId: string,
+  events: { type: string; payload: Record<string, unknown> }[],
+): Promise<void> {
+  if (events.length === 0) return;
+  const [last] = await tx
+    .select({ seq: sql<number>`coalesce(max(${runEvents.seq}), 0)::int` })
+    .from(runEvents)
+    .where(eq(runEvents.runId, runId));
+  const base = last?.seq ?? 0;
+  await tx
+    .insert(runEvents)
+    .values(events.map((event, index) => ({ runId, seq: base + index + 1, ...event })));
+}
+
+/** Cambia el estado validando la transición y deja el evento `status`. */
+async function transition(
+  tx: DbOrTx,
+  run: Run,
+  to: RunStatus,
+  changes: Partial<typeof runs.$inferInsert> = {},
+  reason?: string,
+): Promise<void> {
+  assertRunTransition(run.status, to);
+  await tx
+    .update(runs)
+    .set({ ...changes, status: to, ...(isTerminalRunStatus(to) ? { finishedAt: new Date() } : {}) })
+    .where(eq(runs.id, run.id));
+  await appendEvents(tx, run.id, [
+    { type: 'status', payload: { status: to, from: run.status, ...(reason ? { reason } : {}) } },
+  ]);
+}
+
+/** Devuelve a la cola una ejecución que perdió su runner, o la cierra si ya no se puede. */
+async function recover(
+  tx: DbOrTx,
+  run: Run,
+  reason: string,
+): Promise<'requeued' | 'failed' | 'cancelled'> {
+  if (run.status === 'cancelling') {
+    await transition(tx, run, 'cancelled', {}, reason);
+    return 'cancelled';
+  }
+  if (run.attempt >= MAX_RUN_ATTEMPTS) {
+    await transition(
+      tx,
+      run,
+      'failed',
+      { error: `Perdió su runner ${run.attempt} veces: ${reason}` },
+      reason,
+    );
+    return 'failed';
+  }
+  await transition(
+    tx,
+    run,
+    'queued',
+    { runnerId: null, claimedAt: null, startedAt: null, runnerEventCursor: 0 },
+    reason,
+  );
+  return 'requeued';
+}
+
+export async function readSettings(db: DbOrTx): Promise<Settings> {
+  const rows = await db.select().from(settings);
+  return settingsSchema.parse(Object.fromEntries(rows.map((row) => [row.key, row.value])));
+}
+
+// ---------- Crear y cancelar (panel, API, Slack) ----------
+
+export interface NewRun {
+  agentId: string;
+  projectId: string;
+  instruction: string;
+  origin: RunOrigin;
+  requestedByUserId: string | null;
+}
+
+/**
+ * Crea una ejecución en cola con la versión vigente del agente y de sus skills ya resueltas:
+ * lo que se edite después no cambia lo que esta ejecución va a recibir.
+ */
+export async function createRun(db: Db, input: NewRun): Promise<Run> {
+  return db.transaction(async (tx) => {
+    const [agent] = await tx.select().from(agents).where(eq(agents.id, input.agentId));
+    if (!agent) throw new HttpError(400, 'invalid_request', 'El agente no existe');
+    if (!agent.active)
+      throw new HttpError(409, 'conflict', `El agente ${agent.name} está inactivo`);
+    const [project] = await tx.select().from(projects).where(eq(projects.id, input.projectId));
+    if (!project) throw new HttpError(400, 'invalid_request', 'El proyecto no existe');
+    if (!project.active) {
+      throw new HttpError(409, 'conflict', `El proyecto ${project.name} está inactivo`);
+    }
+
+    const version = await latestAgentVersion(tx, agent.id);
+    if (!version) throw new Error(`el agente ${agent.id} no tiene versiones`);
+    const resolved = await resolveAgentSkills(tx, version.id);
+
+    const [run] = await tx
+      .insert(runs)
+      .values({
+        agentId: agent.id,
+        agentVersionId: version.id,
+        projectId: project.id,
+        origin: input.origin,
+        instruction: input.instruction,
+        requestedByUserId: input.requestedByUserId,
+      })
+      .returning();
+    if (!run) throw new Error('no se pudo crear la ejecución');
+    if (resolved.length > 0) {
+      await tx
+        .insert(runSkills)
+        .values(resolved.map((skill) => ({ runId: run.id, skillVersionId: skill.skillVersionId })));
+    }
+    await appendEvents(tx, run.id, [{ type: 'status', payload: { status: 'queued' } }]);
+    await recordAudit(tx, {
+      actorUserId: input.requestedByUserId,
+      action: 'run.create',
+      entityType: 'run',
+      entityId: run.id,
+      details: {
+        agent: agent.name,
+        agentVersion: version.version,
+        project: project.name,
+        origin: input.origin,
+      },
+    });
+    return run;
+  });
+}
+
+/** Pide cancelar. En cola se cancela ya; con runner, queda en `cancelling` hasta que él confirme. */
+export async function requestCancel(
+  db: Db,
+  runId: string,
+  actorUserId: string | null,
+): Promise<Run> {
+  return db.transaction(async (tx) => {
+    const run = await lockRun(tx, runId);
+    if (isTerminalRunStatus(run.status)) {
+      throw new HttpError(409, 'conflict', 'La ejecución ya terminó');
+    }
+    if (run.status !== 'cancelling') {
+      await transition(
+        tx,
+        run,
+        run.status === 'queued' ? 'cancelled' : 'cancelling',
+        {},
+        'cancelada por un usuario',
+      );
+      await recordAudit(tx, {
+        actorUserId,
+        action: 'run.cancel',
+        entityType: 'run',
+        entityId: run.id,
+        details: { from: run.status },
+      });
+    }
+    return lockRun(tx, runId);
+  });
+}
+
+// ---------- Protocolo del runner ----------
+
+async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
+  const [row] = await tx
+    .select({ version: agentVersions, agentName: agents.name, project: projects })
+    .from(agentVersions)
+    .innerJoin(agents, eq(agents.id, agentVersions.agentId))
+    .innerJoin(projects, eq(projects.id, run.projectId))
+    .where(eq(agentVersions.id, run.agentVersionId));
+  if (!row) throw new Error(`la ejecución ${run.id} apunta a datos que no existen`);
+
+  const versions = await tx
+    .select({
+      id: skillVersions.id,
+      name: skills.name,
+      version: skillVersions.version,
+      skillMd: skillVersions.skillMd,
+    })
+    .from(runSkills)
+    .innerJoin(skillVersions, eq(skillVersions.id, runSkills.skillVersionId))
+    .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+    .where(eq(runSkills.runId, run.id))
+    .orderBy(asc(skills.name));
+  const jobSkills: RunnerJob['skills'] = [];
+  for (const version of versions) {
+    const files = await tx
+      .select({ path: skillFiles.path, content: skillFiles.content })
+      .from(skillFiles)
+      .where(eq(skillFiles.skillVersionId, version.id))
+      .orderBy(asc(skillFiles.path));
+    jobSkills.push({
+      name: version.name,
+      version: version.version,
+      files: [
+        {
+          path: 'SKILL.md',
+          contentBase64: Buffer.from(version.skillMd, 'utf8').toString('base64'),
+        },
+        ...files.map((file) => ({
+          path: file.path,
+          contentBase64: file.content.toString('base64'),
+        })),
+      ],
+    });
+  }
+
+  return {
+    runId: run.id,
+    attempt: run.attempt,
+    sandboxName: sandboxNameForRun(run.id),
+    project: {
+      name: row.project.name,
+      repoUrl: row.project.repoUrl,
+      defaultBranch: row.project.defaultBranch,
+      allowedNetworkHosts: row.project.allowedNetworkHosts,
+    },
+    agentName: row.agentName,
+    engine: row.version.engine,
+    model: row.version.model,
+    // El pedido del usuario solo viaja dentro del prompt, marcado como dato.
+    prompt: buildRunPrompt({ rolePrompt: row.version.rolePrompt, instruction: run.instruction }),
+    maxDurationSeconds: row.version.maxDurationSeconds,
+    maxTurns: row.version.maxTurns,
+    skills: jobSkills,
+  };
+}
+
+/**
+ * Entrega a un runner la ejecución más antigua en cola, o `null` si no le toca ninguna: pausa
+ * general, concurrencia global al tope, el runner ya está lleno o la cola está vacía.
+ */
+export async function claimRun(db: Db, runner: AuthenticatedRunner): Promise<RunnerJob | null> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(${CLAIM_LOCK_ID})`);
+
+    const config = await readSettings(tx);
+    if (config.paused) return null;
+
+    const held = await tx
+      .select({ runnerId: runs.runnerId })
+      .from(runs)
+      .where(inArray(runs.status, [...HELD_STATUSES]));
+    if (held.length >= config.max_concurrent_runs) return null;
+    if (held.filter((run) => run.runnerId === runner.id).length >= runner.capacity) return null;
+
+    const [next] = await tx
+      .select()
+      .from(runs)
+      .where(eq(runs.status, 'queued'))
+      .orderBy(asc(runs.createdAt), asc(runs.id))
+      .limit(1)
+      .for('update', { skipLocked: true });
+    if (!next) return null;
+
+    const claimed = { runnerId: runner.id, claimedAt: new Date(), attempt: next.attempt + 1 };
+    await transition(
+      tx,
+      next,
+      'preparing',
+      { ...claimed, runnerEventCursor: 0 },
+      `runner ${runner.name}`,
+    );
+    return buildJob(tx, { ...next, ...claimed });
+  });
+}
+
+/** La ejecución, bloqueada, si sigue en manos de este runner. Si no, el runner debe soltarla. */
+async function lockOwnedRun(tx: DbOrTx, runner: AuthenticatedRunner, runId: string): Promise<Run> {
+  const run = await lockRun(tx, runId);
+  if (run.runnerId !== runner.id || !(HELD_STATUSES as readonly RunStatus[]).includes(run.status)) {
+    throw new HttpError(409, 'conflict', 'Esta ejecución ya no está asignada a este runner');
+  }
+  return run;
+}
+
+/** Falla con 409 si la ejecución no está en manos de este runner. */
+export async function assertRunHeldBy(
+  db: Db,
+  runner: AuthenticatedRunner,
+  runId: string,
+): Promise<void> {
+  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+  if (!run) throw new HttpError(404, 'not_found', 'La ejecución no existe');
+  if (run.runnerId !== runner.id || !(HELD_STATUSES as readonly RunStatus[]).includes(run.status)) {
+    throw new HttpError(409, 'conflict', 'Esta ejecución ya no está asignada a este runner');
+  }
+}
+
+export interface RunState {
+  status: RunStatus;
+  stop: boolean;
+}
+
+/** El runner avisa que el sandbox está listo y el motor arranca. */
+export async function markRunStarted(
+  db: Db,
+  runner: AuthenticatedRunner,
+  runId: string,
+): Promise<RunState> {
+  return db.transaction(async (tx) => {
+    const run = await lockOwnedRun(tx, runner, runId);
+    if (run.status === 'preparing') {
+      await transition(tx, run, 'running', { startedAt: new Date() });
+      return { status: 'running', stop: false };
+    }
+    return { status: run.status, stop: run.status === 'cancelling' };
+  });
+}
+
+/**
+ * Guarda un lote de eventos del runner. `firstIndex` es la posición del primer evento dentro
+ * del intento: si el lote (o parte) ya se había guardado, esa parte se ignora.
+ */
+export async function appendRunnerEvents(
+  db: Db,
+  runner: AuthenticatedRunner,
+  runId: string,
+  firstIndex: number,
+  events: RunnerEvent[],
+): Promise<RunState> {
+  return db.transaction(async (tx) => {
+    const run = await lockOwnedRun(tx, runner, runId);
+    if (firstIndex > run.runnerEventCursor) {
+      throw new HttpError(
+        409,
+        'conflict',
+        `Faltan eventos: se esperaba el ${run.runnerEventCursor}`,
+      );
+    }
+    const fresh = events.slice(run.runnerEventCursor - firstIndex);
+    if (fresh.length > 0) {
+      await appendEvents(tx, run.id, fresh);
+      await tx
+        .update(runs)
+        .set({ runnerEventCursor: run.runnerEventCursor + fresh.length })
+        .where(eq(runs.id, run.id));
+    }
+    return { status: run.status, stop: run.status === 'cancelling' };
+  });
+}
+
+/** Cierre de una ejecución por su runner, con el estado final. */
+export async function finishRun(
+  db: Db,
+  runner: AuthenticatedRunner,
+  runId: string,
+  result: RunnerFinishRequest,
+): Promise<RunStatus> {
+  return db.transaction(async (tx) => {
+    const run = await lockOwnedRun(tx, runner, runId);
+    let final: RunStatus = result.status;
+    let error = result.error ?? null;
+    if (run.status === 'cancelling') {
+      // Se había pedido cancelar: salvo que el runner informe un fallo, queda cancelada.
+      final = result.status === 'failed' ? 'failed' : 'cancelled';
+    } else if (
+      result.status === 'cancelled' ||
+      (run.status === 'preparing' && result.status === 'succeeded')
+    ) {
+      // El runner no cancela por su cuenta, y nada termina bien sin haber empezado.
+      final = 'failed';
+      error = error ?? `El runner informó "${result.status}" con la ejecución en ${run.status}`;
+    }
+    await transition(tx, run, final, {
+      error: final === 'succeeded' || final === 'cancelled' ? null : error,
+      ...(result.costUsd === undefined ? {} : { costUsd: result.costUsd }),
+    });
+    return final;
+  });
+}
+
+/** El runner se detiene con orden y devuelve lo que tenía: vuelve a la cola sin contar como intento. */
+export async function releaseRun(
+  db: Db,
+  runner: AuthenticatedRunner,
+  runId: string,
+): Promise<RunStatus> {
+  return db.transaction(async (tx) => {
+    const run = await lockOwnedRun(tx, runner, runId);
+    if (run.status === 'cancelling') {
+      await transition(tx, run, 'cancelled', {}, 'runner detenido');
+      return 'cancelled';
+    }
+    await transition(
+      tx,
+      run,
+      'queued',
+      {
+        runnerId: null,
+        claimedAt: null,
+        startedAt: null,
+        runnerEventCursor: 0,
+        attempt: Math.max(0, run.attempt - 1),
+      },
+      'runner detenido',
+    );
+    return 'queued';
+  });
+}
+
+/**
+ * Latido. Devuelve qué ejecuciones debe detener el runner, y recupera las que el plano de
+ * control cree que tiene pero él ya no informa.
+ */
+export async function heartbeat(
+  db: Db,
+  runner: AuthenticatedRunner,
+  activeRunIds: string[],
+  now = new Date(),
+): Promise<string[]> {
+  return db.transaction(async (tx) => {
+    await tx.update(runners).set({ lastHeartbeatAt: now }).where(eq(runners.id, runner.id));
+
+    const owned = await tx
+      .select()
+      .from(runs)
+      .where(and(eq(runs.runnerId, runner.id), inArray(runs.status, [...HELD_STATUSES])))
+      .for('update');
+    const ownedById = new Map(owned.map((run) => [run.id, run]));
+
+    // El runner informa algo que ya no es suyo (se reasignó o terminó) o que hay que cancelar.
+    const stop = activeRunIds.filter((id) => {
+      const run = ownedById.get(id);
+      return run === undefined || run.status === 'cancelling';
+    });
+
+    // El plano de control cree que el runner tiene algo que él no informa: lo perdió.
+    for (const run of owned) {
+      const claimedAgo = now.getTime() - (run.claimedAt?.getTime() ?? 0);
+      if (!activeRunIds.includes(run.id) && claimedAgo > UNREPORTED_GRACE_MS) {
+        await recover(tx, run, `el runner ${runner.name} dejó de informarla`);
+      }
+    }
+    return stop;
+  });
+}
+
+/** Un runner que se registra acaba de arrancar: no tiene nada en marcha, así que lo suyo se recupera. */
+export async function registerRunner(
+  db: Db,
+  runner: AuthenticatedRunner,
+  info: RunnerRegistration,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx
+      .update(runners)
+      .set({ driver: info.driver, capacity: info.capacity, lastHeartbeatAt: new Date() })
+      .where(eq(runners.id, runner.id));
+    const owned = await tx
+      .select()
+      .from(runs)
+      .where(and(eq(runs.runnerId, runner.id), inArray(runs.status, [...HELD_STATUSES])))
+      .for('update');
+    for (const run of owned) await recover(tx, run, `el runner ${runner.name} se reinició`);
+  });
+}
+
+export interface RecoveryResult {
+  requeued: number;
+  failed: number;
+  cancelled: number;
+}
+
+/**
+ * Recupera las ejecuciones cuyo runner dejó de latir, fue revocado o ya no existe. La corre el
+ * plano de control cada pocos segundos.
+ */
+export async function recoverLostRuns(db: Db, now = new Date()): Promise<RecoveryResult> {
+  const result: RecoveryResult = { requeued: 0, failed: 0, cancelled: 0 };
+  const deadline = new Date(now.getTime() - RUNNER_LOST_AFTER_SECONDS * 1000);
+  await db.transaction(async (tx) => {
+    const lost = await tx
+      .select({ run: runs, runnerName: runners.name, enabled: runners.enabled })
+      .from(runs)
+      .leftJoin(runners, eq(runners.id, runs.runnerId))
+      .where(
+        and(
+          inArray(runs.status, [...HELD_STATUSES]),
+          or(
+            isNull(runs.runnerId),
+            eq(runners.enabled, false),
+            isNull(runners.lastHeartbeatAt),
+            lt(runners.lastHeartbeatAt, deadline),
+          ),
+        ),
+      )
+      .for('update', { of: runs, skipLocked: true });
+    for (const { run, runnerName, enabled } of lost) {
+      const reason =
+        runnerName === null
+          ? 'su runner ya no existe'
+          : enabled === false
+            ? `el runner ${runnerName} fue revocado`
+            : `el runner ${runnerName} dejó de latir`;
+      const outcome = await recover(tx, run, reason);
+      result[outcome] += 1;
+    }
+  });
+  return result;
+}

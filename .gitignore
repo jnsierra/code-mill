@@ -7,3 +7,5 @@ coverage/
 !.env.example
 .DS_Store
 *.log
+# Datos locales: artefactos del servidor y carpeta de trabajo del runner.
+data/

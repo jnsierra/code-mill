@@ -149,6 +149,10 @@ export const runSchema = z.object({
   slackUserId: z.string().nullable(),
   requestedByUserId: id.nullable(),
   runnerId: id.nullable(),
+  /** Veces que un runner la reclamó. */
+  attempt: z.number().int().min(0),
+  /** Eventos del runner aceptados en el intento actual; uso interno del protocolo. */
+  runnerEventCursor: z.number().int().min(0),
   error: z.string().nullable(),
   costUsd: z.number().min(0).nullable(),
   createdAt: date,

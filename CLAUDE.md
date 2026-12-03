@@ -36,7 +36,7 @@ apps/web/          panel
 apps/runner/       proceso del host
 packages/core/     tipos, esquemas Zod, estados de ejecución
 packages/db/       esquema Drizzle y migraciones
-packages/sandbox/  interfaz SandboxDriver; drivers sbx y docker
+packages/sandbox/  interfaz SandboxDriver; drivers sbx y docker; driver falso para pruebas
 packages/engines/  adaptadores claude y codex
 seeds/             agentes y skills iniciales
 ```
@@ -72,7 +72,8 @@ Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión d
 | Todas las pruebas (necesitan `pnpm db:up`) | `pnpm test` |
 | Un archivo de pruebas | `pnpm test apps/server/src/app.test.ts` |
 | Una prueba por nombre | `pnpm test -t "responde 503"` |
-| Las pruebas de un paquete | `pnpm test --project db` (`server`, `web`, `core`, `db`) |
+| Las pruebas de un paquete | `pnpm test --project db` (`server`, `web`, `core`, `db`, `sandbox`, `runner`) |
+| Arrancar un runner en el host | `pnpm runner` (lee `.env.runner`; ver `.env.example`) |
 | Pruebas en modo observador | `pnpm test:watch` |
 | Aplicar migraciones desde el host | `pnpm db:migrate` |
 | Generar una migración tras cambiar el esquema | `pnpm db:generate --name <nombre>` |
@@ -150,3 +151,13 @@ En el panel, cada sección define sus subrutas con `<Routes>` dentro de su pági
 `SECRETS_MASTER_KEY` (32 bytes en base64 o hexadecimal) cifra los secretos con AES-256-GCM; es obligatoria, y `app` no arranca si no descifra los secretos que ya existen. El cifrado está en `apps/server/src/secrets/crypto.ts`. Las respuestas de secretos se arman con `publicSecretColumns` (sin `encrypted_value`); para usar un valor dentro del servidor está `readSecretValue`, que ninguna ruta debe devolver.
 
 De un agente se versiona motor, modelo, prompt de rol, límites y skills; toda versión nueva nace en `addVersion` (`apps/server/src/routes/agents.ts`). El prompt que recibe el motor lo arma `buildRunPrompt` (`packages/core/src/prompt.ts`) y las skills a copiar las resuelve `resolveAgentSkills` (`apps/server/src/agents/service.ts`): la vista previa y las ejecuciones deben usar las dos, para que lo que se ve sea lo que se ejecuta.
+
+## Runner y cola
+
+El protocolo entre runner y plano de control está en `packages/core/src/runner-protocol.ts` y sus rutas en `apps/server/src/routes/runner-protocol.ts`, con `config: { access: 'runner' }`: se entra con el token del runner (`Authorization: Bearer`), no con sesión. En ellas se usa `requireRunner(request)`, no `requireAuth`.
+
+Todo cambio de estado de una ejecución pasa por `apps/server/src/runs/service.ts` (`createRun`, `claimRun`, `finishRun`, `requestCancel`, `recoverLostRuns`…), que valida la transición y deja el evento `status`. No actualices `runs.status` por otro camino. Quien cree ejecuciones desde otro origen (Slack) debe llamar a `createRun`.
+
+El runner (`apps/runner`) solo conoce al plano de control por la interfaz `ControlPlane` y a los sandboxes por `SandboxDriver` (`packages/sandbox`); sus pruebas usan un plano de control en memoria y `FakeSandboxDriver`. Regla que no se rompe: el sandbox se elimina siempre, y antes de informar el final. Los comandos van al driver como lista de argumentos, nunca como línea de shell.
+
+Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env.runner` y corre `pnpm runner`. Con `RUNNER_DRIVER=fake` no hace falta `sbx`. Un runner muerto con `kill -9` tarda unos 45 s en darse por perdido.

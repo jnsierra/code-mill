@@ -15,7 +15,7 @@ export const USER_ROLES = ['admin', 'operador', 'lector'] as const;
 export const userRoleSchema = z.enum(USER_ROLES);
 export type UserRole = z.infer<typeof userRoleSchema>;
 
-/** Cómo aísla un runner sus ejecuciones. */
-export const RUNNER_DRIVERS = ['sbx', 'docker'] as const;
+/** Cómo aísla un runner sus ejecuciones. `fake` no aísla nada: simula el sandbox, para pruebas. */
+export const RUNNER_DRIVERS = ['sbx', 'docker', 'fake'] as const;
 export const runnerDriverSchema = z.enum(RUNNER_DRIVERS);
 export type RunnerDriver = z.infer<typeof runnerDriverSchema>;

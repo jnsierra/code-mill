@@ -2,6 +2,9 @@ import { CSRF_HEADER, sessionResponseSchema, type User, type UserRole } from '@c
 import { schema } from '@code-mill/db';
 import { createTestDatabase, type TestDatabase } from '@code-mill/db/testing';
 import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fastify';
 import { buildApp, type AppOptions } from './app.js';
 import { LoginThrottle } from './auth/login-throttle.js';
@@ -38,9 +41,11 @@ export async function createTestContext(
   options: Partial<Omit<AppOptions, 'db'>> = {},
 ): Promise<TestContext> {
   const database = await createTestDatabase();
+  const artifactsDir = await mkdtemp(join(tmpdir(), 'code-mill-artifacts-'));
   const app = await buildApp({
     db: database.db,
     secretsKey: randomBytes(32),
+    artifactsDir,
     pingDatabase: () => database.ping(),
     // Sin límite práctico, para que las pruebas de otros temas no choquen con él.
     loginThrottle: new LoginThrottle({ maxPerEmail: 1000, maxPerAddress: 1000 }),
@@ -101,6 +106,7 @@ export async function createTestContext(
     async destroy() {
       await app.close();
       await database.destroy();
+      await rm(artifactsDir, { recursive: true, force: true });
     },
   };
   return context;

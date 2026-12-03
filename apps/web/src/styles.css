@@ -500,3 +500,12 @@ label.check {
 pre.diff {
   white-space: pre-wrap;
 }
+
+pre.token {
+  user-select: all;
+  overflow-x: auto;
+  padding: 0.5rem 0.75rem;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border, #d0d7de);
+  border-radius: 6px;
+}
