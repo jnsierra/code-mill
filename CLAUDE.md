@@ -72,7 +72,8 @@ Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión d
 | Todas las pruebas (necesitan `pnpm db:up`) | `pnpm test` |
 | Un archivo de pruebas | `pnpm test apps/server/src/app.test.ts` |
 | Una prueba por nombre | `pnpm test -t "responde 503"` |
-| Las pruebas de un paquete | `pnpm test --project db` (`server`, `web`, `core`, `db`, `sandbox`, `runner`) |
+| Las pruebas de un paquete | `pnpm test --project db` (`server`, `web`, `core`, `db`, `sandbox`, `engines`, `runner`) |
+| Prueba real con `sbx` y los dos motores (gasta tokens) | `pnpm test:sbx` |
 | Arrancar un runner en el host | `pnpm runner` (lee `.env.runner`; ver `.env.example`) |
 | Pruebas en modo observador | `pnpm test:watch` |
 | Aplicar migraciones desde el host | `pnpm db:migrate` |
@@ -160,4 +161,12 @@ Todo cambio de estado de una ejecución pasa por `apps/server/src/runs/service.t
 
 El runner (`apps/runner`) solo conoce al plano de control por la interfaz `ControlPlane` y a los sandboxes por `SandboxDriver` (`packages/sandbox`); sus pruebas usan un plano de control en memoria y `FakeSandboxDriver`. Regla que no se rompe: el sandbox se elimina siempre, y antes de informar el final. Los comandos van al driver como lista de argumentos, nunca como línea de shell.
 
-Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env.runner` y corre `pnpm runner`. Con `RUNNER_DRIVER=fake` no hace falta `sbx`. Un runner muerto con `kill -9` tarda unos 45 s en darse por perdido.
+Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env.runner` y corre `pnpm runner`. Con `RUNNER_DRIVER=fake` no hace falta `sbx`: el motor simulado escribe con el formato real de cada motor. Un runner muerto con `kill -9` tarda unos 45 s en darse por perdido.
+
+## Sandbox y motores
+
+`SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`, y `RepoMirror` (`apps/runner/src/repo-mirror.ts`) el único que invoca `git`. Los dos usan `spawnProcess`: sin shell y con argumentos en lista. Si agregas un argumento que venga de un proyecto, un agente o una ejecución, valídalo ahí mismo y ponlo después de `--` cuando el programa lo admita.
+
+Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta de skills y conversión de su salida a los eventos comunes). Sus pruebas reproducen salidas reales grabadas en `src/fixtures/`; si un motor cambia de formato, graba una salida nueva en vez de editar la existente. El modelo `default` significa "no pasar `--model`".
+
+`pnpm test:sbx` no corre con `pnpm test`: crea sandboxes y usa las credenciales de los motores del host. Después de tocar el driver, los adaptadores o `job.ts`, córrela y comprueba con `sbx ls` que no quede ningún sandbox `cm-`. El runner compilado (`apps/runner/dist`) no se actualiza solo: `pnpm build` antes de probarlo con `node`.

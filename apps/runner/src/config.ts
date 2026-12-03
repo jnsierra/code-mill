@@ -6,14 +6,20 @@ const envSchema = z.object({
   CODE_MILL_URL: z.url({ protocol: /^https?$/ }).default('http://127.0.0.1:3100'),
   /** Token creado en la pantalla Runners del panel. */
   RUNNER_TOKEN: z.string().min(1),
-  /** `fake` simula los sandboxes; sirve para probar la cola sin `sbx` ni motores. */
-  RUNNER_DRIVER: z.enum(['fake']).default('fake'),
+  /** `sbx`: Docker Sandboxes reales. `fake`: los simula, para probar la cola sin `sbx` ni motores. */
+  RUNNER_DRIVER: z.enum(['sbx', 'fake']).default('sbx'),
   /** Ejecuciones simultáneas que acepta este runner. */
   RUNNER_CAPACITY: z.coerce.number().int().min(1).max(64).default(2),
-  /** Carpeta de trabajo: skills de cada ejecución mientras corre. */
+  /** Carpeta de trabajo: copia local de los repos y archivos de cada ejecución mientras corre. */
   RUNNER_WORK_DIR: z.string().min(1).default('./data/runner'),
   /** Segundos entre dos consultas a la cola cuando no hay trabajo. */
   RUNNER_POLL_SECONDS: z.coerce.number().min(0.2).max(60).default(2),
+  /** Memoria de cada sandbox, como `4g` o `512m`. */
+  RUNNER_SANDBOX_MEMORY: z
+    .string()
+    .regex(/^\d{1,4}[mg]$/)
+    .default('4g'),
+  RUNNER_SANDBOX_CPUS: z.coerce.number().int().min(1).max(64).default(2),
   /** Solo con el driver `fake`: cuánto dura cada ejecución simulada. */
   RUNNER_FAKE_SECONDS: z.coerce.number().min(0).max(3600).default(3),
 });
@@ -21,7 +27,8 @@ const envSchema = z.object({
 export interface RunnerConfig {
   baseUrl: string;
   token: string;
-  driver: 'fake';
+  driver: 'sbx' | 'fake';
+  sandbox: { memory: string; cpus: number };
   capacity: number;
   workDir: string;
   pollMs: number;
@@ -41,6 +48,7 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
     baseUrl: parsed.data.CODE_MILL_URL.replace(/\/+$/, ''),
     token: parsed.data.RUNNER_TOKEN,
     driver: parsed.data.RUNNER_DRIVER,
+    sandbox: { memory: parsed.data.RUNNER_SANDBOX_MEMORY, cpus: parsed.data.RUNNER_SANDBOX_CPUS },
     capacity: parsed.data.RUNNER_CAPACITY,
     workDir: resolve(parsed.data.RUNNER_WORK_DIR),
     pollMs: parsed.data.RUNNER_POLL_SECONDS * 1000,

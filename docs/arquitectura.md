@@ -72,7 +72,7 @@ Camino común:
 4. Los eventos del motor suben al plano de control, se guardan y se ven en vivo en el panel; el resumen se publica en el hilo de Slack.
 5. Al terminar, el runner trae al repo del host las ramas que creó el agente (`git fetch sandbox-<nombre>`), entrega artefactos y elimina el sandbox. Cancelar desde el panel o Slack llega al runner en el siguiente latido; el runner cancela eliminando el sandbox con `sbx rm --force`, porque matar el `sbx exec` del host no detiene el proceso dentro del sandbox.
 
-Si un runner deja de latir (45 s), el plano de control devuelve sus ejecuciones a la cola; a la tercera vez que una pierde su runner, queda fallida. Los artefactos se guardan como archivos en un volumen del servicio `app`. Para pruebas existe un tercer driver, `fake`, que simula el sandbox sin `sbx` ni motores.
+Si un runner deja de latir (45 s), el plano de control devuelve sus ejecuciones a la cola; a la tercera vez que una pierde su runner, queda fallida. Los artefactos se guardan como archivos en un volumen del servicio `app`. Para pruebas existe un tercer driver, `fake`, que simula el sandbox sin `sbx` ni motores. Lo que el agente deje en `/home/agent/artifacts` se adjunta a la ejecución como artefactos.
 
 **Alta de un agente desde el panel:** el panel genera el manifiesto de la app de Slack, el administrador la crea en Slack y pega los dos tokens, y el servidor arranca ese listener sin reiniciar.
 

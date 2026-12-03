@@ -93,6 +93,8 @@ export class FakeSandboxDriver implements SandboxDriver {
     this.calls.push(`exec ${name} ${argv[0] ?? ''}`.trim());
     const sandbox = this.sandboxes.get(name);
     if (!sandbox) return { exitCode: 125 }; // lo mismo que devuelve `sbx exec` si no existe
+    // Preparar carpetas no es trabajo del motor: no pasa por el guion.
+    if (argv[0] === 'mkdir') return { exitCode: 0 };
 
     const { signal } = sandbox.abort;
     const context: FakeExecContext = {

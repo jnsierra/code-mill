@@ -100,7 +100,7 @@ const projectName = z
  * URL de un repo git remoto. Solo https, ssh y la forma `git@host:ruta`: nada que git pueda
  * tomar por una opción, una ruta local o un transporte que ejecute comandos.
  */
-const repoUrl = z
+export const projectRepoUrlSchema = z
   .string()
   .trim()
   .max(500)
@@ -109,7 +109,7 @@ const repoUrl = z
     'Usa una URL https://, ssh:// o git@host:ruta',
   );
 
-const branchName = z
+export const projectBranchSchema = z
   .string()
   .trim()
   .max(200)
@@ -119,7 +119,7 @@ const branchName = z
   });
 
 /** Host de red, con comodín inicial y puerto opcionales: `api.example.com`, `*.example.com:443`. */
-const networkHost = z
+export const networkHostSchema = z
   .string()
   .trim()
   .toLowerCase()
@@ -131,20 +131,20 @@ const networkHost = z
 
 export const createProjectRequestSchema = z.object({
   name: projectName,
-  repoUrl,
-  defaultBranch: branchName.default('main'),
+  repoUrl: projectRepoUrlSchema,
+  defaultBranch: projectBranchSchema.default('main'),
   defaultEngine: engineSchema.default('claude'),
-  allowedNetworkHosts: z.array(networkHost).max(100).default([]),
+  allowedNetworkHosts: z.array(networkHostSchema).max(100).default([]),
 });
 export type CreateProjectRequest = z.input<typeof createProjectRequestSchema>;
 
 export const updateProjectRequestSchema = z
   .object({
     name: projectName,
-    repoUrl,
-    defaultBranch: branchName,
+    repoUrl: projectRepoUrlSchema,
+    defaultBranch: projectBranchSchema,
     defaultEngine: engineSchema,
-    allowedNetworkHosts: z.array(networkHost).max(100),
+    allowedNetworkHosts: z.array(networkHostSchema).max(100),
     active: z.boolean(),
   })
   .partial()

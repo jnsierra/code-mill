@@ -16,6 +16,7 @@
     "format": "prettier --write .",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:sbx": "SBX_INTEGRATION=1 vitest run --project runner apps/runner/src/sbx.integration.test.ts",
     "db:up": "docker compose up -d --wait db",
     "db:generate": "pnpm --filter @code-mill/db generate",
     "db:migrate": "pnpm --filter @code-mill/db migrate",

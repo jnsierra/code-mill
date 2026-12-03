@@ -1,6 +1,9 @@
-import { FakeSandboxDriver, type FakeExecScript } from '@code-mill/sandbox';
+import { join } from 'node:path';
+import { FakeSandboxDriver, SbxDriver } from '@code-mill/sandbox';
 import { loadRunnerConfig } from './config.js';
 import { HttpControlPlane } from './control-plane.js';
+import { fakeEngineScript } from './fake-engine.js';
+import { NoRepo, RepoMirror } from './repo-mirror.js';
 import { Runner } from './runner.js';
 
 const config = loadRunnerConfig();
@@ -8,23 +11,19 @@ const log = (message: string) => {
   console.log(`${new Date().toISOString()} ${message}`);
 };
 
-/** Ejecución simulada: una línea cada medio segundo durante `RUNNER_FAKE_SECONDS`. */
-const fakeScript: FakeExecScript = async ({ stdout, sleep }) => {
-  const steps = Math.max(1, Math.round(config.fakeSeconds * 2));
-  stdout('sandbox simulado: no se ejecuta ningún motor\n');
-  for (let step = 1; step <= steps; step += 1) {
-    await sleep(500);
-    stdout(`paso ${step} de ${steps}\n`);
-  }
-  return 0;
-};
-
+const reposDir = join(config.workDir, 'repos');
 const runner = new Runner({
   controlPlane: new HttpControlPlane(config.baseUrl, config.token),
-  driver: new FakeSandboxDriver({ script: fakeScript }),
+  ...(config.driver === 'sbx'
+    ? { driver: new SbxDriver(), repos: new RepoMirror(reposDir, undefined, log) }
+    : {
+        driver: new FakeSandboxDriver({ script: fakeEngineScript(config.fakeSeconds) }),
+        repos: new NoRepo(reposDir),
+      }),
   driverName: config.driver,
   capacity: config.capacity,
-  workDir: config.workDir,
+  workDir: join(config.workDir, 'runs'),
+  sandbox: config.sandbox,
   pollMs: config.pollMs,
   log,
 });

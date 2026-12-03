@@ -221,6 +221,9 @@ importers:
       '@code-mill/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@code-mill/engines':
+        specifier: workspace:*
+        version: link:../../packages/engines
       '@code-mill/sandbox':
         specifier: workspace:*
         version: link:../../packages/sandbox
@@ -336,6 +339,12 @@ importers:
       vite:
         specifier: ^8.4.1
         version: 8.4.1(@types/node@22.20.7)(esbuild@0.28.2)(tsx@4.23.15)
+
+  packages/engines:
+    dependencies:
+      '@code-mill/core':
+        specifier: workspace:*
+        version: link:../core
 
   packages/sandbox:
     dependencies:

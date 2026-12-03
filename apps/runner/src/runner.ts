@@ -2,13 +2,16 @@ import { SANDBOX_NAME_PREFIX, type RunnerDriver } from '@code-mill/core';
 import type { SandboxDriver } from '@code-mill/sandbox';
 import { ControlPlaneError, type ControlPlane } from './control-plane.js';
 import { runJob, type RunningJob } from './job.js';
+import type { RepoSource } from './repo-mirror.js';
 
 export interface RunnerOptions {
   controlPlane: ControlPlane;
   driver: SandboxDriver;
   driverName: RunnerDriver;
   capacity: number;
+  repos: RepoSource;
   workDir: string;
+  sandbox: { memory: string; cpus: number };
   /** Espera entre dos consultas a la cola cuando no hay trabajo. */
   pollMs: number;
   /** Cada cuánto late. Si falta, lo dice el plano de control al registrarse. */
@@ -103,7 +106,9 @@ export class Runner {
             const running = runJob(job, {
               controlPlane: this.options.controlPlane,
               driver: this.options.driver,
+              repos: this.options.repos,
               workDir: this.options.workDir,
+              sandbox: this.options.sandbox,
               log: this.log,
             });
             this.active.set(job.runId, running);

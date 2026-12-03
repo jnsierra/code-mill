@@ -1,15 +1,21 @@
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import type { RunnerFinishRequest, RunnerJob } from '@code-mill/core';
+import { SANDBOX_ARTIFACTS_DIR, type RunnerFinishRequest, type RunnerJob } from '@code-mill/core';
+import { ENGINE_ADAPTERS } from '@code-mill/engines';
 import type { SandboxDriver } from '@code-mill/sandbox';
+import { collectArtifacts } from './artifacts.js';
 import { RunNotOwnedError, type ControlPlane } from './control-plane.js';
 import { EventSender } from './event-sender.js';
+import type { RepoSource } from './repo-mirror.js';
 
 export interface JobEnvironment {
   controlPlane: ControlPlane;
   driver: SandboxDriver;
+  repos: RepoSource;
   /** Carpeta del host donde se dejan las skills de cada ejecución mientras corre. */
   workDir: string;
+  /** Recursos de cada sandbox. Siempre se fijan: sin tope, un sandbox toma media RAM del host. */
+  sandbox: { memory: string; cpus: number };
   log: (message: string) => void;
 }
 
@@ -23,12 +29,6 @@ export interface RunningJob {
   /** Se resuelve cuando la ejecución quedó cerrada y su sandbox eliminado. Nunca rechaza. */
   done: Promise<void>;
 }
-
-/** Dónde quedan las skills dentro del sandbox, según el motor. Fuera del repo. */
-const SKILLS_DIR = {
-  claude: '/home/agent/.claude/skills',
-  codex: '/home/agent/.agents/skills',
-} as const;
 
 /**
  * Escribe las skills del trabajo en una carpeta del host. Los nombres y rutas vienen del plano
@@ -101,38 +101,53 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   const jobDir = join(env.workDir, job.runId);
 
   const execute = async (): Promise<RunnerFinishRequest> => {
-    await driver.create({
-      name: job.sandboxName,
-      engine: job.engine,
-      repoDir: join(env.workDir, 'repos', job.project.name),
-      memory: '4g',
-      cpus: 2,
-      allowedNetworkHosts: job.project.allowedNetworkHosts,
-    });
+    const adapter = ENGINE_ADAPTERS[job.engine];
+    // El repo se actualiza y el sandbox se crea de un tirón, sin que otra ejecución del mismo
+    // proyecto mueva el repo entre medias.
+    await env.repos.use(job.project, (repoDir) =>
+      driver.create({
+        name: job.sandboxName,
+        engine: job.engine,
+        repoDir,
+        memory: env.sandbox.memory,
+        cpus: env.sandbox.cpus,
+        allowedNetworkHosts: job.project.allowedNetworkHosts,
+      }),
+    );
     if (stopped() !== null) return { status: 'failed', error: 'detenida antes de empezar' };
 
+    // Skills y artefactos viven en la carpeta de usuario del sandbox, fuera del repo.
     const skillNames = await writeSkills(job, join(jobDir, 'skills'));
     for (const name of skillNames) {
       await driver.copyIn(
         job.sandboxName,
         join(jobDir, 'skills', name),
-        `${SKILLS_DIR[job.engine]}/${name}`,
+        `${adapter.skillsDir}/${name}`,
       );
+    }
+    const prepared = await driver.exec(job.sandboxName, ['mkdir', '-p', SANDBOX_ARTIFACTS_DIR]);
+    if (prepared.exitCode !== 0 && stopped() === null) {
+      throw new Error(`no se pudo preparar el sandbox (código ${prepared.exitCode})`);
     }
 
     const state = await controlPlane.started(job.runId);
     if (state.stop) stop('cancel');
     if (stopped() !== null) return { status: 'failed', error: 'detenida antes de empezar' };
 
+    const parser = adapter.createParser();
     const stdout = lineSplitter((line) => {
-      events.push('log', { stream: 'stdout', text: line });
+      for (const event of parser.push(line)) events.push(event.type, event.payload);
     });
     const stderr = lineSplitter((line) => {
       events.push('log', { stream: 'stderr', text: line });
     });
-    // El comando real de cada motor llega en la fase 7. El prompt va como un argumento, nunca
-    // interpolado en una línea de shell.
-    const result = await driver.exec(job.sandboxName, [job.engine, '-p', job.prompt], {
+    // Lista de argumentos: el prompt nunca se interpola en una línea de shell.
+    const command = adapter.buildCommand({
+      prompt: job.prompt,
+      model: job.model,
+      maxTurns: job.maxTurns,
+    });
+    const result = await driver.exec(job.sandboxName, command, {
       onStdout: (chunk) => {
         stdout.write(chunk);
       },
@@ -150,10 +165,41 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       };
     }
     if (stopped() !== null) return { status: 'cancelled' };
-    if (result.exitCode !== 0) {
-      return { status: 'failed', error: `El motor terminó con código ${result.exitCode}` };
+
+    const finished = parser.finish(result.exitCode);
+    for (const event of finished.events) events.push(event.type, event.payload);
+    const cost =
+      finished.outcome.costUsd === undefined ? {} : { costUsd: finished.outcome.costUsd };
+    await uploadArtifacts();
+    if (!finished.outcome.ok) {
+      return { status: 'failed', error: finished.outcome.error ?? 'El motor falló', ...cost };
     }
-    return { status: 'succeeded' };
+    return { status: 'succeeded', ...cost };
+  };
+
+  /** Trae la carpeta de artefactos del sandbox y la sube. Un fallo aquí no tumba la ejecución. */
+  const uploadArtifacts = async (): Promise<void> => {
+    if (stopped() !== null) return;
+    try {
+      const hostDir = join(jobDir, 'artifacts');
+      await mkdir(jobDir, { recursive: true });
+      await driver.copyOut(job.sandboxName, SANDBOX_ARTIFACTS_DIR, hostDir);
+      const { artifacts, skipped } = await collectArtifacts(hostDir);
+      for (const artifact of artifacts) {
+        await controlPlane.uploadArtifact(job.runId, artifact.name, artifact.content);
+        events.push('log', {
+          text: `artefacto: ${artifact.name} (${artifact.content.length} bytes)`,
+        });
+      }
+      for (const reason of skipped)
+        events.push('log', { level: 'warn', text: `artefacto omitido: ${reason}` });
+    } catch (error) {
+      if (error instanceof RunNotOwnedError) throw error;
+      events.push('log', {
+        level: 'warn',
+        text: `no se pudieron recoger los artefactos: ${(error as Error).message}`,
+      });
+    }
   };
 
   const run = async (): Promise<void> => {

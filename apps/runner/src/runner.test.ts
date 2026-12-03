@@ -1,12 +1,14 @@
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RunnerEvent, RunnerFinishRequest, RunnerJob } from '@code-mill/core';
+import type { RunnerJob } from '@code-mill/core';
 import { FakeSandboxDriver, type FakeExecScript } from '@code-mill/sandbox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { ControlPlaneError, RunNotOwnedError, type ControlPlane } from './control-plane.js';
+import { fakeEngineScript } from './fake-engine.js';
 import { runJob } from './job.js';
+import { NoRepo } from './repo-mirror.js';
 import { Runner } from './runner.js';
+import { FakeControlPlane } from './testing.js';
 
 let counter = 0;
 function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
@@ -42,72 +44,23 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
   };
 }
 
-/** Plano de control en memoria: guarda lo que el runner le informa. */
-class FakeControlPlane implements ControlPlane {
-  queue: RunnerJob[] = [];
-  events = new Map<string, RunnerEvent[]>();
-  finished = new Map<string, RunnerFinishRequest>();
-  released: string[] = [];
-  heartbeats: string[][] = [];
-  registrations = 0;
-  /** Ejecuciones que el siguiente latido ordena detener. */
-  stopOrders: string[] = [];
-  /** Ejecuciones que ya no son de este runner: toda llamada sobre ellas da 409. */
-  notOwned = new Set<string>();
-  failEventsTimes = 0;
-  revoked = false;
+const say = (text: string) =>
+  `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } })}\n`;
+const RESULT = `${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 2, result: 'respuesta', total_cost_usd: 0.25, usage: {} })}\n`;
 
-  register() {
-    this.registrations += 1;
-    return Promise.resolve({ name: 'runner-prueba', heartbeatSeconds: 5 });
-  }
-  heartbeat(activeRunIds: string[]) {
-    if (this.revoked) return Promise.reject(new ControlPlaneError(401, 'revocado'));
-    this.heartbeats.push(activeRunIds);
-    return Promise.resolve(this.stopOrders.filter((id) => activeRunIds.includes(id)));
-  }
-  claim() {
-    return Promise.resolve(this.queue.shift() ?? null);
-  }
-  started(runId: string) {
-    this.assertOwned(runId);
-    return Promise.resolve({ status: 'running' as const, stop: false });
-  }
-  sendEvents(runId: string, firstIndex: number, events: RunnerEvent[]) {
-    this.assertOwned(runId);
-    if (this.failEventsTimes > 0) {
-      this.failEventsTimes -= 1;
-      return Promise.reject(new Error('red caída'));
-    }
-    const stored = this.events.get(runId) ?? [];
-    if (firstIndex !== stored.length) throw new Error(`lote fuera de orden: ${firstIndex}`);
-    this.events.set(runId, [...stored, ...events]);
-    return Promise.resolve({ status: 'running' as const, stop: false });
-  }
-  uploadArtifact() {
-    return Promise.resolve();
-  }
-  finish(runId: string, result: RunnerFinishRequest) {
-    this.assertOwned(runId);
-    this.finished.set(runId, result);
-    return Promise.resolve();
-  }
-  release(runId: string) {
-    this.released.push(runId);
-    return Promise.resolve();
-  }
-  texts(runId: string): unknown[] {
-    return (this.events.get(runId) ?? []).map((event) => event.payload.text);
-  }
-  private assertOwned(runId: string) {
-    if (this.notOwned.has(runId)) throw new RunNotOwnedError(runId);
-  }
-}
+/** Un motor que responde enseguida, con el formato de Claude. */
+const quickScript: FakeExecScript = async ({ stdout, sleep }) => {
+  stdout(say('preparando'));
+  await sleep(5);
+  stdout(say('listo'));
+  stdout(RESULT);
+  return 0;
+};
 
 const slowScript: FakeExecScript = async ({ stdout, sleep }) => {
-  stdout('empiezo\n');
+  stdout(say('empiezo'));
   await sleep(60_000);
-  stdout('nunca llego\n');
+  stdout(say('nunca llego'));
   return 0;
 };
 
@@ -138,21 +91,26 @@ const env = (driver: FakeSandboxDriver) => ({
   controlPlane,
   driver,
   workDir,
+  repos: new NoRepo('/srv/repos'),
+  sandbox: { memory: '4g', cpus: 2 },
   log: () => undefined,
 });
 
 describe('un trabajo', () => {
   it('crea el sandbox, copia las skills, envía la salida como eventos y lo elimina', async () => {
-    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot });
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
     const job = makeJob();
     await runJob(job, env(driver)).done;
 
-    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded' });
-    expect(controlPlane.texts(job.runId)).toEqual(['preparando', 'trabajando', 'listo']);
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0.25 });
+    expect(controlPlane.texts(job.runId)).toEqual(['preparando', 'listo']);
+    expect(controlPlane.kinds(job.runId)).toEqual(['message', 'message', 'result', 'usage']);
     expect(driver.calls).toEqual([
       `create ${job.sandboxName}`,
       `copyIn ${job.sandboxName} /home/agent/.claude/skills/explorar`,
+      `exec ${job.sandboxName} mkdir`,
       `exec ${job.sandboxName} claude`,
+      `copyOut ${job.sandboxName} /home/agent/artifacts`,
       `remove ${job.sandboxName}`,
     ]);
     const copied = join(sandboxRoot, job.sandboxName, 'home/agent/.claude/skills/explorar');
@@ -173,11 +131,67 @@ describe('un trabajo', () => {
     });
     const job = makeJob();
     await runJob(job, env(driver)).done;
-    expect(seen).toEqual(['claude', '-p', job.prompt]);
+    expect(seen.at(-1)).toBe(job.prompt);
+    expect(seen.at(-2)).toBe('--');
+    expect(seen.slice(0, 2)).toEqual(['claude', '--print']);
+    expect(seen).toContain('--dangerously-skip-permissions');
+    expect(seen.slice(seen.indexOf('--model'), seen.indexOf('--model') + 2)).toEqual([
+      '--model',
+      'sonnet',
+    ]);
+    expect(seen.slice(seen.indexOf('--max-turns'), seen.indexOf('--max-turns') + 2)).toEqual([
+      '--max-turns',
+      '10',
+    ]);
+  });
+
+  it('sube como artefactos los archivos normales de la carpeta acordada', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
+    const job = makeJob();
+    // Lo que el motor habría dejado en el sandbox.
+    const artifacts = join(sandboxRoot, job.sandboxName, 'home/agent/artifacts');
+    await mkdir(join(artifacts, 'informes'), { recursive: true });
+    await writeFile(join(artifacts, 'respuesta.md'), '# Respuesta');
+    await writeFile(join(artifacts, 'informes/detalle final.txt'), 'detalle');
+    await symlink('/etc/hosts', join(artifacts, 'enlace'));
+
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.artifacts).toEqual([
+      { runId: job.runId, name: 'informes__detalle_final.txt', text: 'detalle' },
+      { runId: job.runId, name: 'respuesta.md', text: '# Respuesta' },
+    ]);
+    const logs = (controlPlane.events.get(job.runId) ?? [])
+      .filter((event) => event.type === 'log')
+      .map((event) => event.payload.text);
+    expect(logs).toContain('artefacto omitido: enlace: no es un archivo normal');
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+  });
+
+  it('usa el repo que entrega la fuente de repos y los recursos configurados', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const created: unknown[] = [];
+    const original = driver.create.bind(driver);
+    driver.create = (spec) => {
+      created.push(spec);
+      return original(spec);
+    };
+    const job = makeJob();
+    job.project.allowedNetworkHosts = ['registry.npmjs.org'];
+    await runJob(job, env(driver)).done;
+    expect(created).toEqual([
+      {
+        name: job.sandboxName,
+        engine: 'claude',
+        repoDir: '/srv/repos/demo',
+        memory: '4g',
+        cpus: 2,
+        allowedNetworkHosts: ['registry.npmjs.org'],
+      },
+    ]);
   });
 
   it('las skills de codex van a su propia carpeta', async () => {
-    const driver = new FakeSandboxDriver();
+    const driver = new FakeSandboxDriver({ script: fakeEngineScript(0) });
     const job = makeJob({ engine: 'codex' });
     await runJob(job, env(driver)).done;
     expect(driver.calls[1]).toBe(`copyIn ${job.sandboxName} /home/agent/.agents/skills/explorar`);
@@ -189,8 +203,9 @@ describe('un trabajo', () => {
     await runJob(job, env(driver)).done;
     expect(controlPlane.finished.get(job.runId)).toEqual({
       status: 'failed',
-      error: 'El motor terminó con código 2',
+      error: 'Claude terminó sin dar un resultado (código de salida 2)',
     });
+    expect(controlPlane.kinds(job.runId)).toEqual(['error']);
     expect(await driver.list()).toEqual([]);
   });
 
@@ -258,11 +273,11 @@ describe('un trabajo', () => {
 
   it('si un envío de eventos falla, se reintenta sin perder ni duplicar', async () => {
     controlPlane.failEventsTimes = 2;
-    const driver = new FakeSandboxDriver();
+    const driver = new FakeSandboxDriver({ script: quickScript });
     const job = makeJob();
     await runJob(job, env(driver)).done;
-    expect(controlPlane.texts(job.runId)).toEqual(['preparando', 'trabajando', 'listo']);
-    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded' });
+    expect(controlPlane.texts(job.runId)).toEqual(['preparando', 'listo']);
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
   });
 });
 
@@ -274,6 +289,8 @@ describe('el runner', () => {
       driverName: 'fake',
       capacity,
       workDir,
+      repos: new NoRepo('/srv/repos'),
+      sandbox: { memory: '4g', cpus: 2 },
       pollMs: 10,
       heartbeatMs: 15,
     });
@@ -293,7 +310,7 @@ describe('el runner', () => {
   it('reclama, ejecuta y cierra lo que hay en la cola', async () => {
     const jobs = [makeJob(), makeJob(), makeJob()];
     controlPlane.queue.push(...jobs);
-    const driver = new FakeSandboxDriver();
+    const driver = new FakeSandboxDriver({ script: quickScript });
     const runner = makeRunner(driver);
     await runner.start();
     await until(() => controlPlane.finished.size === 3);
@@ -308,11 +325,12 @@ describe('el runner', () => {
     let running = 0;
     let peak = 0;
     const driver = new FakeSandboxDriver({
-      script: async ({ sleep }) => {
+      script: async ({ sleep, stdout }) => {
         running += 1;
         peak = Math.max(peak, running);
         await sleep(30);
         running -= 1;
+        stdout(RESULT);
         return 0;
       },
     });
