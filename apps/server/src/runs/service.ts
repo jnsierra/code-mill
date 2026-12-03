@@ -1,4 +1,5 @@
 import {
+  DEFAULT_SETTINGS,
   MAX_RUN_ATTEMPTS,
   RUNNER_LOST_AFTER_SECONDS,
   assertRunTransition,
@@ -124,7 +125,11 @@ async function recover(
 
 export async function readSettings(db: DbOrTx): Promise<Settings> {
   const rows = await db.select().from(settings);
-  return settingsSchema.parse(Object.fromEntries(rows.map((row) => [row.key, row.value])));
+  // Una clave que falte toma su valor inicial.
+  return settingsSchema.parse({
+    ...DEFAULT_SETTINGS,
+    ...Object.fromEntries(rows.map((row) => [row.key, row.value])),
+  });
 }
 
 // ---------- Crear y cancelar (panel, API, Slack) ----------
@@ -135,6 +140,8 @@ export interface NewRun {
   instruction: string;
   origin: RunOrigin;
   requestedByUserId: string | null;
+  /** Ejecución de la que esta es un relanzamiento. Solo queda en la auditoría. */
+  relaunchOf?: string;
 }
 
 /**
@@ -185,6 +192,7 @@ export async function createRun(db: Db, input: NewRun): Promise<Run> {
         agentVersion: version.version,
         project: project.name,
         origin: input.origin,
+        ...(input.relaunchOf === undefined ? {} : { relaunchOf: input.relaunchOf }),
       },
     });
     return run;

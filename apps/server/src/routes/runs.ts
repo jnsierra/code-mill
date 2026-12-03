@@ -1,7 +1,14 @@
 import { createReadStream } from 'node:fs';
-import { createRunRequestSchema, runStatusSchema, type RunSummary } from '@code-mill/core';
+import {
+  RUN_STREAM_END,
+  RUN_STREAM_EVENT,
+  isTerminalRunStatus,
+  launchRunRequestSchema,
+  runListQuerySchema,
+  type RunSummary,
+} from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, desc, eq, gt, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, lte, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { requireAuth } from '../auth/access-control.js';
@@ -52,6 +59,7 @@ export async function selectRuns(
   db: DbOrTx,
   where: SQL | undefined,
   limit: number,
+  order: 'newest' | 'oldest' = 'newest',
 ): Promise<RunSummary[]> {
   return db
     .select(summaryColumns)
@@ -62,7 +70,11 @@ export async function selectRuns(
     .leftJoin(runners, eq(runners.id, runs.runnerId))
     .leftJoin(users, eq(users.id, runs.requestedByUserId))
     .where(where)
-    .orderBy(desc(runs.createdAt), desc(runs.id))
+    .orderBy(
+      ...(order === 'newest'
+        ? [desc(runs.createdAt), desc(runs.id)]
+        : [asc(runs.createdAt), asc(runs.id)]),
+    )
     .limit(limit);
 }
 
@@ -72,13 +84,6 @@ export async function loadRunSummary(db: DbOrTx, id: string): Promise<RunSummary
   return run;
 }
 
-const listQuerySchema = z.object({
-  status: runStatusSchema.optional(),
-  agentId: z.uuid().optional(),
-  projectId: z.uuid().optional(),
-  limit: z.coerce.number().int().min(1).max(200).default(50),
-});
-
 const eventsQuerySchema = z.object({
   /** Devuelve los eventos posteriores a este número de orden. */
   after: z.coerce.number().int().min(0).default(0),
@@ -87,12 +92,26 @@ const eventsQuerySchema = z.object({
 
 const artifactParamsSchema = z.object({ id: z.uuid(), artifactId: z.uuid() });
 
+const streamQuerySchema = z.object({ after: z.coerce.number().int().min(0).default(0) });
+const STREAM_BATCH = 500;
+const STREAM_POLL_MS = 400;
+const STREAM_KEEPALIVE_MS = 15_000;
+
 /** Ejecuciones: todos los roles las ven; `operador` las lanza y las cancela. */
 export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: ArtifactStore): void {
+  // Flujos abiertos: al cerrar el servidor se cortan, o `close()` esperaría para siempre.
+  const streams = new Set<{ close: () => void }>();
+  app.addHook('preClose', () => {
+    for (const stream of streams) stream.close();
+  });
+
   app.get('/api/runs', { config: { access: 'lector' } }, async (request) => {
-    const query = listQuerySchema.parse(request.query);
+    const query = runListQuerySchema.parse(request.query);
     const where = and(
       query.status ? eq(runs.status, query.status) : undefined,
+      query.origin ? eq(runs.origin, query.origin) : undefined,
+      query.from ? gte(runs.createdAt, query.from) : undefined,
+      query.to ? lte(runs.createdAt, query.to) : undefined,
       query.agentId ? eq(runs.agentId, query.agentId) : undefined,
       query.projectId ? eq(runs.projectId, query.projectId) : undefined,
     );
@@ -101,9 +120,104 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
 
   app.post('/api/runs', { config: { access: 'operador' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
-    const body = createRunRequestSchema.parse(request.body);
-    const run = await createRun(db, { ...body, origin: 'api', requestedByUserId: actor.id });
+    const body = launchRunRequestSchema.parse(request.body);
+    const run = await createRun(db, { ...body, requestedByUserId: actor.id });
     return reply.code(201).send({ run: await loadRunSummary(db, run.id) });
+  });
+
+  // Relanzar: otra ejecución con el mismo agente, proyecto e instrucción. Toma la versión
+  // vigente del agente, no la de la ejecución original.
+  app.post('/api/runs/:id/relaunch', { config: { access: 'operador' } }, async (request, reply) => {
+    const actor = requireAuth(request).user;
+    const { id } = idParamsSchema.parse(request.params);
+    const [original] = await db.select().from(runs).where(eq(runs.id, id));
+    if (!original) throw new HttpError(404, 'not_found', 'La ejecución no existe');
+    const run = await createRun(db, {
+      agentId: original.agentId,
+      projectId: original.projectId,
+      instruction: original.instruction,
+      origin: 'panel',
+      requestedByUserId: actor.id,
+      relaunchOf: original.id,
+    });
+    return reply.code(201).send({ run: await loadRunSummary(db, run.id) });
+  });
+
+  // Flujo en vivo de los eventos (SSE). Reanuda desde `Last-Event-ID` o `?after=`.
+  app.get('/api/runs/:id/stream', { config: { access: 'lector' } }, async (request, reply) => {
+    const { id } = idParamsSchema.parse(request.params);
+    const query = streamQuerySchema.parse(request.query);
+    const header = Number(request.headers['last-event-id']);
+    let cursor = Math.max(query.after, Number.isInteger(header) && header > 0 ? header : 0);
+    await loadRunSummary(db, id); // 404 antes de abrir el flujo
+
+    // Desde aquí la respuesta se escribe a mano: Fastify ya no interviene.
+    reply.hijack();
+    const response = reply.raw;
+    response.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store, no-transform',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+      'x-content-type-options': 'nosniff',
+    });
+    response.write('retry: 2000\n\n');
+
+    let open = true;
+    const isOpen = () => open; // cambia desde otros callbacks mientras el bucle espera
+    request.raw.on('close', () => {
+      open = false;
+    });
+    const stream = {
+      close: () => {
+        open = false;
+      },
+    };
+    streams.add(stream);
+    let lastWrite = Date.now();
+
+    try {
+      while (isOpen()) {
+        // Primero el estado y después los eventos: si ya era final y no queda nada por
+        // enviar, es seguro cerrar (el estado final y su evento se guardan juntos).
+        const [run] = await db.select({ status: runs.status }).from(runs).where(eq(runs.id, id));
+        const batch = await db
+          .select({
+            seq: runEvents.seq,
+            type: runEvents.type,
+            payload: runEvents.payload,
+            createdAt: runEvents.createdAt,
+          })
+          .from(runEvents)
+          .where(and(eq(runEvents.runId, id), gt(runEvents.seq, cursor)))
+          .orderBy(asc(runEvents.seq))
+          .limit(STREAM_BATCH);
+        for (const event of batch) {
+          response.write(
+            `id: ${event.seq}\nevent: ${RUN_STREAM_EVENT}\ndata: ${JSON.stringify(event)}\n\n`,
+          );
+          cursor = event.seq;
+          lastWrite = Date.now();
+        }
+        if (batch.length === STREAM_BATCH) continue;
+        if (!run || (batch.length === 0 && isTerminalRunStatus(run.status))) {
+          response.write(
+            `event: ${RUN_STREAM_END}\ndata: ${JSON.stringify({ status: run?.status ?? null })}\n\n`,
+          );
+          break;
+        }
+        if (Date.now() - lastWrite > STREAM_KEEPALIVE_MS) {
+          response.write(': sigue abierto\n\n'); // comentario SSE: evita que un proxy corte
+          lastWrite = Date.now();
+        }
+        await new Promise((resolve) => setTimeout(resolve, STREAM_POLL_MS));
+      }
+    } catch (error) {
+      request.log.error({ err: error }, 'flujo de eventos interrumpido');
+    } finally {
+      streams.delete(stream);
+      response.end();
+    }
   });
 
   app.get('/api/runs/:id', { config: { access: 'lector' } }, async (request) => {

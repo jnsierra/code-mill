@@ -133,3 +133,8 @@ export function useCurrentUser(): User {
 export function useCanAdminister(): boolean {
   return roleAtLeast(useCurrentUser().role, 'admin');
 }
+
+/** `true` si quien está en el panel puede lanzar, cancelar y relanzar ejecuciones. */
+export function useCanOperate(): boolean {
+  return roleAtLeast(useCurrentUser().role, 'operador');
+}

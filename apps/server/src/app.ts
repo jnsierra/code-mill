@@ -10,6 +10,7 @@ import { HttpError } from './http-error.js';
 import { ArtifactStore } from './runs/artifacts.js';
 import { registerAgentRoutes } from './routes/agents.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerDashboardRoutes } from './routes/dashboard.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRunnerProtocolRoutes } from './routes/runner-protocol.js';
 import { registerRunnerRoutes } from './routes/runners.js';
@@ -118,6 +119,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   const artifacts = new ArtifactStore(options.artifactsDir);
   registerRunnerRoutes(app, options.db);
   registerRunRoutes(app, options.db, artifacts);
+  registerDashboardRoutes(app, options.db);
   registerRunnerProtocolRoutes(app, options.db, artifacts);
 
   if (options.webDist !== undefined) {

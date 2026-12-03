@@ -113,7 +113,7 @@ describe('App', () => {
     expect(html).not.toContain('Sin permiso');
   });
 
-  it('las demás pantallas son páginas vacías con su título', () => {
+  it('Tablero, Ejecuciones y Ajustes tienen contenido propio', () => {
     for (const [path, title] of [
       ['/tablero', 'Tablero'],
       ['/ejecuciones', 'Ejecuciones'],
@@ -121,8 +121,15 @@ describe('App', () => {
     ] as const) {
       const html = render(path, session('admin'));
       expect(html).toContain(`<h1>${title}</h1>`);
-      expect(html).toContain('todavía no tiene contenido');
+      expect(html).not.toContain('todavía no tiene contenido');
     }
+  });
+
+  it('solo operador y admin ven "Nueva ejecución"', () => {
+    expect(render('/ejecuciones', session('lector'))).not.toContain('Nueva ejecución');
+    expect(render('/ejecuciones', session('operador'))).toContain('Nueva ejecución');
+    expect(render('/ejecuciones/nueva', session('lector'))).toContain('Sin permiso');
+    expect(render('/ejecuciones/nueva', session('operador'))).toContain('Lanzar');
   });
 
   it('una dirección desconocida muestra "no encontrada" dentro del panel', () => {

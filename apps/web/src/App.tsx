@@ -6,10 +6,14 @@ import { errorMessage } from './api.js';
 import { Layout } from './Layout.js';
 import { LoginPage } from './LoginPage.js';
 import { AgentsPage } from './pages/AgentsPage.js';
+import { DashboardPage } from './pages/DashboardPage.js';
 import { EmptyPage } from './pages/EmptyPage.js';
 import { Message } from './pages/Message.js';
 import { ProjectsPage } from './pages/ProjectsPage.js';
 import { RunnersPage } from './pages/RunnersPage.js';
+import { RunsPage } from './pages/RunsPage.js';
+import { SettingsPage } from './pages/SettingsPage.js';
+// from './pages/RunnersPage.js';
 import { SecretsPage } from './pages/SecretsPage.js';
 import { SkillsPage } from './pages/SkillsPage.js';
 import { UsersPage } from './pages/UsersPage.js';
@@ -17,6 +21,9 @@ import { CurrentUserProvider, endSession, useCurrentUser, useSessionQuery } from
 
 /** Pantallas con contenido. Las demás son páginas vacías hasta que llegue su fase. */
 const PAGES: Partial<Record<PanelSection['path'], ReactNode>> = {
+  tablero: <DashboardPage />,
+  ejecuciones: <RunsPage />,
+  ajustes: <SettingsPage />,
   agentes: <AgentsPage />,
   proyectos: <ProjectsPage />,
   runners: <RunnersPage />,

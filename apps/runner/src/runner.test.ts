@@ -259,6 +259,35 @@ describe('un trabajo', () => {
     expect(await driver.list()).toEqual([]);
   });
 
+  it('cancelar mientras el sandbox se prepara informa cancelled, no un fallo del runner', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    // Como con sbx: copiar a un sandbox que acaban de eliminar falla.
+    driver.copyIn = () => Promise.reject(new Error("sbx cp falló: sandbox 'cm-x' not found"));
+    const job = makeJob();
+    const running = runJob(job, env(driver));
+    running.stop('cancel');
+    await running.done;
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'cancelled' });
+    expect(await driver.list()).toEqual([]);
+  });
+
+  it('si vence el tiempo mientras se prepara, informa timed_out', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript, createDelayMs: 80 });
+    const job = makeJob({ maxDurationSeconds: 0.02 });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)).toEqual({
+      status: 'timed_out',
+      error: 'Superó el tiempo máximo de 0.02 s',
+    });
+    // El sandbox terminó de crearse después de la orden de detener: igual se elimina.
+    expect(driver.calls).toEqual([
+      `create ${job.sandboxName}`,
+      `remove ${job.sandboxName}`,
+      `remove ${job.sandboxName}`,
+    ]);
+    expect(await driver.list()).toEqual([]);
+  });
+
   it('si la ejecución ya no es suya, elimina el sandbox y no informa nada', async () => {
     const driver = new FakeSandboxDriver({ script: slowScript });
     const job = makeJob();

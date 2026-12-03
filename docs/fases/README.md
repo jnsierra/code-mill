@@ -14,7 +14,7 @@ Al cerrar una fase: llena sus "Notas de cierre" y cambia su estado en esta tabla
 | 5 | [05-agentes.md](05-agentes.md) | Administración de agentes y secretos | Terminada |
 | 6 | [06-runner-cola.md](06-runner-cola.md) | Runner y cola con sandbox falso | Terminada |
 | 7 | [07-sandbox-motores.md](07-sandbox-motores.md) | Ejecuciones reales con Claude Code y Codex | Terminada |
-| 8 | [08-ejecuciones-panel.md](08-ejecuciones-panel.md) | Lanzar, ver en vivo y cancelar desde el panel | Pendiente |
+| 8 | [08-ejecuciones-panel.md](08-ejecuciones-panel.md) | Lanzar, ver en vivo y cancelar desde el panel | Terminada |
 | 9 | [09-slack.md](09-slack.md) | Lanzar desde Slack con la app existente | Pendiente |
 | 10 | [10-segundo-agente.md](10-segundo-agente.md) | `agente-question` y `agente-fabric` separados | Pendiente |
 | 11 | [11-linux-aws.md](11-linux-aws.md) | Despliegue en el Linux de destino | Pendiente |

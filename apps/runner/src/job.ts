@@ -81,13 +81,19 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   let stopReason: StopReason | null = null;
   // Se lee con una función porque cambia desde otros callbacks mientras se espera.
   const stopped = (): StopReason | null => stopReason;
-  let removal: Promise<void> | null = null;
+  let removal: Promise<void> = Promise.resolve();
 
-  /** Eliminar el sandbox es la única forma segura de cortar lo que corre dentro. */
+  /**
+   * Eliminar el sandbox es la única forma segura de cortar lo que corre dentro. Cada llamada
+   * elimina de nuevo, después de la anterior: si se pidió detener mientras el sandbox todavía se
+   * estaba creando, la primera no encontró nada y es la del final la que lo quita.
+   */
   const removeSandbox = (): Promise<void> => {
-    removal ??= driver.remove(job.sandboxName).catch((error: unknown) => {
-      log(`no se pudo eliminar el sandbox ${job.sandboxName}: ${(error as Error).message}`);
-    });
+    removal = removal
+      .then(() => driver.remove(job.sandboxName))
+      .catch((error: unknown) => {
+        log(`no se pudo eliminar el sandbox ${job.sandboxName}: ${(error as Error).message}`);
+      });
     return removal;
   };
   const stop = (reason: StopReason) => {
@@ -99,6 +105,12 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
 
   const events = new EventSender(controlPlane, job.runId, stop, log);
   const jobDir = join(env.workDir, job.runId);
+
+  /** Resultado de una ejecución que se detuvo a propósito, sea cual sea el paso en que estaba. */
+  const stoppedResult = (): RunnerFinishRequest =>
+    stopped() === 'timeout'
+      ? { status: 'timed_out', error: `Superó el tiempo máximo de ${job.maxDurationSeconds} s` }
+      : { status: 'cancelled' };
 
   const execute = async (): Promise<RunnerFinishRequest> => {
     const adapter = ENGINE_ADAPTERS[job.engine];
@@ -114,7 +126,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         allowedNetworkHosts: job.project.allowedNetworkHosts,
       }),
     );
-    if (stopped() !== null) return { status: 'failed', error: 'detenida antes de empezar' };
+    if (stopped() !== null) return stoppedResult();
 
     // Skills y artefactos viven en la carpeta de usuario del sandbox, fuera del repo.
     const skillNames = await writeSkills(job, join(jobDir, 'skills'));
@@ -132,7 +144,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
 
     const state = await controlPlane.started(job.runId);
     if (state.stop) stop('cancel');
-    if (stopped() !== null) return { status: 'failed', error: 'detenida antes de empezar' };
+    if (stopped() !== null) return stoppedResult();
 
     const parser = adapter.createParser();
     const stdout = lineSplitter((line) => {
@@ -158,13 +170,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     stdout.end();
     stderr.end();
 
-    if (stopped() === 'timeout') {
-      return {
-        status: 'timed_out',
-        error: `Superó el tiempo máximo de ${job.maxDurationSeconds} s`,
-      };
-    }
-    if (stopped() !== null) return { status: 'cancelled' };
+    if (stopped() !== null) return stoppedResult();
 
     const finished = parser.finish(result.exitCode);
     for (const event of finished.events) events.push(event.type, event.payload);
@@ -212,8 +218,13 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       result = await execute();
     } catch (error) {
       if (error instanceof RunNotOwnedError) stopReason = 'lost';
-      result = { status: 'failed', error: `Falló el runner: ${(error as Error).message}` };
-      log(result.error ?? '');
+      if (stopped() === 'cancel' || stopped() === 'timeout') {
+        // Eliminar el sandbox a mitad de un paso hace fallar ese paso: no es un fallo del runner.
+        result = stoppedResult();
+      } else {
+        result = { status: 'failed', error: `Falló el runner: ${(error as Error).message}` };
+        log(result.error ?? '');
+      }
     } finally {
       clearTimeout(timer);
     }

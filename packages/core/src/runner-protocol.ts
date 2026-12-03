@@ -152,13 +152,6 @@ export const runnerTokenResponseSchema = z.object({
   token: z.string(),
 });
 
-export const createRunRequestSchema = z.object({
-  agentId: z.uuid(),
-  projectId: z.uuid(),
-  instruction: z.string().trim().min(1, 'Escribe la instrucción').max(20_000),
-});
-export type CreateRunRequest = z.infer<typeof createRunRequestSchema>;
-
 /** Una ejecución como la muestra el panel, con los nombres de lo que referencia. */
 export const runSummarySchema = z.object({
   id: z.uuid(),

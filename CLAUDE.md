@@ -170,3 +170,12 @@ Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env
 Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta de skills y conversión de su salida a los eventos comunes). Sus pruebas reproducen salidas reales grabadas en `src/fixtures/`; si un motor cambia de formato, graba una salida nueva en vez de editar la existente. El modelo `default` significa "no pasar `--model`".
 
 `pnpm test:sbx` no corre con `pnpm test`: crea sandboxes y usa las credenciales de los motores del host. Después de tocar el driver, los adaptadores o `job.ts`, córrela y comprueba con `sbx ls` que no quede ningún sandbox `cm-`. El runner compilado (`apps/runner/dist`) no se actualiza solo: `pnpm build` antes de probarlo con `node`.
+
+## Ejecuciones en el panel
+
+El log en vivo es SSE: `GET /api/runs/:id/stream` (`apps/server/src/routes/runs.ts`), con reanudación por `Last-Event-ID` o `?after=`. Es la única ruta que escribe la respuesta a mano (`reply.hijack()`); toda ruta así debe registrarse en el `preClose` para cortarse al apagar. En el panel el flujo se abre con `useRunStream` (`apps/web/src/lib/run-stream.ts`), nunca con `EventSource` directo: ese módulo reintenta cuando el navegador ya no lo hace. El componente que lo use lleva `key` con el id de la ejecución.
+
+Los esquemas de ejecuciones, tablero y ajustes están en `packages/core/src/runs-api.ts`. Textos y formato de estados, duración y costo, en `apps/web/src/lib/runs.ts`.
+
+Tras cambiar algo del ciclo de una ejecución, prueba también cancelar **mientras el sandbox se prepara** y reiniciar `app` a mitad de una ejecución: los dos casos fallaron en su momento y solo se ven con un runner real.
+
