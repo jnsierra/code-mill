@@ -483,3 +483,20 @@ td.wrap {
   background: var(--danger-bg);
   color: var(--danger-text);
 }
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 400;
+}
+
+.diff-removed,
+.diff-added {
+  padding: 0 0.25rem;
+  border-radius: 3px;
+}
+
+pre.diff {
+  white-space: pre-wrap;
+}

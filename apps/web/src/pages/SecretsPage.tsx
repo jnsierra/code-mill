@@ -1,0 +1,223 @@
+import {
+  secretListResponseSchema,
+  secretResponseSchema,
+  type CreateSecretRequest,
+  type SecretSummary,
+} from '@code-mill/core';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { apiRequest, errorMessage } from '../api.js';
+import { formatDate } from '../lib/files.js';
+
+export const SECRETS_KEY = ['secrets'] as const;
+
+export function SecretsPage() {
+  const list = useQuery({
+    queryKey: SECRETS_KEY,
+    queryFn: () => apiRequest('/api/secrets', { schema: secretListResponseSchema }),
+  });
+
+  return (
+    <section className="stack">
+      <div>
+        <h1>Secretos</h1>
+        <p className="muted">
+          Se guardan cifrados. Después de guardarlo, el valor no se vuelve a mostrar: solo sus
+          últimos caracteres.
+        </p>
+      </div>
+      <CreateSecretForm />
+      {list.isPending && <p className="muted">Cargando secretos…</p>}
+      {list.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(list.error)}
+        </p>
+      )}
+      {list.data?.secrets.length === 0 && <p className="empty">Todavía no hay secretos.</p>}
+      {list.data && list.data.secrets.length > 0 && <SecretsTable secrets={list.data.secrets} />}
+    </section>
+  );
+}
+
+function CreateSecretForm() {
+  const client = useQueryClient();
+  const [form, setForm] = useState<CreateSecretRequest>({ name: '', value: '' });
+  const create = useMutation({
+    mutationFn: (body: CreateSecretRequest) =>
+      apiRequest('/api/secrets', { method: 'POST', body, schema: secretResponseSchema }),
+    onSuccess: () => {
+      setForm({ name: '', value: '' });
+      return client.invalidateQueries({ queryKey: SECRETS_KEY });
+    },
+  });
+
+  return (
+    <form
+      className="card form-row"
+      aria-label="Nuevo secreto"
+      onSubmit={(event) => {
+        event.preventDefault();
+        create.mutate(form);
+      }}
+    >
+      <h2>Nuevo secreto</h2>
+      <label>
+        Nombre
+        <input
+          required
+          className="mono"
+          placeholder="SLACK_BOT_AGENTE_QUESTION"
+          autoComplete="off"
+          value={form.name}
+          onChange={(event) => {
+            setForm((current) => ({ ...current, name: event.target.value }));
+          }}
+        />
+      </label>
+      <label>
+        Valor
+        <input
+          required
+          type="password"
+          autoComplete="new-password"
+          value={form.value}
+          onChange={(event) => {
+            setForm((current) => ({ ...current, value: event.target.value }));
+          }}
+        />
+      </label>
+      <button type="submit" className="button primary" disabled={create.isPending}>
+        {create.isPending ? 'Guardando…' : 'Guardar secreto'}
+      </button>
+      {create.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(create.error)}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function SecretsTable({ secrets }: { secrets: SecretSummary[] }) {
+  const client = useQueryClient();
+  const [rotating, setRotating] = useState<string | null>(null);
+  const [value, setValue] = useState('');
+  const done = () => {
+    setRotating(null);
+    setValue('');
+    return client.invalidateQueries({ queryKey: SECRETS_KEY });
+  };
+  const rotate = useMutation({
+    mutationFn: (id: string) =>
+      apiRequest(`/api/secrets/${id}/value`, {
+        method: 'PUT',
+        body: { value },
+        schema: secretResponseSchema,
+      }),
+    onSuccess: done,
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => apiRequest(`/api/secrets/${id}`, { method: 'DELETE' }),
+    onSuccess: done,
+  });
+  const error = rotate.error ?? remove.error;
+
+  return (
+    <>
+      {error != null && (
+        <p className="notice error" role="alert">
+          {errorMessage(error)}
+        </p>
+      )}
+      <div className="card table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>Nombre</th>
+              <th>Valor</th>
+              <th>Lo usan</th>
+              <th>Actualizado</th>
+              <th aria-label="Acciones" />
+            </tr>
+          </thead>
+          <tbody>
+            {secrets.map((secret) => (
+              <tr key={secret.id}>
+                <td className="mono">{secret.name}</td>
+                <td className="mono">
+                  {rotating === secret.id ? (
+                    <input
+                      type="password"
+                      autoFocus
+                      autoComplete="new-password"
+                      aria-label={`Valor nuevo de ${secret.name}`}
+                      value={value}
+                      onChange={(event) => {
+                        setValue(event.target.value);
+                      }}
+                    />
+                  ) : (
+                    `••••••••${secret.hint}`
+                  )}
+                </td>
+                <td>{secret.usedBy.map((agent) => agent.agentName).join(', ') || '—'}</td>
+                <td>{formatDate(secret.updatedAt)}</td>
+                <td className="actions">
+                  {rotating === secret.id ? (
+                    <>
+                      <button
+                        type="button"
+                        className="button primary"
+                        disabled={rotate.isPending || value.trim() === ''}
+                        onClick={() => {
+                          rotate.mutate(secret.id);
+                        }}
+                      >
+                        Guardar
+                      </button>
+                      <button
+                        type="button"
+                        className="button quiet"
+                        onClick={() => {
+                          setRotating(null);
+                          setValue('');
+                        }}
+                      >
+                        Cancelar
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        className="button quiet"
+                        onClick={() => {
+                          setRotating(secret.id);
+                          setValue('');
+                        }}
+                      >
+                        Rotar
+                      </button>
+                      <button
+                        type="button"
+                        className="button quiet"
+                        disabled={remove.isPending}
+                        onClick={() => {
+                          if (window.confirm(`¿Borrar el secreto ${secret.name}?`)) {
+                            remove.mutate(secret.id);
+                          }
+                        }}
+                      >
+                        Borrar
+                      </button>
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}

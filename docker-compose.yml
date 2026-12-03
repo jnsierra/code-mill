@@ -33,6 +33,8 @@ services:
       ADMIN_EMAIL: ${ADMIN_EMAIL:-}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-12}
+      # Clave con la que se cifran los secretos. Si se pierde, los secretos guardados no se recuperan.
+      SECRETS_MASTER_KEY: ${SECRETS_MASTER_KEY:?define SECRETS_MASTER_KEY en .env}
     ports:
       # Solo en la interfaz local: el panel se sirve por http, sin TLS (llega en la fase 11).
       - '127.0.0.1:${APP_PORT:-3100}:3100'

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { parseMasterKey } from './secrets/crypto.js';
 
 const emptyAsUndefined = (value: unknown) => (value === '' ? undefined : value);
 
@@ -12,6 +13,8 @@ const envSchema = z.object({
   /** Carpeta de datos iniciales. Si está, una base sin proyectos, skills ni agentes se llena al arrancar. */
   SEEDS_DIR: z.string().min(1).optional(),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace']).default('info'),
+  /** Clave maestra de cifrado de secretos: 32 bytes en base64 o hexadecimal. */
+  SECRETS_MASTER_KEY: z.string().min(1),
   /** Horas que dura una sesión del panel desde que se inicia. */
   SESSION_TTL_HOURS: z.coerce
     .number()
@@ -34,6 +37,7 @@ export interface Config {
   seedsDir: string | undefined;
   logLevel: string;
   sessionTtlMs: number;
+  secretsKey: Buffer;
   /** Credenciales del primer administrador, si están las dos variables. */
   firstAdmin: { email: string; password: string } | undefined;
 }
@@ -51,7 +55,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if ((adminEmail === undefined) !== (adminPassword === undefined)) {
     throw new Error('Configuración inválida: ADMIN_EMAIL y ADMIN_PASSWORD van juntas');
   }
+  let secretsKey: Buffer;
+  try {
+    secretsKey = parseMasterKey(parsed.data.SECRETS_MASTER_KEY);
+  } catch (error) {
+    throw new Error(`Configuración inválida: SECRETS_MASTER_KEY: ${(error as Error).message}`, {
+      cause: error,
+    });
+  }
   return {
+    secretsKey,
     host: parsed.data.HOST,
     port: parsed.data.PORT,
     databaseUrl: parsed.data.DATABASE_URL,

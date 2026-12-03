@@ -117,9 +117,7 @@ describe('App', () => {
     for (const [path, title] of [
       ['/tablero', 'Tablero'],
       ['/ejecuciones', 'Ejecuciones'],
-      ['/agentes', 'Agentes'],
       ['/runners', 'Runners'],
-      ['/secretos', 'Secretos'],
       ['/ajustes', 'Ajustes'],
     ] as const) {
       const html = render(path, session('admin'));

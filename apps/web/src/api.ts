@@ -26,7 +26,7 @@ export function setCsrfToken(token: string | undefined): void {
 }
 
 interface RequestOptions<T> {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
   /** Cuerpo binario tal cual (por ejemplo un zip), en vez de `body`. */
   raw?: { data: Blob; contentType: string };

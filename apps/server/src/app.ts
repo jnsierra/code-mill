@@ -7,13 +7,17 @@ import { ZodError } from 'zod';
 import { installAccessControl } from './auth/access-control.js';
 import { LoginThrottle } from './auth/login-throttle.js';
 import { HttpError } from './http-error.js';
+import { registerAgentRoutes } from './routes/agents.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerProjectRoutes } from './routes/projects.js';
+import { registerSecretRoutes } from './routes/secrets.js';
 import { registerSkillRoutes } from './routes/skills.js';
 import { registerUserRoutes } from './routes/users.js';
 
 export interface AppOptions {
   db: Db;
+  /** Clave maestra (32 bytes) con la que se cifran los secretos. */
+  secretsKey: Buffer;
   /** Resuelve si la base responde; rechaza si no. */
   pingDatabase: () => Promise<void>;
   /** Carpeta con el build del panel. Si falta, no se sirven archivos estáticos. */
@@ -103,6 +107,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerUserRoutes(app, options.db);
   registerProjectRoutes(app, options.db);
   registerSkillRoutes(app, options.db);
+  registerSecretRoutes(app, options.db, options.secretsKey);
+  registerAgentRoutes(app, options.db);
 
   if (options.webDist !== undefined) {
     await app.register(fastifyStatic, { root: options.webDist });

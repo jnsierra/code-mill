@@ -1,6 +1,7 @@
 import { CSRF_HEADER, sessionResponseSchema, type User, type UserRole } from '@code-mill/core';
 import { schema } from '@code-mill/db';
 import { createTestDatabase, type TestDatabase } from '@code-mill/db/testing';
+import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from 'fastify';
 import { buildApp, type AppOptions } from './app.js';
 import { LoginThrottle } from './auth/login-throttle.js';
@@ -39,6 +40,7 @@ export async function createTestContext(
   const database = await createTestDatabase();
   const app = await buildApp({
     db: database.db,
+    secretsKey: randomBytes(32),
     pingDatabase: () => database.ping(),
     // Sin límite práctico, para que las pruebas de otros temas no choquen con él.
     loginThrottle: new LoginThrottle({ maxPerEmail: 1000, maxPerAddress: 1000 }),

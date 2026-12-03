@@ -1,0 +1,756 @@
+import {
+  AGENT_LIMITS,
+  ENGINES,
+  agentDetailResponseSchema,
+  agentListResponseSchema,
+  agentPreviewResponseSchema,
+  agentSaveResponseSchema,
+  agentVersionContentSchema,
+  secretListResponseSchema,
+  skillListResponseSchema,
+  type AgentDetailResponse,
+  type AgentInfo,
+  type AgentVersionContent,
+  type AgentVersionInput,
+  type Engine,
+} from '@code-mill/core';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
+import { z } from 'zod';
+import { apiRequest, errorMessage } from '../api.js';
+import { diffLines, hasChanges } from '../lib/diff.js';
+import { formatDate } from '../lib/files.js';
+import { useCanAdminister } from '../session.js';
+import { Message } from './Message.js';
+import { SECRETS_KEY } from './SecretsPage.js';
+import { DiffBlock } from './SkillsPage.js';
+
+const AGENTS_KEY = ['agents'] as const;
+
+export function AgentsPage() {
+  return (
+    <Routes>
+      <Route index element={<AgentList />} />
+      <Route path="nuevo" element={<NewAgent />} />
+      <Route path=":id" element={<AgentDetail />} />
+      <Route path="*" element={<Message title="Página no encontrada">No existe.</Message>} />
+    </Routes>
+  );
+}
+
+function AgentList() {
+  const canEdit = useCanAdminister();
+  const list = useQuery({
+    queryKey: AGENTS_KEY,
+    queryFn: () => apiRequest('/api/agents', { schema: agentListResponseSchema }),
+  });
+
+  return (
+    <section>
+      <div className="page-head">
+        <div>
+          <h1>Agentes</h1>
+          <p className="muted">Qué motor, qué instrucciones y qué skills usa cada agente.</p>
+        </div>
+        {canEdit && (
+          <Link className="button primary" to="nuevo">
+            Nuevo agente
+          </Link>
+        )}
+      </div>
+      {list.isPending && <p className="muted">Cargando agentes…</p>}
+      {list.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(list.error)}
+        </p>
+      )}
+      {list.data?.agents.length === 0 && <p className="empty">Todavía no hay agentes.</p>}
+      {list.data && list.data.agents.length > 0 && (
+        <div className="card table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Nombre</th>
+                <th>Motor</th>
+                <th>Modelo</th>
+                <th>Versión</th>
+                <th>Skills</th>
+                <th>Slack</th>
+                <th>Estado</th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.data.agents.map((agent) => (
+                <tr key={agent.id} className={agent.active ? undefined : 'inactive'}>
+                  <td>
+                    <Link to={agent.id}>{agent.name}</Link>
+                  </td>
+                  <td>{agent.engine}</td>
+                  <td className="mono">{agent.model}</td>
+                  <td>v{agent.version}</td>
+                  <td>{agent.skillCount}</td>
+                  <td>{agent.slackConfigured ? 'con tokens' : 'sin tokens'}</td>
+                  <td>
+                    <span className={`badge ${agent.active ? 'ok' : 'off'}`}>
+                      {agent.active ? 'activo' : 'inactivo'}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+// ---------- Formulario de lo versionado ----------
+
+interface VersionForm {
+  engine: Engine;
+  model: string;
+  rolePrompt: string;
+  maxDurationSeconds: number;
+  maxTurns: number;
+  /** skillId → versión fijada, o `null` para "la última". Ausente: no asignada. */
+  skills: Record<string, number | null>;
+}
+
+const EMPTY_VERSION: VersionForm = {
+  engine: 'claude',
+  model: 'sonnet',
+  rolePrompt: '',
+  maxDurationSeconds: 900,
+  maxTurns: 40,
+  skills: {},
+};
+
+function fromContent(content: AgentVersionContent): VersionForm {
+  return {
+    engine: content.engine,
+    model: content.model,
+    rolePrompt: content.rolePrompt,
+    maxDurationSeconds: content.maxDurationSeconds,
+    maxTurns: content.maxTurns,
+    skills: Object.fromEntries(content.skills.map((skill) => [skill.skillId, skill.pinnedVersion])),
+  };
+}
+
+function toInput(form: VersionForm): AgentVersionInput {
+  return {
+    engine: form.engine,
+    model: form.model,
+    rolePrompt: form.rolePrompt,
+    maxDurationSeconds: form.maxDurationSeconds,
+    maxTurns: form.maxTurns,
+    skills: Object.entries(form.skills).map(([skillId, version]) => ({ skillId, version })),
+  };
+}
+
+function VersionFields(props: {
+  form: VersionForm;
+  disabled: boolean;
+  onChange: (form: VersionForm) => void;
+}) {
+  const { form, onChange } = props;
+  const skills = useQuery({
+    queryKey: ['skills'],
+    queryFn: () => apiRequest('/api/skills', { schema: skillListResponseSchema }),
+  });
+  const set = <K extends keyof VersionForm>(field: K, value: VersionForm[K]) => {
+    onChange({ ...form, [field]: value });
+  };
+
+  return (
+    <fieldset disabled={props.disabled} className="stack">
+      <div className="grid-2">
+        <label>
+          Motor
+          <select
+            value={form.engine}
+            onChange={(event) => {
+              set('engine', event.target.value as Engine);
+            }}
+          >
+            {ENGINES.map((engine) => (
+              <option key={engine}>{engine}</option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Modelo
+          <input
+            required
+            className="mono"
+            value={form.model}
+            onChange={(event) => {
+              set('model', event.target.value);
+            }}
+          />
+        </label>
+        <label>
+          Tiempo máximo (segundos)
+          <input
+            required
+            type="number"
+            min={AGENT_LIMITS.minDurationSeconds}
+            max={AGENT_LIMITS.maxDurationSeconds}
+            value={form.maxDurationSeconds}
+            onChange={(event) => {
+              set('maxDurationSeconds', Number(event.target.value));
+            }}
+          />
+        </label>
+        <label>
+          Turnos máximos
+          <input
+            required
+            type="number"
+            min={1}
+            max={AGENT_LIMITS.maxTurns}
+            value={form.maxTurns}
+            onChange={(event) => {
+              set('maxTurns', Number(event.target.value));
+            }}
+          />
+        </label>
+      </div>
+      <label>
+        Prompt de rol
+        <textarea
+          required
+          className="mono editor"
+          rows={12}
+          spellCheck={false}
+          value={form.rolePrompt}
+          onChange={(event) => {
+            set('rolePrompt', event.target.value);
+          }}
+        />
+      </label>
+      <div className="stack">
+        <h2>Skills</h2>
+        {skills.isPending && <p className="muted">Cargando skills…</p>}
+        {skills.data?.skills.length === 0 && <p className="muted">No hay skills creadas.</p>}
+        <ul className="plain-list">
+          {skills.data?.skills.map((skill) => {
+            const assigned = skill.id in form.skills;
+            const pinned = form.skills[skill.id] ?? null;
+            return (
+              <li key={skill.id}>
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={assigned}
+                    onChange={(event) => {
+                      const next = Object.fromEntries(
+                        Object.entries(form.skills).filter(([skillId]) => skillId !== skill.id),
+                      );
+                      if (event.target.checked) next[skill.id] = null;
+                      set('skills', next);
+                    }}
+                  />
+                  <span>
+                    <span className="mono">{skill.name}</span>
+                    <span className="muted"> · {skill.description}</span>
+                  </span>
+                </label>
+                {assigned && (
+                  <select
+                    aria-label={`Versión de ${skill.name}`}
+                    value={pinned ?? ''}
+                    onChange={(event) => {
+                      set('skills', {
+                        ...form.skills,
+                        [skill.id]: event.target.value === '' ? null : Number(event.target.value),
+                      });
+                    }}
+                  >
+                    <option value="">la última (hoy v{skill.latestVersion})</option>
+                    {Array.from({ length: skill.latestVersion }, (_, index) => index + 1)
+                      .reverse()
+                      .map((version) => (
+                        <option key={version} value={version}>
+                          fijar v{version}
+                        </option>
+                      ))}
+                  </select>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    </fieldset>
+  );
+}
+
+function NewAgent() {
+  const canEdit = useCanAdminister();
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [form, setForm] = useState(EMPTY_VERSION);
+  const create = useMutation({
+    mutationFn: () =>
+      apiRequest('/api/agents', {
+        method: 'POST',
+        body: { name, description, ...toInput(form) },
+        schema: agentSaveResponseSchema,
+      }),
+    onSuccess: async (result) => {
+      await client.invalidateQueries({ queryKey: AGENTS_KEY });
+      await navigate(`../${result.agentId}`);
+    },
+  });
+
+  if (!canEdit) return <Message title="Sin permiso">Solo un administrador crea agentes.</Message>;
+  return (
+    <section className="stack">
+      <p>
+        <Link to="..">← Agentes</Link>
+      </p>
+      <h1>Nuevo agente</h1>
+      <form
+        className="card stack"
+        aria-label="Nuevo agente"
+        onSubmit={(event) => {
+          event.preventDefault();
+          create.mutate();
+        }}
+      >
+        <div className="grid-2">
+          <label>
+            Nombre
+            <input
+              required
+              className="mono"
+              placeholder="agente-question"
+              value={name}
+              onChange={(event) => {
+                setName(event.target.value);
+              }}
+            />
+          </label>
+          <label>
+            Descripción
+            <input
+              value={description}
+              onChange={(event) => {
+                setDescription(event.target.value);
+              }}
+            />
+          </label>
+        </div>
+        <VersionFields form={form} disabled={false} onChange={setForm} />
+        <div>
+          <button type="submit" className="button primary" disabled={create.isPending}>
+            {create.isPending ? 'Creando…' : 'Crear agente'}
+          </button>
+        </div>
+        {create.isError && (
+          <p className="notice error" role="alert">
+            {errorMessage(create.error)}
+          </p>
+        )}
+      </form>
+    </section>
+  );
+}
+
+// ---------- Detalle ----------
+
+function AgentDetail() {
+  const { id = '' } = useParams();
+  const canEdit = useCanAdminister();
+  const client = useQueryClient();
+  const detail = useQuery({
+    queryKey: [...AGENTS_KEY, id],
+    queryFn: () => apiRequest(`/api/agents/${id}`, { schema: agentDetailResponseSchema }),
+  });
+  const reload = () => client.invalidateQueries({ queryKey: AGENTS_KEY });
+  const restore = useMutation({
+    mutationFn: (version: number) =>
+      apiRequest(`/api/agents/${id}/restore`, {
+        method: 'POST',
+        body: { version },
+        schema: agentSaveResponseSchema,
+      }),
+    onSuccess: reload,
+  });
+
+  if (detail.isPending) return <p className="muted">Cargando agente…</p>;
+  if (detail.isError) {
+    return <Message title="No se pudo abrir el agente">{errorMessage(detail.error)}</Message>;
+  }
+  const { agent, current, versions } = detail.data;
+
+  return (
+    <section className="stack">
+      <p>
+        <Link to="..">← Agentes</Link>
+      </p>
+      <div>
+        <h1>
+          {agent.name} <span className="badge">v{current.version}</span>{' '}
+          <span className={`badge ${agent.active ? 'ok' : 'off'}`}>
+            {agent.active ? 'activo' : 'inactivo'}
+          </span>
+        </h1>
+        <p className="muted">{agent.description}</p>
+      </div>
+
+      <VersionEditor
+        key={current.id}
+        agentId={id}
+        current={current}
+        canEdit={canEdit}
+        onSaved={reload}
+      />
+      <AgentSettings
+        key={agent.updatedAt.toISOString()}
+        agent={agent}
+        canEdit={canEdit}
+        onSaved={reload}
+      />
+      <AgentPreview agentId={id} version={current.version} />
+
+      <div className="card stack">
+        <h2>Historial</h2>
+        {restore.isError && (
+          <p className="notice error" role="alert">
+            {errorMessage(restore.error)}
+          </p>
+        )}
+        <table>
+          <thead>
+            <tr>
+              <th>Versión</th>
+              <th>Fecha</th>
+              <th>Autor</th>
+              <th aria-label="Acciones" />
+            </tr>
+          </thead>
+          <tbody>
+            {versions.map((version) => (
+              <tr key={version.id}>
+                <td>
+                  v{version.version}
+                  {version.version === current.version && <span className="muted"> (vigente)</span>}
+                </td>
+                <td>{formatDate(version.createdAt)}</td>
+                <td>{version.createdByEmail ?? '—'}</td>
+                <td className="actions">
+                  {canEdit && version.version !== current.version && (
+                    <button
+                      type="button"
+                      className="button quiet"
+                      disabled={restore.isPending}
+                      onClick={() => {
+                        restore.mutate(version.version);
+                      }}
+                    >
+                      Restaurar
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {versions.length > 1 && <AgentCompare agentId={id} versions={versions} />}
+      </div>
+    </section>
+  );
+}
+
+function VersionEditor(props: {
+  agentId: string;
+  current: AgentVersionContent;
+  canEdit: boolean;
+  onSaved: () => unknown;
+}) {
+  const [form, setForm] = useState(() => fromContent(props.current));
+  const save = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/agents/${props.agentId}/versions`, {
+        method: 'POST',
+        body: toInput(form),
+        schema: agentSaveResponseSchema,
+      }),
+    onSuccess: props.onSaved,
+  });
+
+  return (
+    <form
+      className="card stack"
+      aria-label="Configuración del agente"
+      onSubmit={(event) => {
+        event.preventDefault();
+        save.mutate();
+      }}
+    >
+      <h2>Configuración (versionada)</h2>
+      <VersionFields form={form} disabled={!props.canEdit} onChange={setForm} />
+      {props.canEdit && (
+        <div>
+          <button type="submit" className="button primary" disabled={save.isPending}>
+            {save.isPending ? 'Guardando…' : 'Guardar como versión nueva'}
+          </button>
+        </div>
+      )}
+      {save.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(save.error)}
+        </p>
+      )}
+    </form>
+  );
+}
+
+const agentResponseSchema = z.object({ agent: z.object({ id: z.string() }) });
+
+function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () => unknown }) {
+  const { agent } = props;
+  const [description, setDescription] = useState(agent.description);
+  const [bot, setBot] = useState(agent.slackBotTokenSecret?.id ?? '');
+  const [appToken, setAppToken] = useState(agent.slackAppTokenSecret?.id ?? '');
+  // La lista de secretos es solo de administradores; los demás ven el nombre del asignado.
+  const secrets = useQuery({
+    queryKey: SECRETS_KEY,
+    queryFn: () => apiRequest('/api/secrets', { schema: secretListResponseSchema }),
+    enabled: props.canEdit,
+  });
+  const update = useMutation({
+    mutationFn: (body: Record<string, unknown>) =>
+      apiRequest(`/api/agents/${agent.id}`, { method: 'PATCH', body, schema: agentResponseSchema }),
+    onSuccess: props.onSaved,
+  });
+  const secretSelect = (
+    label: string,
+    value: string,
+    onChange: (value: string) => void,
+    fallback: AgentInfo['slackBotTokenSecret'],
+  ) => (
+    <label>
+      {label}
+      <select
+        value={value}
+        onChange={(event) => {
+          onChange(event.target.value);
+        }}
+      >
+        <option value="">(sin asignar)</option>
+        {(secrets.data?.secrets ?? (fallback ? [fallback] : [])).map((secret) => (
+          <option key={secret.id} value={secret.id}>
+            {secret.name}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  return (
+    <form
+      className="card stack"
+      aria-label="Ajustes del agente"
+      onSubmit={(event) => {
+        event.preventDefault();
+        update.mutate({
+          description,
+          slackBotTokenSecretId: bot === '' ? null : bot,
+          slackAppTokenSecretId: appToken === '' ? null : appToken,
+        });
+      }}
+    >
+      <h2>Ajustes y conexión con Slack (sin versión)</h2>
+      <fieldset disabled={!props.canEdit} className="stack">
+        <label>
+          Descripción
+          <input
+            value={description}
+            onChange={(event) => {
+              setDescription(event.target.value);
+            }}
+          />
+        </label>
+        <div className="grid-2">
+          {secretSelect('Token del bot (xoxb-…)', bot, setBot, agent.slackBotTokenSecret)}
+          {secretSelect('Token de app (xapp-…)', appToken, setAppToken, agent.slackAppTokenSecret)}
+        </div>
+        <p className="muted">
+          Los tokens se crean en Secretos y aquí solo se eligen. Por ahora se guardan; la conexión
+          con Slack todavía no los usa.
+        </p>
+        {props.canEdit && (
+          <div className="toolbar">
+            <button type="submit" className="button primary" disabled={update.isPending}>
+              Guardar ajustes
+            </button>
+            <button
+              type="button"
+              className="button"
+              disabled={update.isPending}
+              onClick={() => {
+                update.mutate({ active: !agent.active });
+              }}
+            >
+              {agent.active ? 'Desactivar agente' : 'Activar agente'}
+            </button>
+          </div>
+        )}
+      </fieldset>
+      {update.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(update.error)}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function AgentPreview({ agentId, version }: { agentId: string; version: number }) {
+  const preview = useQuery({
+    queryKey: [...AGENTS_KEY, agentId, 'preview', version],
+    queryFn: () =>
+      apiRequest(`/api/agents/${agentId}/preview`, { schema: agentPreviewResponseSchema }),
+  });
+
+  return (
+    <div className="card stack">
+      <h2>Vista previa de una ejecución</h2>
+      <p className="muted">
+        Lo que recibiría el sandbox si se lanzara ahora con la versión vigente.
+      </p>
+      {preview.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(preview.error)}
+        </p>
+      )}
+      {preview.data && (
+        <>
+          <p>
+            <span className="mono">{preview.data.engine}</span> ·{' '}
+            <span className="mono">{preview.data.model}</span> · hasta{' '}
+            {preview.data.maxDurationSeconds} s y {preview.data.maxTurns} turnos
+          </p>
+          <h3>Prompt final</h3>
+          <pre className="diff" aria-label="Prompt final">
+            {preview.data.prompt}
+          </pre>
+          <h3>Skills que se copiarían</h3>
+          {preview.data.skills.length === 0 ? (
+            <p className="muted">Ninguna.</p>
+          ) : (
+            <ul className="plain-list">
+              {preview.data.skills.map((skill) => (
+                <li key={skill.name}>
+                  <span>
+                    <span className="mono">{skill.name}</span> v{skill.version}{' '}
+                    <span className="muted">
+                      ({skill.pinned ? 'fijada' : 'la última'}) · {skill.files.join(', ')}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+function AgentCompare(props: { agentId: string; versions: AgentDetailResponse['versions'] }) {
+  const numbers = props.versions.map((version) => version.version);
+  const [from, setFrom] = useState(numbers[1] ?? 1);
+  const [to, setTo] = useState(numbers[0] ?? 1);
+  const load = (version: number) => ({
+    queryKey: [...AGENTS_KEY, props.agentId, 'version', version] as const,
+    queryFn: () =>
+      apiRequest(`/api/agents/${props.agentId}/versions/${version}`, {
+        schema: agentVersionContentSchema,
+      }),
+    staleTime: Infinity, // una versión no cambia nunca
+  });
+  const before = useQuery(load(from));
+  const after = useQuery(load(to));
+  const select = (value: number, onChange: (value: number) => void, label: string) => (
+    <label>
+      {label}
+      <select
+        value={value}
+        onChange={(event) => {
+          onChange(Number(event.target.value));
+        }}
+      >
+        {numbers.map((number) => (
+          <option key={number} value={number}>
+            v{number}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+
+  return (
+    <div className="stack">
+      <h2>Comparar versiones</h2>
+      <div className="inline-form">
+        {select(from, setFrom, 'De')}
+        {select(to, setTo, 'A')}
+      </div>
+      {before.data && after.data && from !== to && (
+        <AgentDiff before={before.data} after={after.data} />
+      )}
+      {from === to && <p className="muted">Elige dos versiones distintas.</p>}
+    </div>
+  );
+}
+
+function skillLabel(skill: AgentVersionContent['skills'][number]): string {
+  return `${skill.skillName} (${skill.pinnedVersion === null ? 'la última' : `v${skill.pinnedVersion}`})`;
+}
+
+function AgentDiff({ before, after }: { before: AgentVersionContent; after: AgentVersionContent }) {
+  const fields = [
+    ['Motor', before.engine, after.engine],
+    ['Modelo', before.model, after.model],
+    ['Tiempo máximo', `${before.maxDurationSeconds} s`, `${after.maxDurationSeconds} s`],
+    ['Turnos máximos', String(before.maxTurns), String(after.maxTurns)],
+    [
+      'Skills',
+      before.skills.map(skillLabel).join(', ') || 'ninguna',
+      after.skills.map(skillLabel).join(', ') || 'ninguna',
+    ],
+  ].filter(([, old, next]) => old !== next);
+  const promptLines = diffLines(before.rolePrompt, after.rolePrompt);
+
+  return (
+    <div className="stack">
+      {fields.length === 0 && !hasChanges(promptLines) && <p className="muted">Sin diferencias.</p>}
+      {fields.length > 0 && (
+        <ul className="plain-list">
+          {fields.map(([label, old, next]) => (
+            <li key={label}>
+              <span>{label}</span>
+              <span>
+                <span className="diff-removed">{old}</span> →{' '}
+                <span className="diff-added">{next}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hasChanges(promptLines) && (
+        <>
+          <h3>Prompt de rol</h3>
+          <DiffBlock lines={promptLines} />
+        </>
+      )}
+    </div>
+  );
+}

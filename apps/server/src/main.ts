@@ -8,6 +8,7 @@ import { buildApp } from './app.js';
 import { deleteExpiredSessions } from './auth/sessions.js';
 import { loadConfig } from './config.js';
 import { ensureFirstAdmin } from './first-admin.js';
+import { assertMasterKeyMatches } from './secrets/store.js';
 
 const config = loadConfig();
 
@@ -21,6 +22,7 @@ const app = await buildApp({
   logger: { level: config.logLevel },
   webDist: config.webDist,
   db: database.db,
+  secretsKey: config.secretsKey,
   sessionTtlMs: config.sessionTtlMs,
   pingDatabase: () => database.ping(),
 });
@@ -28,6 +30,7 @@ const app = await buildApp({
 // La base queda lista antes de aceptar tráfico. Si esto falla, el proceso termina con error.
 await runMigrations(database);
 app.log.info('migraciones al día');
+await assertMasterKeyMatches(database.db, config.secretsKey);
 await ensureDefaultSettings(database.db);
 if (config.seedsDir !== undefined) {
   const seeded = await seedDatabaseIfEmpty(database.db, config.seedsDir);

@@ -59,7 +59,7 @@ TypeScript, Node 22, pnpm workspaces, Fastify, Postgres 17 con Drizzle, Zod, Bol
 
 ## Comandos
 
-Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión de pnpm la fija `packageManager`. Antes de nada, copia `.env.example` a `.env` y define `POSTGRES_PASSWORD`, `ADMIN_EMAIL` y `ADMIN_PASSWORD`.
+Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión de pnpm la fija `packageManager`. Antes de nada, copia `.env.example` a `.env` y define `POSTGRES_PASSWORD`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` y `SECRETS_MASTER_KEY`.
 
 | Para | Comando |
 |---|---|
@@ -144,3 +144,9 @@ Toda versión de skill nace en `saveSkill` (`apps/server/src/routes/skills.ts`);
 Los valores de un proyecto (URL del repo, rama, hosts) acaban como argumentos de `git` y `sbx` en el runner: si relajas su validación en `core`, revisa que sigan sin poder leerse como opciones.
 
 En el panel, cada sección define sus subrutas con `<Routes>` dentro de su página (`apps/web/src/pages/`).
+
+## Agentes y secretos
+
+`SECRETS_MASTER_KEY` (32 bytes en base64 o hexadecimal) cifra los secretos con AES-256-GCM; es obligatoria, y `app` no arranca si no descifra los secretos que ya existen. El cifrado está en `apps/server/src/secrets/crypto.ts`. Las respuestas de secretos se arman con `publicSecretColumns` (sin `encrypted_value`); para usar un valor dentro del servidor está `readSecretValue`, que ninguna ruta debe devolver.
+
+De un agente se versiona motor, modelo, prompt de rol, límites y skills; toda versión nueva nace en `addVersion` (`apps/server/src/routes/agents.ts`). El prompt que recibe el motor lo arma `buildRunPrompt` (`packages/core/src/prompt.ts`) y las skills a copiar las resuelve `resolveAgentSkills` (`apps/server/src/agents/service.ts`): la vista previa y las ejecuciones deben usar las dos, para que lo que se ve sea lo que se ejecuta.

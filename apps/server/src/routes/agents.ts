@@ -1,0 +1,302 @@
+import {
+  agentVersionInputSchema,
+  buildRunPrompt,
+  createAgentRequestSchema,
+  restoreAgentRequestSchema,
+  updateAgentRequestSchema,
+  type AgentDetailResponse,
+  type AgentPreviewResponse,
+  type User,
+} from '@code-mill/core';
+import { schema, type Db } from '@code-mill/db';
+import { asc, desc, eq, sql } from 'drizzle-orm';
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { recordAudit } from '../audit.js';
+import { requireAuth } from '../auth/access-control.js';
+import {
+  describeAgentVersion,
+  findAgentVersion,
+  insertAgentVersion,
+  latestAgentVersion,
+  loadAgentInfo,
+  lockAgent,
+  resolveAgentSkills,
+  sameAgentVersion,
+  skillFilePaths,
+  type AgentVersionData,
+} from '../agents/service.js';
+import { HttpError } from '../http-error.js';
+import { isUniqueViolation } from '../pg-errors.js';
+import { idParamsSchema } from './params.js';
+
+const { agentVersions, agents, secrets, users } = schema;
+
+const versionParamsSchema = z.object({ id: z.uuid(), version: z.coerce.number().int().min(1) });
+const previewQuerySchema = z.object({ instruction: z.string().max(10_000).optional() });
+
+const PREVIEW_PLACEHOLDER = '(aquí va la instrucción de quien lanza la ejecución)';
+
+/** Agentes: cualquier sesión los consulta; solo `admin` los cambia. */
+export function registerAgentRoutes(app: FastifyInstance, db: Db): void {
+  /** Único camino por el que nace una versión de un agente que ya existe: editar y restaurar. */
+  async function addVersion(
+    actor: User,
+    agentId: string,
+    data: AgentVersionData,
+    action: 'agent.update' | 'agent.restore',
+    details: Record<string, unknown> = {},
+  ): Promise<{ agentId: string; version: number }> {
+    return db.transaction(async (tx) => {
+      const agent = await lockAgent(tx, agentId);
+      const previous = await latestAgentVersion(tx, agentId);
+      if (previous && sameAgentVersion(await describeAgentVersion(tx, previous), data)) {
+        throw new HttpError(409, 'conflict', 'No hay cambios respecto a la versión vigente');
+      }
+      const version = (previous?.version ?? 0) + 1;
+      await insertAgentVersion(tx, agentId, version, data, actor.id);
+      await recordAudit(tx, {
+        actorUserId: actor.id,
+        action,
+        entityType: 'agent',
+        entityId: agentId,
+        details: {
+          name: agent.name,
+          version,
+          engine: data.engine,
+          model: data.model,
+          skills: data.skills.length,
+          ...details,
+        },
+      });
+      return { agentId, version };
+    });
+  }
+
+  app.get('/api/agents', { config: { access: 'lector' } }, async () => {
+    const rows = await db
+      .select({
+        id: agents.id,
+        name: agents.name,
+        description: agents.description,
+        active: agents.active,
+        version: agentVersions.version,
+        engine: agentVersions.engine,
+        model: agentVersions.model,
+        skillCount: sql<number>`(
+          select count(*)::int from agent_version_skills s where s.agent_version_id = "agent_versions"."id")`,
+        slackConfigured: sql<boolean>`(
+          "agents"."slack_bot_token_secret_id" is not null and "agents"."slack_app_token_secret_id" is not null)`,
+      })
+      .from(agents)
+      .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
+      .where(
+        sql`"agent_versions"."version" = (
+          select max(v.version) from agent_versions v where v.agent_id = "agents"."id")`,
+      )
+      .orderBy(asc(agents.name));
+    return { agents: rows };
+  });
+
+  app.get(
+    '/api/agents/:id',
+    { config: { access: 'lector' } },
+    async (request): Promise<AgentDetailResponse> => {
+      const { id } = idParamsSchema.parse(request.params);
+      const agent = await loadAgentInfo(db, id);
+      if (!agent) throw new HttpError(404, 'not_found', 'El agente no existe');
+      const versions = await db
+        .select({
+          id: agentVersions.id,
+          version: agentVersions.version,
+          createdAt: agentVersions.createdAt,
+          createdByEmail: users.email,
+        })
+        .from(agentVersions)
+        .leftJoin(users, eq(users.id, agentVersions.createdByUserId))
+        .where(eq(agentVersions.agentId, id))
+        .orderBy(desc(agentVersions.version));
+      const current = await latestAgentVersion(db, id);
+      if (!current) throw new Error(`el agente ${id} no tiene versiones`);
+      return { agent, current: await describeAgentVersion(db, current), versions };
+    },
+  );
+
+  app.get(
+    '/api/agents/:id/versions/:version',
+    { config: { access: 'lector' } },
+    async (request) => {
+      const { id, version } = versionParamsSchema.parse(request.params);
+      return describeAgentVersion(db, await findAgentVersion(db, id, version));
+    },
+  );
+
+  app.get(
+    '/api/agents/:id/preview',
+    { config: { access: 'lector' } },
+    async (request): Promise<AgentPreviewResponse> => {
+      const { id } = idParamsSchema.parse(request.params);
+      const { instruction } = previewQuerySchema.parse(request.query);
+      const current = await latestAgentVersion(db, id);
+      if (!current) throw new HttpError(404, 'not_found', 'El agente no existe');
+
+      const resolved = await resolveAgentSkills(db, current.id);
+      return {
+        agentVersion: current.version,
+        engine: current.engine,
+        model: current.model,
+        maxDurationSeconds: current.maxDurationSeconds,
+        maxTurns: current.maxTurns,
+        prompt: buildRunPrompt({
+          rolePrompt: current.rolePrompt,
+          instruction:
+            instruction === undefined || instruction.trim() === ''
+              ? PREVIEW_PLACEHOLDER
+              : instruction,
+        }),
+        skills: await Promise.all(
+          resolved.map(async (skill) => ({
+            name: skill.name,
+            description: skill.description,
+            version: skill.version,
+            pinned: skill.pinned,
+            files: ['SKILL.md', ...(await skillFilePaths(db, skill.skillVersionId))],
+          })),
+        ),
+      };
+    },
+  );
+
+  app.post('/api/agents', { config: { access: 'admin' } }, async (request, reply) => {
+    const actor = requireAuth(request).user;
+    const { name, description, ...data } = createAgentRequestSchema.parse(request.body);
+
+    try {
+      const result = await db.transaction(async (tx) => {
+        const [agent] = await tx.insert(agents).values({ name, description }).returning();
+        if (!agent) throw new Error('no se pudo crear el agente');
+        await insertAgentVersion(tx, agent.id, 1, data, actor.id);
+        await recordAudit(tx, {
+          actorUserId: actor.id,
+          action: 'agent.create',
+          entityType: 'agent',
+          entityId: agent.id,
+          details: {
+            name,
+            version: 1,
+            engine: data.engine,
+            model: data.model,
+            skills: data.skills.length,
+          },
+        });
+        return { agentId: agent.id, version: 1 };
+      });
+      return await reply.code(201).send(result);
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new HttpError(409, 'conflict', 'Ya existe un agente con ese nombre');
+      }
+      throw error;
+    }
+  });
+
+  app.post('/api/agents/:id/versions', { config: { access: 'admin' } }, async (request, reply) => {
+    const actor = requireAuth(request).user;
+    const { id } = idParamsSchema.parse(request.params);
+    const data = agentVersionInputSchema.parse(request.body);
+    return reply.code(201).send(await addVersion(actor, id, data, 'agent.update'));
+  });
+
+  app.post('/api/agents/:id/restore', { config: { access: 'admin' } }, async (request, reply) => {
+    const actor = requireAuth(request).user;
+    const { id } = idParamsSchema.parse(request.params);
+    const { version } = restoreAgentRequestSchema.parse(request.body);
+    const old = await describeAgentVersion(db, await findAgentVersion(db, id, version));
+    const data: AgentVersionData = {
+      engine: old.engine,
+      model: old.model,
+      rolePrompt: old.rolePrompt,
+      maxDurationSeconds: old.maxDurationSeconds,
+      maxTurns: old.maxTurns,
+      skills: old.skills.map((skill) => ({ skillId: skill.skillId, version: skill.pinnedVersion })),
+    };
+    return reply
+      .code(201)
+      .send(await addVersion(actor, id, data, 'agent.restore', { restoredFrom: version }));
+  });
+
+  // Lo no versionado: nombre, descripción, activo y qué secretos usa para conectarse a Slack.
+  app.patch('/api/agents/:id', { config: { access: 'admin' } }, async (request) => {
+    const actor = requireAuth(request).user;
+    const { id } = idParamsSchema.parse(request.params);
+    const body = updateAgentRequestSchema.parse(request.body);
+
+    try {
+      await db.transaction(async (tx) => {
+        const current = await lockAgent(tx, id);
+        const secretName = async (secretId: string | null): Promise<string | null> => {
+          if (secretId === null) return null;
+          const [row] = await tx
+            .select({ name: secrets.name })
+            .from(secrets)
+            .where(eq(secrets.id, secretId));
+          if (!row) throw new HttpError(400, 'invalid_request', 'El secreto elegido no existe');
+          return row.name;
+        };
+
+        const changes: Record<string, { from: unknown; to: unknown }> = {};
+        if (body.name !== undefined && body.name !== current.name) {
+          changes.name = { from: current.name, to: body.name };
+        }
+        if (body.description !== undefined && body.description !== current.description) {
+          changes.description = { from: current.description, to: body.description };
+        }
+        // En auditoría va el nombre del secreto, nunca su valor. Las claves evitan la palabra
+        // "token" porque `recordAudit` descarta las que parecen llevar un secreto.
+        for (const [field, label] of [
+          ['slackBotTokenSecretId', 'slackBot'],
+          ['slackAppTokenSecretId', 'slackApp'],
+        ] as const) {
+          const next = body[field];
+          if (next !== undefined && next !== current[field]) {
+            changes[label] = { from: await secretName(current[field]), to: await secretName(next) };
+          }
+        }
+        const activeChanges = body.active !== undefined && body.active !== current.active;
+        if (Object.keys(changes).length === 0 && !activeChanges) return;
+
+        const set = Object.fromEntries(
+          Object.entries(body).filter(([, value]) => value !== undefined),
+        );
+        await tx.update(agents).set(set).where(eq(agents.id, id));
+
+        if (Object.keys(changes).length > 0) {
+          await recordAudit(tx, {
+            actorUserId: actor.id,
+            action: 'agent.settings',
+            entityType: 'agent',
+            entityId: id,
+            details: { name: current.name, changes },
+          });
+        }
+        if (activeChanges) {
+          await recordAudit(tx, {
+            actorUserId: actor.id,
+            action: body.active === true ? 'agent.activate' : 'agent.deactivate',
+            entityType: 'agent',
+            entityId: id,
+            details: { name: current.name },
+          });
+        }
+      });
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        throw new HttpError(409, 'conflict', 'Ya existe un agente con ese nombre');
+      }
+      throw error;
+    }
+    const agent = await loadAgentInfo(db, id);
+    if (!agent) throw new HttpError(404, 'not_found', 'El agente no existe');
+    return { agent };
+  });
+}

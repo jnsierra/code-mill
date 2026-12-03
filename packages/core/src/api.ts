@@ -3,6 +3,7 @@ import {
   projectSchema,
   projectSlackChannelSchema,
   projectSlackUserSchema,
+  secretSchema,
   skillSchema,
   userSchema,
 } from './entities.js';
@@ -263,3 +264,181 @@ export const skillSaveResponseSchema = z.object({
   created: z.boolean(),
 });
 export type SkillSaveResponse = z.infer<typeof skillSaveResponseSchema>;
+
+// ---------- Secretos ----------
+
+const secretName = z
+  .string()
+  .trim()
+  .regex(
+    /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/,
+    'El nombre solo admite letras sin acento, números, punto, guion y guion bajo',
+  );
+/** Se recorta: al pegar un token suelen colarse espacios o un salto de línea. */
+const secretValue = z.string().trim().min(1, 'El valor no puede estar vacío').max(8192);
+
+export const createSecretRequestSchema = z.object({ name: secretName, value: secretValue });
+export type CreateSecretRequest = z.infer<typeof createSecretRequestSchema>;
+export const rotateSecretRequestSchema = z.object({ value: secretValue });
+
+/** Un secreto tal como sale de la API: nunca el valor, solo sus últimos caracteres. */
+export const secretSummarySchema = secretSchema.extend({
+  /** Agentes que lo usan para conectarse a Slack. */
+  usedBy: z.array(z.object({ agentId: z.uuid(), agentName: z.string() })),
+});
+export type SecretSummary = z.infer<typeof secretSummarySchema>;
+export const secretListResponseSchema = z.object({ secrets: z.array(secretSummarySchema) });
+export const secretResponseSchema = z.object({ secret: secretSchema });
+
+// ---------- Agentes ----------
+
+export const AGENT_LIMITS = {
+  minDurationSeconds: 30,
+  maxDurationSeconds: 4 * 60 * 60,
+  maxTurns: 500,
+} as const;
+
+const agentName = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'El nombre solo admite minúsculas, números y guiones');
+
+/** Lo que se versiona de un agente. */
+export const agentVersionInputSchema = z.object({
+  engine: engineSchema,
+  /** Se pasa al CLI del motor como argumento: nada que pueda leerse como una opción. */
+  model: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._:/[\]-]{0,99}$/, 'Nombre de modelo inválido'),
+  rolePrompt: z.string().min(1, 'El prompt de rol no puede estar vacío').max(100_000),
+  maxDurationSeconds: z
+    .number()
+    .int()
+    .min(AGENT_LIMITS.minDurationSeconds)
+    .max(AGENT_LIMITS.maxDurationSeconds),
+  maxTurns: z.number().int().min(1).max(AGENT_LIMITS.maxTurns),
+  skills: z
+    .array(
+      z.object({
+        skillId: z.uuid(),
+        /** Versión fijada, o `null` para "la última al crear la ejecución". */
+        version: z.number().int().min(1).nullable(),
+      }),
+    )
+    .max(50)
+    .default([]),
+});
+export type AgentVersionInput = z.input<typeof agentVersionInputSchema>;
+
+export const createAgentRequestSchema = agentVersionInputSchema.extend({
+  name: agentName,
+  description: z.string().trim().max(500).default(''),
+});
+export type CreateAgentRequest = z.input<typeof createAgentRequestSchema>;
+
+/** Lo que no se versiona: identidad, si está activo y la conexión con Slack. */
+export const updateAgentRequestSchema = z
+  .object({
+    name: agentName,
+    description: z.string().trim().max(500),
+    active: z.boolean(),
+    slackBotTokenSecretId: z.uuid().nullable(),
+    slackAppTokenSecretId: z.uuid().nullable(),
+  })
+  .partial()
+  .refine((value) => Object.values(value).some((field) => field !== undefined), {
+    error: 'No hay ningún cambio',
+  });
+export type UpdateAgentRequest = z.infer<typeof updateAgentRequestSchema>;
+
+export const restoreAgentRequestSchema = z.object({ version: z.number().int().min(1) });
+
+const secretRefSchema = z.object({ id: z.uuid(), name: z.string() });
+
+export const agentVersionContentSchema = z.object({
+  id: z.uuid(),
+  version: z.number().int(),
+  createdAt: z.coerce.date(),
+  createdByEmail: z.string().nullable(),
+  engine: engineSchema,
+  model: z.string(),
+  rolePrompt: z.string(),
+  maxDurationSeconds: z.number().int(),
+  maxTurns: z.number().int(),
+  skills: z.array(
+    z.object({
+      skillId: z.uuid(),
+      skillName: z.string(),
+      pinnedVersion: z.number().int().nullable(),
+    }),
+  ),
+});
+export type AgentVersionContent = z.infer<typeof agentVersionContentSchema>;
+
+/** Identidad de un agente. Los secretos de Slack salen como referencia (id y nombre), nunca su valor. */
+export const agentInfoSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  description: z.string(),
+  active: z.boolean(),
+  slackBotTokenSecret: secretRefSchema.nullable(),
+  slackAppTokenSecret: secretRefSchema.nullable(),
+  createdAt: z.coerce.date(),
+  updatedAt: z.coerce.date(),
+});
+export type AgentInfo = z.infer<typeof agentInfoSchema>;
+
+export const agentListResponseSchema = z.object({
+  agents: z.array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      description: z.string(),
+      active: z.boolean(),
+      version: z.number().int(),
+      engine: engineSchema,
+      model: z.string(),
+      skillCount: z.number().int(),
+      /** Tiene los dos tokens de Slack asignados. */
+      slackConfigured: z.boolean(),
+    }),
+  ),
+});
+
+export const agentDetailResponseSchema = z.object({
+  agent: agentInfoSchema,
+  current: agentVersionContentSchema,
+  versions: z.array(
+    z.object({
+      id: z.uuid(),
+      version: z.number().int(),
+      createdAt: z.coerce.date(),
+      createdByEmail: z.string().nullable(),
+    }),
+  ),
+});
+export type AgentDetailResponse = z.infer<typeof agentDetailResponseSchema>;
+
+export const agentSaveResponseSchema = z.object({ agentId: z.uuid(), version: z.number().int() });
+
+/** Lo que recibiría una ejecución lanzada ahora con este agente. */
+export const agentPreviewResponseSchema = z.object({
+  agentVersion: z.number().int(),
+  engine: engineSchema,
+  model: z.string(),
+  maxDurationSeconds: z.number().int(),
+  maxTurns: z.number().int(),
+  prompt: z.string(),
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      description: z.string(),
+      /** Versión que se copiaría al sandbox. */
+      version: z.number().int(),
+      pinned: z.boolean(),
+      files: z.array(z.string()),
+    }),
+  ),
+});
+export type AgentPreviewResponse = z.infer<typeof agentPreviewResponseSchema>;

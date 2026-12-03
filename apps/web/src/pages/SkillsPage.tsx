@@ -604,7 +604,7 @@ function VersionDiff({
   );
 }
 
-function DiffBlock({ lines }: { lines: ReturnType<typeof diffLines> }) {
+export function DiffBlock({ lines }: { lines: ReturnType<typeof diffLines> }) {
   return (
     <pre className="diff" aria-label="Diferencias">
       {lines.map((line, index) => (

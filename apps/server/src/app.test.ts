@@ -10,7 +10,8 @@ const up = () => Promise.resolve();
 const down = () => Promise.reject(new Error('connect ECONNREFUSED'));
 
 let database: TestDatabase;
-const build = (options: Omit<AppOptions, 'db'>) => buildApp({ ...options, db: database.db });
+const build = (options: Omit<AppOptions, 'db' | 'secretsKey'>) =>
+  buildApp({ ...options, db: database.db, secretsKey: Buffer.alloc(32) });
 
 beforeAll(async () => {
   database = await createTestDatabase();

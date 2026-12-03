@@ -11,7 +11,7 @@ Al cerrar una fase: llena sus "Notas de cierre" y cambia su estado en esta tabla
 | 2 | [02-base-de-datos.md](02-base-de-datos.md) | Esquema, migraciones y datos iniciales | Terminada |
 | 3 | [03-autenticacion-panel.md](03-autenticacion-panel.md) | Inicio de sesión, roles y cascarón del panel | Terminada |
 | 4 | [04-proyectos-skills.md](04-proyectos-skills.md) | Administración de proyectos y skills | Terminada |
-| 5 | [05-agentes.md](05-agentes.md) | Administración de agentes y secretos | Pendiente |
+| 5 | [05-agentes.md](05-agentes.md) | Administración de agentes y secretos | Terminada |
 | 6 | [06-runner-cola.md](06-runner-cola.md) | Runner y cola con sandbox falso | Pendiente |
 | 7 | [07-sandbox-motores.md](07-sandbox-motores.md) | Ejecuciones reales con Claude Code y Codex | Pendiente |
 | 8 | [08-ejecuciones-panel.md](08-ejecuciones-panel.md) | Lanzar, ver en vivo y cancelar desde el panel | Pendiente |

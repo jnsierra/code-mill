@@ -1,0 +1,286 @@
+import type { AgentInfo, AgentVersionContent, AgentVersionInput } from '@code-mill/core';
+import { schema } from '@code-mill/db';
+import { and, asc, desc, eq } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
+import type { z } from 'zod';
+import type { agentVersionInputSchema } from '@code-mill/core';
+import { HttpError } from '../http-error.js';
+import type { DbOrTx } from '../skills/service.js';
+
+const {
+  agentVersionSkills,
+  agentVersions,
+  agents,
+  secrets,
+  skillFiles,
+  skillVersions,
+  skills,
+  users,
+} = schema;
+
+export type AgentVersionRow = typeof agentVersions.$inferSelect;
+/** Entrada ya validada (con los valores por defecto aplicados). */
+export type AgentVersionData = z.output<typeof agentVersionInputSchema>;
+
+const botSecret = alias(secrets, 'bot_secret');
+const appSecret = alias(secrets, 'app_secret');
+
+/** Identidad del agente con sus secretos de Slack como referencia (id y nombre). */
+export async function loadAgentInfo(db: DbOrTx, agentId: string): Promise<AgentInfo | null> {
+  const [row] = await db
+    .select({
+      agent: agents,
+      botName: botSecret.name,
+      appName: appSecret.name,
+    })
+    .from(agents)
+    .leftJoin(botSecret, eq(botSecret.id, agents.slackBotTokenSecretId))
+    .leftJoin(appSecret, eq(appSecret.id, agents.slackAppTokenSecretId))
+    .where(eq(agents.id, agentId));
+  if (!row) return null;
+  const { agent } = row;
+  return {
+    id: agent.id,
+    name: agent.name,
+    description: agent.description,
+    active: agent.active,
+    slackBotTokenSecret:
+      agent.slackBotTokenSecretId !== null && row.botName !== null
+        ? { id: agent.slackBotTokenSecretId, name: row.botName }
+        : null,
+    slackAppTokenSecret:
+      agent.slackAppTokenSecretId !== null && row.appName !== null
+        ? { id: agent.slackAppTokenSecretId, name: row.appName }
+        : null,
+    createdAt: agent.createdAt,
+    updatedAt: agent.updatedAt,
+  };
+}
+
+export async function latestAgentVersion(
+  db: DbOrTx,
+  agentId: string,
+): Promise<AgentVersionRow | undefined> {
+  const [row] = await db
+    .select()
+    .from(agentVersions)
+    .where(eq(agentVersions.agentId, agentId))
+    .orderBy(desc(agentVersions.version))
+    .limit(1);
+  return row;
+}
+
+export async function findAgentVersion(
+  db: DbOrTx,
+  agentId: string,
+  version: number,
+): Promise<AgentVersionRow> {
+  const [row] = await db
+    .select()
+    .from(agentVersions)
+    .where(and(eq(agentVersions.agentId, agentId), eq(agentVersions.version, version)));
+  if (!row) throw new HttpError(404, 'not_found', `El agente no tiene la versión ${version}`);
+  return row;
+}
+
+export async function describeAgentVersion(
+  db: DbOrTx,
+  row: AgentVersionRow,
+): Promise<AgentVersionContent> {
+  const assigned = await db
+    .select({
+      skillId: skills.id,
+      skillName: skills.name,
+      pinnedVersion: skillVersions.version,
+    })
+    .from(agentVersionSkills)
+    .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId))
+    .leftJoin(skillVersions, eq(skillVersions.id, agentVersionSkills.skillVersionId))
+    .where(eq(agentVersionSkills.agentVersionId, row.id))
+    .orderBy(asc(skills.name));
+  const [author] =
+    row.createdByUserId === null
+      ? []
+      : await db
+          .select({ email: users.email })
+          .from(users)
+          .where(eq(users.id, row.createdByUserId));
+  return {
+    id: row.id,
+    version: row.version,
+    createdAt: row.createdAt,
+    createdByEmail: author?.email ?? null,
+    engine: row.engine,
+    model: row.model,
+    rolePrompt: row.rolePrompt,
+    maxDurationSeconds: row.maxDurationSeconds,
+    maxTurns: row.maxTurns,
+    skills: assigned,
+  };
+}
+
+/** Lo que distingue una versión de otra, en una forma comparable. */
+function fingerprint(
+  data: Pick<
+    AgentVersionInput,
+    'engine' | 'model' | 'rolePrompt' | 'maxDurationSeconds' | 'maxTurns'
+  > & { skills: { skillId: string; version: number | null }[] },
+): string {
+  return JSON.stringify([
+    data.engine,
+    data.model,
+    data.rolePrompt,
+    data.maxDurationSeconds,
+    data.maxTurns,
+    data.skills
+      .map((skill) => [skill.skillId, skill.version])
+      .sort(([a = ''], [b = '']) => String(a).localeCompare(String(b))),
+  ]);
+}
+
+export function sameAgentVersion(current: AgentVersionContent, next: AgentVersionData): boolean {
+  return (
+    fingerprint({
+      ...current,
+      skills: current.skills.map((skill) => ({
+        skillId: skill.skillId,
+        version: skill.pinnedVersion,
+      })),
+    }) === fingerprint(next)
+  );
+}
+
+/** Inserta una versión de agente con sus skills. El número lo decide quien llama, con el agente bloqueado. */
+export async function insertAgentVersion(
+  tx: DbOrTx,
+  agentId: string,
+  version: number,
+  data: AgentVersionData,
+  userId: string | null,
+): Promise<void> {
+  const seen = new Set<string>();
+  const assignments: { skillId: string; skillVersionId: string | null }[] = [];
+  for (const skill of data.skills) {
+    if (seen.has(skill.skillId)) {
+      throw new HttpError(400, 'invalid_request', 'Una skill está asignada dos veces');
+    }
+    seen.add(skill.skillId);
+    const [exists] = await tx
+      .select({ name: skills.name })
+      .from(skills)
+      .where(eq(skills.id, skill.skillId));
+    if (!exists)
+      throw new HttpError(400, 'invalid_request', 'Una de las skills asignadas no existe');
+    if (skill.version === null) {
+      assignments.push({ skillId: skill.skillId, skillVersionId: null });
+      continue;
+    }
+    const [pinned] = await tx
+      .select({ id: skillVersions.id })
+      .from(skillVersions)
+      .where(
+        and(eq(skillVersions.skillId, skill.skillId), eq(skillVersions.version, skill.version)),
+      );
+    if (!pinned) {
+      throw new HttpError(
+        400,
+        'invalid_request',
+        `La skill "${exists.name}" no tiene la versión ${skill.version}`,
+      );
+    }
+    assignments.push({ skillId: skill.skillId, skillVersionId: pinned.id });
+  }
+
+  const [row] = await tx
+    .insert(agentVersions)
+    .values({
+      agentId,
+      version,
+      engine: data.engine,
+      model: data.model,
+      rolePrompt: data.rolePrompt,
+      maxDurationSeconds: data.maxDurationSeconds,
+      maxTurns: data.maxTurns,
+      createdByUserId: userId,
+    })
+    .returning({ id: agentVersions.id });
+  if (!row) throw new Error('no se pudo crear la versión del agente');
+  if (assignments.length > 0) {
+    await tx
+      .insert(agentVersionSkills)
+      .values(assignments.map((assignment) => ({ agentVersionId: row.id, ...assignment })));
+  }
+}
+
+export interface ResolvedSkill {
+  skillId: string;
+  name: string;
+  description: string;
+  /** Versión concreta que se usaría: la fijada, o la última si no hay fijada. */
+  skillVersionId: string;
+  version: number;
+  pinned: boolean;
+  skillMd: string;
+}
+
+/**
+ * Skills de una versión de agente resueltas a versiones concretas. Es lo que usa la vista previa
+ * y lo que debe usar la creación de una ejecución para llenar `run_skills`.
+ */
+export async function resolveAgentSkills(
+  db: DbOrTx,
+  agentVersionId: string,
+): Promise<ResolvedSkill[]> {
+  const rows = await db
+    .select({
+      skillId: skills.id,
+      name: skills.name,
+      description: skills.description,
+      pinnedId: agentVersionSkills.skillVersionId,
+    })
+    .from(agentVersionSkills)
+    .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId))
+    .where(eq(agentVersionSkills.agentVersionId, agentVersionId))
+    .orderBy(asc(skills.name));
+
+  const resolved: ResolvedSkill[] = [];
+  for (const row of rows) {
+    const [version] = await db
+      .select()
+      .from(skillVersions)
+      .where(
+        row.pinnedId === null
+          ? eq(skillVersions.skillId, row.skillId)
+          : eq(skillVersions.id, row.pinnedId),
+      )
+      .orderBy(desc(skillVersions.version))
+      .limit(1);
+    if (!version) throw new Error(`la skill ${row.name} no tiene versiones`);
+    resolved.push({
+      skillId: row.skillId,
+      name: row.name,
+      description: row.description,
+      skillVersionId: version.id,
+      version: version.version,
+      pinned: row.pinnedId !== null,
+      skillMd: version.skillMd,
+    });
+  }
+  return resolved;
+}
+
+export async function skillFilePaths(db: DbOrTx, skillVersionId: string): Promise<string[]> {
+  const rows = await db
+    .select({ path: skillFiles.path })
+    .from(skillFiles)
+    .where(eq(skillFiles.skillVersionId, skillVersionId))
+    .orderBy(asc(skillFiles.path));
+  return rows.map((row) => row.path);
+}
+
+/** Bloquea la fila del agente para que dos guardados no calculen el mismo número de versión. */
+export async function lockAgent(tx: DbOrTx, agentId: string) {
+  const [row] = await tx.select().from(agents).where(eq(agents.id, agentId)).for('update');
+  if (!row) throw new HttpError(404, 'not_found', 'El agente no existe');
+  return row;
+}
