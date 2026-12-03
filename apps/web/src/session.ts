@@ -1,4 +1,5 @@
 import {
+  roleAtLeast,
   sessionResponseSchema,
   type LoginRequest,
   type SessionResponse,
@@ -126,4 +127,9 @@ export function useCurrentUser(): User {
   const user = useContext(CurrentUserContext);
   if (!user) throw new Error('useCurrentUser fuera del panel');
   return user;
+}
+
+/** `true` si quien está en el panel puede cambiar la configuración (proyectos, skills, agentes). */
+export function useCanAdminister(): boolean {
+  return roleAtLeast(useCurrentUser().role, 'admin');
 }

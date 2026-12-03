@@ -134,3 +134,13 @@ Nunca pongas contraseñas, tokens ni identificadores de sesión en `details`; `r
 **Panel.** Las pantallas y el rol mínimo para verlas están en `PANEL_SECTIONS` (`packages/core/src/access.ts`); el contenido de cada una se registra en `PAGES` de `apps/web/src/App.tsx`. El panel solo oculta; la API es quien impide.
 
 **Pruebas de API.** `createTestContext()` de `apps/server/src/testing.ts` levanta la aplicación sobre una base temporal y da `loginAs('admin' | 'operador' | 'lector')`, cuyo `request()` ya envía cookie y token CSRF. Necesitan `pnpm db:up`, como las de `packages/db`.
+
+## Proyectos y skills
+
+Los tres roles consultan; solo `admin` cambia. Las reglas compartidas entre servidor y panel están en `packages/core`: esquemas de petición en `api.ts`, y nombre, frontmatter, rutas de adjuntos y límites de una skill en `skills.ts`.
+
+Toda versión de skill nace en `saveSkill` (`apps/server/src/routes/skills.ts`); no insertes en `skill_versions` por otro camino. El zip de importación se lee en `apps/server/src/skills/archive.ts` y nunca se escribe a disco.
+
+Los valores de un proyecto (URL del repo, rama, hosts) acaban como argumentos de `git` y `sbx` en el runner: si relajas su validación en `core`, revisa que sigan sin poder leerse como opciones.
+
+En el panel, cada sección define sus subrutas con `<Routes>` dentro de su página (`apps/web/src/pages/`).

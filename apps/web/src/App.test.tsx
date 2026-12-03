@@ -23,8 +23,14 @@ function session(role: UserRole): SessionResponse {
 }
 
 /** Pinta el panel en `path` con la sesión dada (`null`: sin sesión; `undefined`: aún no se sabe). */
-function render(path: string, data?: SessionResponse | null, notice?: 'expired') {
+function render(
+  path: string,
+  data?: SessionResponse | null,
+  notice?: 'expired',
+  seed: [readonly unknown[], unknown][] = [],
+) {
   const client = createPanelQueryClient();
+  for (const [key, value] of seed) client.setQueryData(key, value);
   if (data !== undefined) client.setQueryData(SESSION_KEY, data);
   if (notice) client.setQueryData(SESSION_NOTICE_KEY, notice);
   return renderToString(
@@ -112,8 +118,6 @@ describe('App', () => {
       ['/tablero', 'Tablero'],
       ['/ejecuciones', 'Ejecuciones'],
       ['/agentes', 'Agentes'],
-      ['/skills', 'Skills'],
-      ['/proyectos', 'Proyectos'],
       ['/runners', 'Runners'],
       ['/secretos', 'Secretos'],
       ['/ajustes', 'Ajustes'],
@@ -129,5 +133,68 @@ describe('App', () => {
 
     expect(html).toContain('Página no encontrada');
     expect(html).toMatch(link('Tablero'));
+  });
+
+  describe('proyectos y skills', () => {
+    const now = new Date();
+    const projects = {
+      projects: [
+        {
+          id: '11111111-1111-4111-8111-111111111111',
+          name: 'ejemplo',
+          repoUrl: 'https://github.com/octocat/Hello-World.git',
+          defaultBranch: 'master',
+          defaultEngine: 'claude',
+          allowedNetworkHosts: [],
+          active: true,
+          createdAt: now,
+          updatedAt: now,
+          slackChannelCount: 1,
+          slackUserCount: 2,
+        },
+      ],
+    };
+    const skills = {
+      skills: [
+        {
+          id: '22222222-2222-4222-8222-222222222222',
+          name: 'explorar-repo',
+          description: 'Recorre un repositorio.',
+          createdAt: now,
+          updatedAt: now,
+          latestVersion: 3,
+          agentCount: 1,
+        },
+      ],
+    };
+    const seed: [readonly unknown[], unknown][] = [
+      [['projects'], projects],
+      [['skills'], skills],
+    ];
+
+    it.each(['operador', 'lector'] as const)(
+      '%s los ve pero sin botones para cambiarlos',
+      (role) => {
+        const projectsHtml = render('/proyectos', session(role), undefined, seed);
+        expect(projectsHtml).toContain('ejemplo');
+        expect(projectsHtml).not.toContain('Nuevo proyecto');
+
+        const skillsHtml = render('/skills', session(role), undefined, seed);
+        expect(skillsHtml).toContain('explorar-repo');
+        expect(skillsHtml).toContain('Recorre un repositorio.');
+        expect(skillsHtml).not.toContain('Nueva skill');
+        expect(skillsHtml).not.toContain('Importar zip');
+
+        expect(render('/proyectos/nuevo', session(role))).toContain('Sin permiso');
+        expect(render('/skills/nueva', session(role))).toContain('Sin permiso');
+      },
+    );
+
+    it('el administrador ve los botones y los formularios', () => {
+      expect(render('/proyectos', session('admin'), undefined, seed)).toContain('Nuevo proyecto');
+      expect(render('/skills', session('admin'), undefined, seed)).toContain('Importar zip');
+      expect(render('/proyectos/nuevo', session('admin'))).toContain('URL del repo');
+      expect(render('/skills/nueva', session('admin'))).toContain('Frontmatter válido');
+    });
   });
 });

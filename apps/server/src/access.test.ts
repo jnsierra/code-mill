@@ -133,33 +133,33 @@ describe('roles contra grupos de rutas', () => {
 
 describe('punto único de control', () => {
   it('todo /api exige sesión salvo iniciar sesión', async () => {
-    // Comprobación directa: toda ruta registrada bajo /api responde 401 sin sesión, salvo login.
-    const apiRoutes = [
-      ['GET', '/api/auth/session'],
-      ['POST', '/api/auth/logout'],
-      ['GET', '/api/users'],
-      ['POST', '/api/users'],
-      ['PATCH', `/api/users/${targetId}`],
-      ['GET', '/api/_prueba/operador'],
-      ['POST', '/api/_prueba/operador'],
-    ] as const;
-    for (const [method, url] of apiRoutes) {
-      const response = await ctx.app.inject({ method, url, payload: {} });
-      expect(response.statusCode, `${method} ${url}`).toBe(401);
-    }
-    // Y la lista de arriba no se quedó corta: no hay más rutas /api que esas y login.
-    const registered = ctx.app.accessRules
-      .filter((rule) => rule.method !== 'HEAD')
-      .map((rule) => `${rule.method} ${rule.url}`);
-    expect(registered.sort()).toEqual(
-      [
-        'POST /api/auth/login',
-        ...apiRoutes.map(([method, url]) => `${method} ${url.replace(targetId, ':id')}`),
-      ].sort(),
-    );
-    expect(ctx.app.accessRules.filter((rule) => rule.access === 'public')).toEqual([
+    const rules = ctx.app.accessRules.filter((rule) => rule.method !== 'HEAD');
+    expect(rules.filter((rule) => rule.access === 'public')).toEqual([
       { method: 'POST', url: '/api/auth/login', access: 'public' },
     ]);
+
+    // Todas las rutas registradas, las de esta fase y las que vengan, responden 401 sin sesión.
+    const protectedRules = rules.filter((rule) => rule.access !== 'public');
+    expect(protectedRules.length).toBeGreaterThan(5);
+    for (const rule of protectedRules) {
+      const url = rule.url.replace(/:[A-Za-z]+/g, targetId);
+      const response = await ctx.app.inject({
+        method: rule.method as 'GET',
+        url,
+        ...(rule.method === 'GET' || rule.method === 'DELETE' ? {} : { payload: {} }),
+      });
+      expect(response.statusCode, `${rule.method} ${rule.url}`).toBe(401);
+    }
+  });
+
+  it('ninguna ruta que modifica datos queda al alcance de un lector', () => {
+    const writable = ctx.app.accessRules.filter(
+      (rule) =>
+        !['GET', 'HEAD'].includes(rule.method) &&
+        rule.access === 'lector' &&
+        rule.url !== '/api/auth/logout',
+    );
+    expect(writable).toEqual([]);
   });
 
   it('una ruta desconocida bajo /api responde 404 en JSON', async () => {

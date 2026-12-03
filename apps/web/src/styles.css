@@ -332,3 +332,154 @@ td.actions {
     flex-wrap: wrap;
   }
 }
+
+/* ---------- Páginas con contenido ---------- */
+
+a {
+  color: var(--accent);
+}
+
+a.button {
+  display: inline-block;
+  text-decoration: none;
+}
+
+a.button:not(.primary) {
+  color: var(--text);
+}
+
+h3 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.page-head p {
+  margin: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.stack {
+  display: grid;
+  gap: 0.9rem;
+  min-width: 0;
+}
+
+.stack > p,
+.stack > h2 {
+  margin: 0;
+}
+
+.card.stack {
+  padding: 1rem;
+}
+
+fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+
+.grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.75rem;
+}
+
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+textarea {
+  width: 100%;
+  padding: 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-weight: 400;
+  resize: vertical;
+}
+
+.mono,
+textarea.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+label small {
+  font-weight: 400;
+}
+
+.plain-list {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plain-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.3rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.plain-list li:last-child {
+  border-bottom: 0;
+}
+
+td.wrap {
+  max-width: 28rem;
+  white-space: normal;
+}
+
+.button.danger {
+  border-color: var(--danger-text);
+  color: var(--danger-text);
+}
+
+.diff {
+  margin: 0;
+  padding: 0.6rem;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8rem;
+}
+
+.diff span {
+  display: block;
+}
+
+.diff-added {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.diff-removed {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+}

@@ -1,0 +1,298 @@
+import { projectDetailResponseSchema, projectListResponseSchema } from '@code-mill/core';
+import { schema } from '@code-mill/db';
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
+
+const { auditLog } = schema;
+
+let ctx: TestContext;
+let admin: LoggedIn;
+let operador: LoggedIn;
+let lector: LoggedIn;
+let counter = 0;
+
+beforeAll(async () => {
+  ctx = await createTestContext();
+  admin = await ctx.loginAs('admin');
+  operador = await ctx.loginAs('operador');
+  lector = await ctx.loginAs('lector');
+});
+
+afterAll(async () => {
+  await ctx.destroy();
+});
+
+const valid = () => ({
+  name: `proyecto-${(counter += 1)}`,
+  repoUrl: 'https://github.com/octocat/Hello-World.git',
+});
+
+async function createProject(overrides: Record<string, unknown> = {}) {
+  const response = await admin.request({
+    method: 'POST',
+    url: '/api/projects',
+    payload: { ...valid(), ...overrides },
+  });
+  expect(response.statusCode, response.body).toBe(201);
+  return response.json<{ project: { id: string; name: string } }>().project;
+}
+
+function audit(entityId: string) {
+  return ctx.database.db
+    .select()
+    .from(auditLog)
+    .where(eq(auditLog.entityId, entityId))
+    .orderBy(auditLog.id);
+}
+
+describe('proyectos', () => {
+  it('crea con valores por defecto y lo audita', async () => {
+    const project = await createProject({
+      allowedNetworkHosts: ['API.example.com', '*.npmjs.org'],
+    });
+    const detail = projectDetailResponseSchema.parse(
+      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+    );
+
+    expect(detail.project).toMatchObject({
+      defaultBranch: 'main',
+      defaultEngine: 'claude',
+      allowedNetworkHosts: ['api.example.com', '*.npmjs.org'],
+      active: true,
+    });
+    expect((await audit(project.id)).map((entry) => entry.action)).toEqual(['project.create']);
+  });
+
+  it('lista con el número de canales y usuarios', async () => {
+    const project = await createProject();
+    await admin.request({
+      method: 'POST',
+      url: `/api/projects/${project.id}/slack-channels`,
+      payload: { slackChannelId: 'C0LISTA0001' },
+    });
+    const list = projectListResponseSchema.parse(
+      (await lector.request({ method: 'GET', url: '/api/projects' })).json(),
+    );
+
+    expect(list.projects.find((item) => item.id === project.id)).toMatchObject({
+      slackChannelCount: 1,
+      slackUserCount: 0,
+    });
+  });
+
+  it('rechaza un nombre repetido', async () => {
+    const project = await createProject();
+    const response = await admin.request({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { ...valid(), name: project.name },
+    });
+
+    expect(response.statusCode).toBe(409);
+  });
+
+  it.each([
+    ['opción de git', { repoUrl: '--upload-pack=touch /tmp/x' }],
+    ['transporte ext', { repoUrl: 'ext::sh -c "id"' }],
+    ['ruta local', { repoUrl: '/etc/passwd' }],
+    ['file://', { repoUrl: 'file:///etc' }],
+    ['http sin TLS', { repoUrl: 'http://example.com/repo.git' }],
+    ['rama que parece opción', { defaultBranch: '--force' }],
+    ['rama con ..', { defaultBranch: 'a..b' }],
+    ['motor desconocido', { defaultEngine: 'gpt' }],
+    ['host con esquema', { allowedNetworkHosts: ['https://example.com'] }],
+    ['host con espacios', { allowedNetworkHosts: ['example.com; rm -rf /'] }],
+    ['nombre con barra', { name: '../otro' }],
+  ])('rechaza %s', async (_name, overrides) => {
+    const response = await admin.request({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { ...valid(), ...overrides },
+    });
+
+    expect(response.statusCode, response.body).toBe(400);
+  });
+
+  it.each([
+    'https://github.com/org/repo.git',
+    'ssh://git@github.com/org/repo.git',
+    'git@github.com:org/repo.git',
+  ])('acepta %s', async (repoUrl) => {
+    await createProject({ repoUrl });
+  });
+
+  it('edita, audita solo lo que cambió y desactiva', async () => {
+    const project = await createProject();
+    const edited = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: { defaultBranch: 'develop', defaultEngine: 'claude' },
+    });
+    expect(edited.statusCode).toBe(200);
+    expect(projectDetailResponseSchema.parse(edited.json()).project.defaultBranch).toBe('develop');
+
+    const off = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: { active: false },
+    });
+    expect(projectDetailResponseSchema.parse(off.json()).project.active).toBe(false);
+
+    const entries = await audit(project.id);
+    expect(entries.map((entry) => entry.action)).toEqual([
+      'project.create',
+      'project.update',
+      'project.deactivate',
+    ]);
+    expect(entries[1]?.details).toMatchObject({
+      changes: { defaultBranch: { from: 'main', to: 'develop' } },
+    });
+    expect(Object.keys((entries[1]?.details as { changes: object }).changes)).toEqual([
+      'defaultBranch',
+    ]);
+  });
+
+  it('un cambio sin cambios no escribe auditoría', async () => {
+    const project = await createProject();
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: { defaultBranch: 'main' },
+    });
+
+    expect(await audit(project.id)).toHaveLength(1);
+  });
+
+  it('responde 404 si no existe', async () => {
+    const id = '00000000-0000-4000-8000-000000000000';
+    expect((await lector.request({ method: 'GET', url: `/api/projects/${id}` })).statusCode).toBe(
+      404,
+    );
+    expect(
+      (
+        await admin.request({
+          method: 'PATCH',
+          url: `/api/projects/${id}`,
+          payload: { active: false },
+        })
+      ).statusCode,
+    ).toBe(404);
+  });
+});
+
+describe('canales y usuarios de Slack', () => {
+  it('asocia y quita canales; un canal pertenece a un solo proyecto', async () => {
+    const first = await createProject();
+    const second = await createProject();
+    const added = await admin.request({
+      method: 'POST',
+      url: `/api/projects/${first.id}/slack-channels`,
+      payload: { slackChannelId: 'C0C9LQHURJS', name: 'agente-poc' },
+    });
+    expect(added.statusCode).toBe(201);
+    const detail = projectDetailResponseSchema.parse(added.json());
+    expect(detail.slackChannels).toMatchObject([
+      { slackChannelId: 'C0C9LQHURJS', name: 'agente-poc' },
+    ]);
+
+    const stolen = await admin.request({
+      method: 'POST',
+      url: `/api/projects/${second.id}/slack-channels`,
+      payload: { slackChannelId: 'C0C9LQHURJS' },
+    });
+    expect(stolen.statusCode).toBe(409);
+
+    // No se puede quitar a través de otro proyecto.
+    const channelId = detail.slackChannels[0]?.id ?? '';
+    const wrong = await admin.request({
+      method: 'DELETE',
+      url: `/api/projects/${second.id}/slack-channels/${channelId}`,
+    });
+    expect(wrong.statusCode).toBe(404);
+
+    const removed = await admin.request({
+      method: 'DELETE',
+      url: `/api/projects/${first.id}/slack-channels/${channelId}`,
+    });
+    expect(projectDetailResponseSchema.parse(removed.json()).slackChannels).toHaveLength(0);
+    expect((await audit(first.id)).map((entry) => entry.action)).toEqual([
+      'project.create',
+      'project.slack_channel_add',
+      'project.slack_channel_remove',
+    ]);
+  });
+
+  it('permite y quita usuarios; no repite el mismo en un proyecto', async () => {
+    const project = await createProject();
+    const url = `/api/projects/${project.id}/slack-users`;
+    const added = await admin.request({
+      method: 'POST',
+      url,
+      payload: { slackUserId: 'U0123ABCDEF' },
+    });
+    expect(added.statusCode).toBe(201);
+    expect(
+      (await admin.request({ method: 'POST', url, payload: { slackUserId: 'U0123ABCDEF' } }))
+        .statusCode,
+    ).toBe(409);
+
+    const userRow = projectDetailResponseSchema.parse(added.json()).slackUsers[0]?.id ?? '';
+    const removed = await admin.request({ method: 'DELETE', url: `${url}/${userRow}` });
+    expect(projectDetailResponseSchema.parse(removed.json()).slackUsers).toHaveLength(0);
+    expect((await audit(project.id)).map((entry) => entry.action)).toEqual([
+      'project.create',
+      'project.slack_user_add',
+      'project.slack_user_remove',
+    ]);
+  });
+
+  it.each([
+    ['slack-channels', { slackChannelId: '#general' }],
+    ['slack-channels', { slackChannelId: 'U0123ABCDEF' }],
+    ['slack-users', { slackUserId: '@alguien' }],
+  ])('rechaza identificadores con otra forma en %s', async (path, payload) => {
+    const project = await createProject();
+    const response = await admin.request({
+      method: 'POST',
+      url: `/api/projects/${project.id}/${path}`,
+      payload,
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
+});
+
+describe('permisos de proyectos', () => {
+  it('operador y lector consultan pero no cambian nada', async () => {
+    const project = await createProject();
+    for (const session of [operador, lector]) {
+      expect((await session.request({ method: 'GET', url: '/api/projects' })).statusCode).toBe(200);
+      const attempts = [
+        { method: 'POST', url: '/api/projects', payload: valid() },
+        { method: 'PATCH', url: `/api/projects/${project.id}`, payload: { active: false } },
+        {
+          method: 'POST',
+          url: `/api/projects/${project.id}/slack-channels`,
+          payload: { slackChannelId: 'C0PERMISO01' },
+        },
+        {
+          method: 'POST',
+          url: `/api/projects/${project.id}/slack-users`,
+          payload: { slackUserId: 'U0PERMISO01' },
+        },
+        { method: 'DELETE', url: `/api/projects/${project.id}/slack-users/${project.id}` },
+        { method: 'DELETE', url: `/api/projects/${project.id}/slack-channels/${project.id}` },
+      ] as const;
+      for (const attempt of attempts) {
+        const response = await session.request(attempt);
+        expect(response.statusCode, `${attempt.method} ${attempt.url}`).toBe(403);
+      }
+    }
+    expect(await audit(project.id)).toHaveLength(1);
+  });
+
+  it('sin sesión responde 401', async () => {
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/projects' })).statusCode).toBe(401);
+  });
+});

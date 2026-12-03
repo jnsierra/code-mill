@@ -7,11 +7,15 @@ import { Layout } from './Layout.js';
 import { LoginPage } from './LoginPage.js';
 import { EmptyPage } from './pages/EmptyPage.js';
 import { Message } from './pages/Message.js';
+import { ProjectsPage } from './pages/ProjectsPage.js';
+import { SkillsPage } from './pages/SkillsPage.js';
 import { UsersPage } from './pages/UsersPage.js';
 import { CurrentUserProvider, endSession, useCurrentUser, useSessionQuery } from './session.js';
 
 /** Pantallas con contenido. Las demás son páginas vacías hasta que llegue su fase. */
 const PAGES: Partial<Record<PanelSection['path'], ReactNode>> = {
+  proyectos: <ProjectsPage />,
+  skills: <SkillsPage />,
   usuarios: <UsersPage />,
 };
 
@@ -65,7 +69,7 @@ function PanelRoutes() {
         {PANEL_SECTIONS.map((section) => (
           <Route
             key={section.path}
-            path={section.path}
+            path={`${section.path}/*`}
             element={
               <RequireRole section={section}>
                 {PAGES[section.path] ?? <EmptyPage title={section.label} />}

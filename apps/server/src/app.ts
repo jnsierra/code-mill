@@ -8,6 +8,8 @@ import { installAccessControl } from './auth/access-control.js';
 import { LoginThrottle } from './auth/login-throttle.js';
 import { HttpError } from './http-error.js';
 import { registerAuthRoutes } from './routes/auth.js';
+import { registerProjectRoutes } from './routes/projects.js';
+import { registerSkillRoutes } from './routes/skills.js';
 import { registerUserRoutes } from './routes/users.js';
 
 export interface AppOptions {
@@ -69,6 +71,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     return reply.code(500).send({ error: 'Error interno', code: 'internal' } satisfies ApiError);
   });
 
+  // Los zip (importar una skill) llegan como bytes; el límite de tamaño lo pone cada ruta.
+  app.addContentTypeParser(
+    ['application/zip', 'application/octet-stream'],
+    { parseAs: 'buffer' },
+    (_request, body, done) => {
+      done(null, body);
+    },
+  );
+
   await app.register(fastifyCookie);
   // Antes de cualquier ruta: toda ruta de /api pasa por este control.
   installAccessControl(app, options.db);
@@ -90,6 +101,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     sessionTtlMs: options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS,
   });
   registerUserRoutes(app, options.db);
+  registerProjectRoutes(app, options.db);
+  registerSkillRoutes(app, options.db);
 
   if (options.webDist !== undefined) {
     await app.register(fastifyStatic, { root: options.webDist });

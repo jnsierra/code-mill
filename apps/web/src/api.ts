@@ -28,6 +28,8 @@ export function setCsrfToken(token: string | undefined): void {
 interface RequestOptions<T> {
   method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
+  /** Cuerpo binario tal cual (por ejemplo un zip), en vez de `body`. */
+  raw?: { data: Blob; contentType: string };
   /** Esquema de la respuesta. Sin él, la respuesta se descarta (por ejemplo un 204). */
   schema?: z.ZodType<T>;
 }
@@ -40,6 +42,7 @@ export async function apiRequest<T = undefined>(
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = { accept: 'application/json' };
   if (options.body !== undefined) headers['content-type'] = 'application/json';
+  if (options.raw !== undefined) headers['content-type'] = options.raw.contentType;
   if (method !== 'GET' && csrfToken !== undefined) headers[CSRF_HEADER] = csrfToken;
 
   let response: Response;
@@ -49,6 +52,7 @@ export async function apiRequest<T = undefined>(
       headers,
       credentials: 'same-origin',
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+      ...(options.raw === undefined ? {} : { body: options.raw.data }),
     });
   } catch {
     throw new ApiRequestError(0, undefined, 'No se pudo conectar con el servidor');
