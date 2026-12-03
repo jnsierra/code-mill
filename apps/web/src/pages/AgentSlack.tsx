@@ -59,7 +59,7 @@ export function SlackAssistant({ agentName }: { agentName: string }) {
   const manifest = JSON.stringify(buildSlackManifest(agentName), null, 2);
   const [copied, setCopied] = useState(false);
   return (
-    <details className="card stack">
+    <details className="card stack" open>
       <summary>
         <strong>Asistente: conectar este agente con Slack</strong>
       </summary>
@@ -75,11 +75,15 @@ export function SlackAssistant({ agentName }: { agentName: string }) {
             className="button"
             onClick={() => {
               void navigator.clipboard.writeText(manifest).then(() => {
+                // El aviso dura un momento y el botón vuelve a servir para copiar otra vez.
                 setCopied(true);
+                window.setTimeout(() => {
+                  setCopied(false);
+                }, 2000);
               });
             }}
           >
-            {copied ? 'Copiado' : 'Copiar manifiesto'}
+            {copied ? 'Copiado ✓' : 'Copiar manifiesto'}
           </button>
         </li>
         <li>

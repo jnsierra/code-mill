@@ -87,6 +87,9 @@ h2 {
 }
 
 .brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
   margin: 0 0.5rem 1rem;
   color: #ffffff;
   font-weight: 700;
@@ -677,4 +680,51 @@ pre.event-text.mono {
 
 details.card > summary {
   cursor: pointer;
+}
+
+/* ---------- Marca y pestañas ---------- */
+
+.logo {
+  display: block;
+  flex: none;
+  border-radius: 23%;
+}
+
+.brand-title {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+/* `.stack` fija `display`, así que el atributo `hidden` necesita ayuda para ocultar. */
+[hidden] {
+  display: none !important;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  margin-bottom: -1px;
+  padding: 0.5rem 0.9rem;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.tab:hover {
+  color: var(--text);
+}
+
+.tab[aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 600;
 }

@@ -23,6 +23,7 @@ import { diffLines, hasChanges } from '../lib/diff.js';
 import { formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
 import { SlackAssistant, SlackStatus } from './AgentSlack.js';
+import { Tabs } from '../Tabs.js';
 import { Message } from './Message.js';
 import { SECRETS_KEY } from './SecretsPage.js';
 import { DiffBlock } from './SkillsPage.js';
@@ -404,67 +405,109 @@ function AgentDetail() {
         <p className="muted">{agent.description}</p>
       </div>
 
-      <VersionEditor
-        key={current.id}
-        agentId={id}
-        current={current}
-        canEdit={canEdit}
-        onSaved={reload}
-      />
-      <AgentSettings
-        key={agent.updatedAt.toISOString()}
-        agent={agent}
-        canEdit={canEdit}
-        onSaved={reload}
-      />
-      {canEdit && <SlackAssistant agentName={agent.name} />}
-      <AgentPreview agentId={id} version={current.version} />
-
-      <div className="card stack">
-        <h2>Historial</h2>
-        {restore.isError && (
-          <p className="notice error" role="alert">
-            {errorMessage(restore.error)}
-          </p>
-        )}
-        <table>
-          <thead>
-            <tr>
-              <th>Versión</th>
-              <th>Fecha</th>
-              <th>Autor</th>
-              <th aria-label="Acciones" />
-            </tr>
-          </thead>
-          <tbody>
-            {versions.map((version) => (
-              <tr key={version.id}>
-                <td>
-                  v{version.version}
-                  {version.version === current.version && <span className="muted"> (vigente)</span>}
-                </td>
-                <td>{formatDate(version.createdAt)}</td>
-                <td>{version.createdByEmail ?? '—'}</td>
-                <td className="actions">
-                  {canEdit && version.version !== current.version && (
-                    <button
-                      type="button"
-                      className="button quiet"
-                      disabled={restore.isPending}
-                      onClick={() => {
-                        restore.mutate(version.version);
-                      }}
-                    >
-                      Restaurar
-                    </button>
+      <Tabs
+        label="Secciones del agente"
+        tabs={[
+          {
+            id: 'configuracion',
+            label: 'Configuración',
+            content: (
+              <>
+                {' '}
+                <VersionEditor
+                  key={current.id}
+                  agentId={id}
+                  current={current}
+                  canEdit={canEdit}
+                  onSaved={reload}
+                />
+              </>
+            ),
+          },
+          {
+            id: 'slack',
+            label: 'Ajustes y Slack',
+            content: (
+              <>
+                {' '}
+                <AgentSettings
+                  key={agent.updatedAt.toISOString()}
+                  agent={agent}
+                  canEdit={canEdit}
+                  onSaved={reload}
+                />
+                {canEdit && <SlackAssistant agentName={agent.name} />}
+              </>
+            ),
+          },
+          {
+            id: 'vista-previa',
+            label: 'Vista previa',
+            content: (
+              <>
+                {' '}
+                <AgentPreview agentId={id} version={current.version} />
+              </>
+            ),
+          },
+          {
+            id: 'historial',
+            label: 'Historial',
+            content: (
+              <>
+                {' '}
+                <div className="card stack">
+                  <h2>Historial</h2>
+                  {restore.isError && (
+                    <p className="notice error" role="alert">
+                      {errorMessage(restore.error)}
+                    </p>
                   )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {versions.length > 1 && <AgentCompare agentId={id} versions={versions} />}
-      </div>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Versión</th>
+                        <th>Fecha</th>
+                        <th>Autor</th>
+                        <th aria-label="Acciones" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {versions.map((version) => (
+                        <tr key={version.id}>
+                          <td>
+                            v{version.version}
+                            {version.version === current.version && (
+                              <span className="muted"> (vigente)</span>
+                            )}
+                          </td>
+                          <td>{formatDate(version.createdAt)}</td>
+                          <td>{version.createdByEmail ?? '—'}</td>
+                          <td className="actions">
+                            {canEdit && version.version !== current.version && (
+                              <button
+                                type="button"
+                                className="button quiet"
+                                disabled={restore.isPending}
+                                onClick={() => {
+                                  restore.mutate(version.version);
+                                }}
+                              >
+                                Restaurar
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {versions.length > 1 && <AgentCompare agentId={id} versions={versions} />}
+                </div>
+              </>
+            ),
+          },
+        ]}
+      />
     </section>
   );
 }

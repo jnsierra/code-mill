@@ -16,6 +16,7 @@ import { apiRequest, errorMessage } from '../api.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
 import { fileToBase64, formatBytes, formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
+import { Tabs } from '../Tabs.js';
 import { Message } from './Message.js';
 
 const SKILLS_KEY = ['skills'] as const;
@@ -413,96 +414,134 @@ function SkillDetail() {
         </p>
       )}
 
-      <SkillEditor
-        key={current.id}
-        initialMd={current.skillMd}
-        initialFiles={current.files.map((file) => ({ path: file.path, sizeBytes: file.sizeBytes }))}
-        disabled={!canEdit}
-        pending={save.isPending}
-        submitLabel="Guardar como versión nueva"
-        error={save.error}
-        onSubmit={save.mutate}
-      />
-      {save.isSuccess && (
-        <p className="notice" role="status">
-          Guardada la versión {save.data.version}.
-        </p>
-      )}
-
-      <div className="card stack">
-        <h2>Historial</h2>
-        {restore.isError && (
-          <p className="notice error" role="alert">
-            {errorMessage(restore.error)}
-          </p>
-        )}
-        <table>
-          <thead>
-            <tr>
-              <th>Versión</th>
-              <th>Fecha</th>
-              <th>Autor</th>
-              <th>Adjuntos</th>
-              <th aria-label="Acciones" />
-            </tr>
-          </thead>
-          <tbody>
-            {versions.map((version) => (
-              <tr key={version.id}>
-                <td>
-                  v{version.version}
-                  {version.version === current.version && <span className="muted"> (vigente)</span>}
-                </td>
-                <td>{formatDate(version.createdAt)}</td>
-                <td>{version.createdByEmail ?? '—'}</td>
-                <td>{version.fileCount}</td>
-                <td className="actions">
-                  <a
-                    className="button quiet"
-                    href={`/api/skills/${id}/export?version=${version.version}`}
-                    download
-                  >
-                    Exportar
-                  </a>
-                  {canEdit && version.version !== current.version && (
-                    <button
-                      type="button"
-                      className="button quiet"
-                      disabled={restore.isPending}
-                      onClick={() => {
-                        restore.mutate(version.version);
-                      }}
-                    >
-                      Restaurar
-                    </button>
+      <Tabs
+        label="Secciones de la skill"
+        tabs={[
+          {
+            id: 'contenido',
+            label: 'Contenido',
+            content: (
+              <>
+                {' '}
+                <SkillEditor
+                  key={current.id}
+                  initialMd={current.skillMd}
+                  initialFiles={current.files.map((file) => ({
+                    path: file.path,
+                    sizeBytes: file.sizeBytes,
+                  }))}
+                  disabled={!canEdit}
+                  pending={save.isPending}
+                  submitLabel="Guardar como versión nueva"
+                  error={save.error}
+                  onSubmit={save.mutate}
+                />
+                {save.isSuccess && (
+                  <p className="notice" role="status">
+                    Guardada la versión {save.data.version}.
+                  </p>
+                )}
+              </>
+            ),
+          },
+          {
+            id: 'historial',
+            label: 'Historial',
+            content: (
+              <>
+                {' '}
+                <div className="card stack">
+                  <h2>Historial</h2>
+                  {restore.isError && (
+                    <p className="notice error" role="alert">
+                      {errorMessage(restore.error)}
+                    </p>
                   )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {versions.length > 1 && <VersionCompare skillId={id} versions={versions} />}
-      </div>
-
-      <div className="card stack">
-        <h2>Agentes que la usan</h2>
-        {agents.length === 0 ? (
-          <p className="muted">Ningún agente la tiene asignada en su versión vigente.</p>
-        ) : (
-          <ul className="plain-list">
-            {agents.map((agent) => (
-              <li key={agent.agentId}>
-                <span>
-                  {agent.agentName} <span className="muted">(versión {agent.agentVersion})</span>
-                </span>
-                <span className="badge">
-                  {agent.pinnedVersion === null ? 'la última' : `fijada en v${agent.pinnedVersion}`}
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Versión</th>
+                        <th>Fecha</th>
+                        <th>Autor</th>
+                        <th>Adjuntos</th>
+                        <th aria-label="Acciones" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {versions.map((version) => (
+                        <tr key={version.id}>
+                          <td>
+                            v{version.version}
+                            {version.version === current.version && (
+                              <span className="muted"> (vigente)</span>
+                            )}
+                          </td>
+                          <td>{formatDate(version.createdAt)}</td>
+                          <td>{version.createdByEmail ?? '—'}</td>
+                          <td>{version.fileCount}</td>
+                          <td className="actions">
+                            <a
+                              className="button quiet"
+                              href={`/api/skills/${id}/export?version=${version.version}`}
+                              download
+                            >
+                              Exportar
+                            </a>
+                            {canEdit && version.version !== current.version && (
+                              <button
+                                type="button"
+                                className="button quiet"
+                                disabled={restore.isPending}
+                                onClick={() => {
+                                  restore.mutate(version.version);
+                                }}
+                              >
+                                Restaurar
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  {versions.length > 1 && <VersionCompare skillId={id} versions={versions} />}
+                </div>
+              </>
+            ),
+          },
+          {
+            id: 'agentes',
+            label: 'Agentes que la usan',
+            content: (
+              <>
+                {' '}
+                <div className="card stack">
+                  <h2>Agentes que la usan</h2>
+                  {agents.length === 0 ? (
+                    <p className="muted">Ningún agente la tiene asignada en su versión vigente.</p>
+                  ) : (
+                    <ul className="plain-list">
+                      {agents.map((agent) => (
+                        <li key={agent.agentId}>
+                          <span>
+                            {agent.agentName}{' '}
+                            <span className="muted">(versión {agent.agentVersion})</span>
+                          </span>
+                          <span className="badge">
+                            {agent.pinnedVersion === null
+                              ? 'la última'
+                              : `fijada en v${agent.pinnedVersion}`}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            ),
+          },
+        ]}
+      />
     </section>
   );
 }

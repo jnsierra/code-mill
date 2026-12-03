@@ -1,4 +1,5 @@
 import { useState, type SyntheticEvent } from 'react';
+import { Logo } from './Logo.js';
 import { errorMessage } from './api.js';
 import { useLogin, useSessionNotice } from './session.js';
 
@@ -16,7 +17,10 @@ export function LoginPage() {
   return (
     <div className="login">
       <form className="card login-card" onSubmit={submit}>
-        <h1>code-mill</h1>
+        <h1 className="brand-title">
+          <Logo size={36} />
+          code-mill
+        </h1>
         <p className="muted">Inicia sesión para entrar al panel.</p>
 
         {notice === 'expired' && !login.isError && (

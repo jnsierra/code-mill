@@ -1,5 +1,6 @@
 import { sectionsForRole } from '@code-mill/core';
 import { NavLink, Outlet } from 'react-router';
+import { Logo } from './Logo.js';
 import { useCurrentUser, useLogout } from './session.js';
 
 export function Layout() {
@@ -9,7 +10,10 @@ export function Layout() {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <p className="brand">code-mill</p>
+        <p className="brand">
+          <Logo />
+          code-mill
+        </p>
         <nav aria-label="Secciones">
           {sectionsForRole(user.role).map((section) => (
             <NavLink key={section.path} to={`/${section.path}`} className="nav-link">

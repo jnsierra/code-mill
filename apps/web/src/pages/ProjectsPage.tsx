@@ -12,6 +12,7 @@ import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
 import { useCanAdminister } from '../session.js';
+import { Tabs } from '../Tabs.js';
 import { Message } from './Message.js';
 
 const PROJECTS_KEY = ['projects'] as const;
@@ -316,54 +317,89 @@ function ProjectDetail() {
         )}
       </div>
 
-      <ProjectForm
-        key={project.updatedAt.toISOString()}
-        initial={{
-          name: project.name,
-          repoUrl: project.repoUrl,
-          defaultBranch: project.defaultBranch,
-          defaultEngine: project.defaultEngine,
-          hosts: project.allowedNetworkHosts.join('\n'),
-        }}
-        disabled={!canEdit}
-        pending={update.isPending}
-        submitLabel="Guardar cambios"
-        error={update.error}
-        onSubmit={(values) => {
-          update.mutate({ ...toRequest(values) });
-        }}
-      />
-      {update.isSuccess && (
-        <p className="notice" role="status">
-          Cambios guardados.
-        </p>
-      )}
-
-      <SlackList
-        title="Canales de Slack asociados"
-        hint="Una mención en estos canales lanza ejecuciones sobre este proyecto. Un canal pertenece a un solo proyecto."
-        idLabel="ID del canal"
-        idPlaceholder="C0123ABCDEF"
-        idField="slackChannelId"
-        basePath={`/api/projects/${id}/slack-channels`}
-        rows={slackChannels.map((row) => ({
-          id: row.id,
-          slackId: row.slackChannelId,
-          name: row.name,
-        }))}
-        canEdit={canEdit}
-        onChange={refresh}
-      />
-      <SlackList
-        title="Usuarios de Slack permitidos"
-        hint="Solo estas personas pueden lanzar ejecuciones en este proyecto desde Slack."
-        idLabel="ID del usuario"
-        idPlaceholder="U0123ABCDEF"
-        idField="slackUserId"
-        basePath={`/api/projects/${id}/slack-users`}
-        rows={slackUsers.map((row) => ({ id: row.id, slackId: row.slackUserId, name: row.name }))}
-        canEdit={canEdit}
-        onChange={refresh}
+      <Tabs
+        label="Secciones del proyecto"
+        tabs={[
+          {
+            id: 'datos',
+            label: 'Datos',
+            content: (
+              <>
+                {' '}
+                <ProjectForm
+                  key={project.updatedAt.toISOString()}
+                  initial={{
+                    name: project.name,
+                    repoUrl: project.repoUrl,
+                    defaultBranch: project.defaultBranch,
+                    defaultEngine: project.defaultEngine,
+                    hosts: project.allowedNetworkHosts.join('\n'),
+                  }}
+                  disabled={!canEdit}
+                  pending={update.isPending}
+                  submitLabel="Guardar cambios"
+                  error={update.error}
+                  onSubmit={(values) => {
+                    update.mutate({ ...toRequest(values) });
+                  }}
+                />
+                {update.isSuccess && (
+                  <p className="notice" role="status">
+                    Cambios guardados.
+                  </p>
+                )}
+              </>
+            ),
+          },
+          {
+            id: 'canales',
+            label: 'Canales de Slack',
+            content: (
+              <>
+                {' '}
+                <SlackList
+                  title="Canales de Slack asociados"
+                  hint="Una mención en estos canales lanza ejecuciones sobre este proyecto. Un canal pertenece a un solo proyecto."
+                  idLabel="ID del canal"
+                  idPlaceholder="C0123ABCDEF"
+                  idField="slackChannelId"
+                  basePath={`/api/projects/${id}/slack-channels`}
+                  rows={slackChannels.map((row) => ({
+                    id: row.id,
+                    slackId: row.slackChannelId,
+                    name: row.name,
+                  }))}
+                  canEdit={canEdit}
+                  onChange={refresh}
+                />
+              </>
+            ),
+          },
+          {
+            id: 'usuarios',
+            label: 'Usuarios de Slack',
+            content: (
+              <>
+                {' '}
+                <SlackList
+                  title="Usuarios de Slack permitidos"
+                  hint="Solo estas personas pueden lanzar ejecuciones en este proyecto desde Slack."
+                  idLabel="ID del usuario"
+                  idPlaceholder="U0123ABCDEF"
+                  idField="slackUserId"
+                  basePath={`/api/projects/${id}/slack-users`}
+                  rows={slackUsers.map((row) => ({
+                    id: row.id,
+                    slackId: row.slackUserId,
+                    name: row.name,
+                  }))}
+                  canEdit={canEdit}
+                  onChange={refresh}
+                />
+              </>
+            ),
+          },
+        ]}
       />
     </section>
   );
