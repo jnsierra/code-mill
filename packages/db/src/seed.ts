@@ -1,0 +1,212 @@
+import { readFile, readdir } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
+import { DEFAULT_SETTINGS, engineSchema } from '@code-mill/core';
+import { count, eq } from 'drizzle-orm';
+import { z } from 'zod';
+import type { Db } from './client.js';
+import {
+  agentVersionSkills,
+  agentVersions,
+  agents,
+  projects,
+  settings,
+  skillFiles,
+  skillVersions,
+  skills,
+} from './schema/index.js';
+
+/*
+ * Datos iniciales. Se leen de una carpeta con esta forma:
+ *
+ *   projects/<nombre>.json
+ *   skills/<nombre>/SKILL.md      (más los archivos adjuntos que haya)
+ *   agents/<nombre>/agent.json
+ *   agents/<nombre>/ROLE.md       (prompt de rol)
+ */
+
+const projectSeedSchema = z.strictObject({
+  name: z.string().min(1),
+  repoUrl: z.string().min(1),
+  defaultBranch: z.string().min(1).default('main'),
+  defaultEngine: engineSchema.default('claude'),
+  allowedNetworkHosts: z.array(z.string().min(1)).default([]),
+});
+
+const agentSeedSchema = z.strictObject({
+  name: z.string().min(1),
+  description: z.string().default(''),
+  engine: engineSchema,
+  model: z.string().min(1),
+  maxDurationSeconds: z.number().int().min(1),
+  maxTurns: z.number().int().min(1),
+  /** Nombres de skills; se asignan sin fijar versión ("la última"). */
+  skills: z.array(z.string().min(1)).default([]),
+});
+
+export interface SeedResult {
+  /** Nombres de lo que se creó en esta pasada; lo que ya existía no se toca. */
+  created: { projects: string[]; skills: string[]; agents: string[] };
+}
+
+/** Crea las filas de ajustes que falten, con sus valores por defecto. No pisa las existentes. */
+export async function ensureDefaultSettings(db: Db): Promise<void> {
+  const rows = Object.entries(DEFAULT_SETTINGS).map(([key, value]) => ({ key, value }));
+  await db.insert(settings).values(rows).onConflictDoNothing();
+}
+
+/**
+ * Carga los datos iniciales. Es idempotente por nombre: si ya existe un proyecto, skill o agente
+ * con ese nombre, lo deja como está.
+ */
+export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult> {
+  const result: SeedResult = { created: { projects: [], skills: [], agents: [] } };
+
+  await db.transaction(async (tx) => {
+    for (const file of await listEntries(join(seedsDir, 'projects'), 'file')) {
+      if (!file.endsWith('.json')) continue;
+      const seed = projectSeedSchema.parse(await readJson(join(seedsDir, 'projects', file)));
+      const inserted = await tx
+        .insert(projects)
+        .values(seed)
+        .onConflictDoNothing({ target: projects.name })
+        .returning({ id: projects.id });
+      if (inserted.length > 0) result.created.projects.push(seed.name);
+    }
+
+    for (const name of await listEntries(join(seedsDir, 'skills'), 'directory')) {
+      const dir = join(seedsDir, 'skills', name);
+      const skillMd = await readFile(join(dir, 'SKILL.md'), 'utf8');
+      const meta = parseSkillFrontmatter(skillMd, name);
+      const [skill] = await tx
+        .insert(skills)
+        .values({ name, description: meta.description })
+        .onConflictDoNothing({ target: skills.name })
+        .returning({ id: skills.id });
+      if (!skill) continue;
+
+      const [version] = await tx
+        .insert(skillVersions)
+        .values({ skillId: skill.id, version: 1, skillMd })
+        .returning({ id: skillVersions.id });
+      if (!version) throw new Error(`No se pudo crear la versión de la skill ${name}`);
+
+      for (const path of await listFilesRecursive(dir)) {
+        if (path === 'SKILL.md') continue;
+        const content = await readFile(join(dir, path));
+        await tx
+          .insert(skillFiles)
+          .values({ skillVersionId: version.id, path, content, sizeBytes: content.length });
+      }
+      result.created.skills.push(name);
+    }
+
+    for (const name of await listEntries(join(seedsDir, 'agents'), 'directory')) {
+      const dir = join(seedsDir, 'agents', name);
+      const seed = agentSeedSchema.parse(await readJson(join(dir, 'agent.json')));
+      if (seed.name !== name) {
+        throw new Error(`agents/${name}/agent.json: "name" debe ser "${name}"`);
+      }
+      const rolePrompt = await readFile(join(dir, 'ROLE.md'), 'utf8');
+
+      const [agent] = await tx
+        .insert(agents)
+        .values({ name, description: seed.description })
+        .onConflictDoNothing({ target: agents.name })
+        .returning({ id: agents.id });
+      if (!agent) continue;
+
+      const [version] = await tx
+        .insert(agentVersions)
+        .values({
+          agentId: agent.id,
+          version: 1,
+          engine: seed.engine,
+          model: seed.model,
+          rolePrompt,
+          maxDurationSeconds: seed.maxDurationSeconds,
+          maxTurns: seed.maxTurns,
+        })
+        .returning({ id: agentVersions.id });
+      if (!version) throw new Error(`No se pudo crear la versión del agente ${name}`);
+
+      for (const skillName of seed.skills) {
+        const [skill] = await tx
+          .select({ id: skills.id })
+          .from(skills)
+          .where(eq(skills.name, skillName));
+        if (!skill) {
+          throw new Error(`agents/${name}/agent.json: la skill "${skillName}" no existe`);
+        }
+        await tx
+          .insert(agentVersionSkills)
+          .values({ agentVersionId: version.id, skillId: skill.id });
+      }
+      result.created.agents.push(name);
+    }
+  });
+
+  return result;
+}
+
+/**
+ * Carga los datos iniciales solo si no hay ningún proyecto, skill ni agente. Es lo que corre al
+ * arrancar `app`: llena una base nueva y no resucita lo que un administrador borró.
+ */
+export async function seedDatabaseIfEmpty(db: Db, seedsDir: string): Promise<SeedResult | null> {
+  for (const table of [projects, skills, agents]) {
+    const [row] = await db.select({ total: count() }).from(table);
+    if ((row?.total ?? 0) > 0) return null;
+  }
+  return seedDatabase(db, seedsDir);
+}
+
+/** Lee `name` y `description` del frontmatter de un SKILL.md. */
+export function parseSkillFrontmatter(
+  skillMd: string,
+  expectedName: string,
+): { name: string; description: string } {
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(skillMd)?.[1];
+  if (frontmatter === undefined) {
+    throw new Error(`skills/${expectedName}/SKILL.md: falta el frontmatter`);
+  }
+  const field = (key: string): string | undefined =>
+    new RegExp(`^${key}:[ \\t]*(.+)$`, 'm').exec(frontmatter)?.[1]?.trim();
+
+  const name = field('name');
+  const description = field('description');
+  if (name !== expectedName) {
+    throw new Error(`skills/${expectedName}/SKILL.md: "name" debe ser "${expectedName}"`);
+  }
+  if (description === undefined) {
+    throw new Error(`skills/${expectedName}/SKILL.md: falta "description"`);
+  }
+  return { name, description };
+}
+
+async function readJson(path: string): Promise<unknown> {
+  return JSON.parse(await readFile(path, 'utf8')) as unknown;
+}
+
+/** Entradas de una carpeta, en orden alfabético. Una carpeta que no existe cuenta como vacía. */
+async function listEntries(dir: string, kind: 'file' | 'directory'): Promise<string[]> {
+  try {
+    const entries = await readdir(dir, { withFileTypes: true });
+    return entries
+      .filter((entry) => !entry.name.startsWith('.'))
+      .filter((entry) => (kind === 'file' ? entry.isFile() : entry.isDirectory()))
+      .map((entry) => entry.name)
+      .sort();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+/** Archivos de una carpeta y sus subcarpetas, como rutas relativas con `/`. */
+async function listFilesRecursive(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true, recursive: true });
+  return entries
+    .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
+    .sort();
+}

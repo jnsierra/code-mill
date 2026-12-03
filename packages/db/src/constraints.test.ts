@@ -1,0 +1,328 @@
+import { ACTIVE_RUN_STATUSES, TERMINAL_RUN_STATUSES, type RunStatus } from '@code-mill/core';
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  agentVersionSkills,
+  agentVersions,
+  agents,
+  projectSlackChannels,
+  projects,
+  runEvents,
+  runSkills,
+  runs,
+  skillFiles,
+  skillVersions,
+  skills,
+  slackEvents,
+  users,
+} from './schema/index.js';
+import { createTestDatabase, violatedConstraint, type TestDatabase } from './testing.js';
+
+describe('restricciones de la base', () => {
+  let database: TestDatabase;
+  let projectId: string;
+  let agentId: string;
+  let agentVersionId: string;
+  let skillId: string;
+  let skillVersionId: string;
+  let threadCounter = 0;
+
+  beforeAll(async () => {
+    database = await createTestDatabase();
+    const { db } = database;
+
+    const [project] = await db
+      .insert(projects)
+      .values({ name: 'p', repoUrl: 'https://example.com/p.git' })
+      .returning();
+    const [agent] = await db.insert(agents).values({ name: 'a' }).returning();
+    const [skill] = await db.insert(skills).values({ name: 's' }).returning();
+    if (!project || !agent || !skill) throw new Error('no se crearon los datos base');
+    projectId = project.id;
+    agentId = agent.id;
+    skillId = skill.id;
+
+    const [agentVersion] = await db
+      .insert(agentVersions)
+      .values({
+        agentId,
+        version: 1,
+        engine: 'claude',
+        model: 'sonnet',
+        rolePrompt: 'rol',
+        maxDurationSeconds: 600,
+        maxTurns: 20,
+      })
+      .returning();
+    const [skillVersion] = await db
+      .insert(skillVersions)
+      .values({ skillId, version: 1, skillMd: '# s' })
+      .returning();
+    if (!agentVersion || !skillVersion) throw new Error('no se crearon las versiones base');
+    agentVersionId = agentVersion.id;
+    skillVersionId = skillVersion.id;
+  });
+
+  afterAll(async () => {
+    await database.destroy();
+  });
+
+  /** Hilo de Slack nuevo en cada llamada, para que las pruebas no dependan unas de otras. */
+  function newThread(): { slackChannelId: string; slackThreadTs: string } {
+    threadCounter += 1;
+    return { slackChannelId: 'C1', slackThreadTs: `1796314019.${String(threadCounter)}` };
+  }
+
+  function slackRun(thread: { slackChannelId: string; slackThreadTs: string }, status?: RunStatus) {
+    return database.db
+      .insert(runs)
+      .values({
+        agentId,
+        agentVersionId,
+        projectId,
+        origin: 'slack',
+        instruction: 'hola',
+        ...thread,
+        ...(status === undefined ? {} : { status }),
+      })
+      .returning();
+  }
+
+  function panelRun() {
+    return database.db
+      .insert(runs)
+      .values({ agentId, agentVersionId, projectId, origin: 'panel', instruction: 'hola' })
+      .returning();
+  }
+
+  describe('una sola ejecución activa por hilo de Slack', () => {
+    it('rechaza la segunda ejecución activa en el mismo hilo', async () => {
+      const thread = newThread();
+      await slackRun(thread);
+
+      expect(await violatedConstraint(slackRun(thread))).toBe('runs_one_active_per_slack_thread');
+    });
+
+    it.each(ACTIVE_RUN_STATUSES)('el estado %s ocupa el hilo', async (status) => {
+      const thread = newThread();
+      await slackRun(thread, status);
+
+      expect(await violatedConstraint(slackRun(thread))).toBe('runs_one_active_per_slack_thread');
+    });
+
+    it.each(TERMINAL_RUN_STATUSES)('el estado %s libera el hilo', async (status) => {
+      const thread = newThread();
+      const [first] = await slackRun(thread);
+      if (!first) throw new Error('no se creó la ejecución');
+      await database.db.update(runs).set({ status }).where(eq(runs.id, first.id));
+
+      const [second] = await slackRun(thread);
+      expect(second?.status).toBe('queued');
+    });
+
+    it('un hilo acumula ejecuciones terminadas pero no puede reactivar dos', async () => {
+      const thread = newThread();
+      const [first] = await slackRun(thread, 'succeeded');
+      await slackRun(thread);
+      if (!first) throw new Error('no se creó la ejecución');
+
+      const reactivate = database.db
+        .update(runs)
+        .set({ status: 'running' })
+        .where(eq(runs.id, first.id));
+      expect(await violatedConstraint(reactivate)).toBe('runs_one_active_per_slack_thread');
+    });
+
+    it('hilos distintos y canales distintos no se estorban', async () => {
+      const thread = newThread();
+      await slackRun(thread);
+
+      await expect(slackRun(newThread())).resolves.toHaveLength(1);
+      await expect(slackRun({ ...thread, slackChannelId: 'C2' })).resolves.toHaveLength(1);
+    });
+
+    it('las ejecuciones sin hilo no tienen límite', async () => {
+      await panelRun();
+
+      await expect(panelRun()).resolves.toHaveLength(1);
+    });
+  });
+
+  describe('ejecuciones', () => {
+    it('una ejecución de Slack necesita su hilo', async () => {
+      const insert = database.db
+        .insert(runs)
+        .values({ agentId, agentVersionId, projectId, origin: 'slack', instruction: 'hola' });
+
+      expect(await violatedConstraint(insert)).toBe('runs_slack_origin_has_thread');
+    });
+
+    it('canal e hilo van juntos o no van', async () => {
+      const insert = database.db.insert(runs).values({
+        agentId,
+        agentVersionId,
+        projectId,
+        origin: 'panel',
+        instruction: 'hola',
+        slackChannelId: 'C1',
+      });
+
+      expect(await violatedConstraint(insert)).toBe('runs_slack_thread_complete');
+    });
+
+    it('la versión registrada debe ser del agente registrado', async () => {
+      const [other] = await database.db.insert(agents).values({ name: 'otro' }).returning();
+      if (!other) throw new Error('no se creó el agente');
+      const insert = database.db.insert(runs).values({
+        agentId: other.id,
+        agentVersionId,
+        projectId,
+        origin: 'panel',
+        instruction: 'hola',
+      });
+
+      expect(await violatedConstraint(insert)).toBe('runs_agent_version_fk');
+    });
+
+    it('no se puede borrar un agente, proyecto o versión de skill que una ejecución usó', async () => {
+      const [run] = await panelRun();
+      if (!run) throw new Error('no se creó la ejecución');
+      await database.db.insert(runSkills).values({ runId: run.id, skillVersionId });
+      const { db } = database;
+
+      expect(
+        await violatedConstraint(db.delete(agents).where(eq(agents.id, agentId))),
+      ).toBeDefined();
+      expect(await violatedConstraint(db.delete(projects).where(eq(projects.id, projectId)))).toBe(
+        'runs_project_id_projects_id_fk',
+      );
+      expect(
+        await violatedConstraint(
+          db.delete(skillVersions).where(eq(skillVersions.id, skillVersionId)),
+        ),
+      ).toBe('run_skills_skill_version_id_skill_versions_id_fk');
+    });
+
+    it('guarda el costo como número y los eventos en orden sin repetir', async () => {
+      const [run] = await panelRun();
+      if (!run) throw new Error('no se creó la ejecución');
+      const [updated] = await database.db
+        .update(runs)
+        .set({ costUsd: 0.012345 })
+        .where(eq(runs.id, run.id))
+        .returning();
+      expect(updated?.costUsd).toBe(0.012345);
+      expect(updated?.updatedAt.getTime()).toBeGreaterThanOrEqual(run.updatedAt.getTime());
+
+      await database.db.insert(runEvents).values({ runId: run.id, seq: 1, type: 'message' });
+      const repeated = database.db
+        .insert(runEvents)
+        .values({ runId: run.id, seq: 1, type: 'message' });
+      expect(await violatedConstraint(repeated)).toBe('run_events_run_seq_unique');
+    });
+  });
+
+  describe('versiones', () => {
+    it('un agente no repite número de versión', async () => {
+      const insert = database.db.insert(agentVersions).values({
+        agentId,
+        version: 1,
+        engine: 'codex',
+        model: 'm',
+        rolePrompt: '',
+        maxDurationSeconds: 1,
+        maxTurns: 1,
+      });
+
+      expect(await violatedConstraint(insert)).toBe('agent_versions_agent_version_unique');
+    });
+
+    it('una skill no repite número de versión', async () => {
+      const insert = database.db.insert(skillVersions).values({ skillId, version: 1, skillMd: '' });
+
+      expect(await violatedConstraint(insert)).toBe('skill_versions_skill_version_unique');
+    });
+
+    it('la versión de skill fijada en un agente debe ser de esa skill', async () => {
+      const [other] = await database.db.insert(skills).values({ name: 'otra' }).returning();
+      if (!other) throw new Error('no se creó la skill');
+      const mismatched = database.db
+        .insert(agentVersionSkills)
+        .values({ agentVersionId, skillId: other.id, skillVersionId });
+      expect(await violatedConstraint(mismatched)).toBe('agent_version_skills_skill_version_fk');
+
+      // Sin versión fijada ("la última") y con la versión correcta sí se puede.
+      await database.db.insert(agentVersionSkills).values({ agentVersionId, skillId: other.id });
+      await database.db
+        .insert(agentVersionSkills)
+        .values({ agentVersionId, skillId, skillVersionId });
+    });
+  });
+
+  describe('archivos de skills', () => {
+    const file = (path: string) =>
+      database.db
+        .insert(skillFiles)
+        .values({ skillVersionId, path, content: Buffer.from('x'), sizeBytes: 1 });
+
+    it.each(['../fuera.sh', '/etc/passwd', 'a/../../b', 'a/..', 'a\\b', ''])(
+      'rechaza la ruta %j',
+      async (path) => {
+        expect(await violatedConstraint(file(path))).toBe('skill_files_path_relative');
+      },
+    );
+
+    it('acepta rutas relativas, guarda el contenido binario y no repite ruta', async () => {
+      const content = Buffer.from([0, 255, 10, 13]);
+      const [saved] = await database.db
+        .insert(skillFiles)
+        .values({ skillVersionId, path: 'scripts/a..b.sh', content, sizeBytes: content.length })
+        .returning();
+      expect(saved?.content.equals(content)).toBe(true);
+
+      expect(await violatedConstraint(file('scripts/a..b.sh'))).toBe(
+        'skill_files_version_path_unique',
+      );
+    });
+  });
+
+  describe('Slack y usuarios', () => {
+    it('un evento de Slack se registra una sola vez', async () => {
+      await database.db.insert(slackEvents).values({ eventId: 'Ev1' });
+
+      const duplicate = await database.db
+        .insert(slackEvents)
+        .values({ eventId: 'Ev1' })
+        .onConflictDoNothing()
+        .returning();
+      expect(duplicate).toHaveLength(0);
+      expect(
+        await violatedConstraint(database.db.insert(slackEvents).values({ eventId: 'Ev1' })),
+      ).toBe('slack_events_pkey');
+    });
+
+    it('un canal de Slack pertenece a un solo proyecto', async () => {
+      const [other] = await database.db
+        .insert(projects)
+        .values({ name: 'p2', repoUrl: 'https://example.com/p2.git' })
+        .returning();
+      if (!other) throw new Error('no se creó el proyecto');
+      await database.db.insert(projectSlackChannels).values({ projectId, slackChannelId: 'C9' });
+
+      const insert = database.db
+        .insert(projectSlackChannels)
+        .values({ projectId: other.id, slackChannelId: 'C9' });
+      expect(await violatedConstraint(insert)).toBe(
+        'project_slack_channels_slack_channel_id_unique',
+      );
+    });
+
+    it('el correo de un usuario es único sin distinguir mayúsculas', async () => {
+      const user = (email: string) =>
+        database.db.insert(users).values({ email, passwordHash: 'x', role: 'admin' });
+      await user('Admin@Example.com');
+
+      expect(await violatedConstraint(user('admin@example.com'))).toBe('users_email_unique');
+    });
+  });
+});

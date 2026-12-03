@@ -1,0 +1,248 @@
+import { z } from 'zod';
+import { engineSchema, runOriginSchema, runnerDriverSchema, userRoleSchema } from './enums.js';
+import { runStatusSchema } from './run-status.js';
+
+/*
+ * Un esquema por entidad del modelo de datos, con la forma en que la entidad sale de la base.
+ *
+ * Los campos sensibles (hash de contraseña, hash de tokens, valor cifrado de un secreto) no
+ * forman parte de estos esquemas: nunca viajan fuera del servidor. `packages/db` comprueba al
+ * compilar que cada esquema coincide con su tabla.
+ *
+ * Las fechas usan `z.coerce.date()` para que el mismo esquema valide una fila (Date) y una
+ * respuesta JSON (texto ISO).
+ */
+
+const id = z.uuid();
+const date = z.coerce.date();
+const json = z.record(z.string(), z.unknown());
+
+// ---------- Proyectos ----------
+
+export const projectSchema = z.object({
+  id,
+  name: z.string().min(1),
+  repoUrl: z.string().min(1),
+  defaultBranch: z.string().min(1),
+  defaultEngine: engineSchema,
+  /** Hosts que el sandbox puede alcanzar además del proveedor de su motor. */
+  allowedNetworkHosts: z.array(z.string().min(1)),
+  active: z.boolean(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type Project = z.infer<typeof projectSchema>;
+
+export const projectSlackChannelSchema = z.object({
+  id,
+  projectId: id,
+  slackChannelId: z.string().min(1),
+  name: z.string().nullable(),
+  createdAt: date,
+});
+export type ProjectSlackChannel = z.infer<typeof projectSlackChannelSchema>;
+
+export const projectSlackUserSchema = z.object({
+  id,
+  projectId: id,
+  slackUserId: z.string().min(1),
+  name: z.string().nullable(),
+  createdAt: date,
+});
+export type ProjectSlackUser = z.infer<typeof projectSlackUserSchema>;
+
+// ---------- Skills ----------
+
+export const skillSchema = z.object({
+  id,
+  name: z.string().min(1),
+  description: z.string(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type Skill = z.infer<typeof skillSchema>;
+
+export const skillVersionSchema = z.object({
+  id,
+  skillId: id,
+  version: z.number().int().min(1),
+  skillMd: z.string(),
+  createdByUserId: id.nullable(),
+  createdAt: date,
+});
+export type SkillVersion = z.infer<typeof skillVersionSchema>;
+
+/** Metadatos de un archivo adjunto. El contenido se pide aparte. */
+export const skillFileSchema = z.object({
+  id,
+  skillVersionId: id,
+  /** Ruta relativa a la carpeta de la skill. */
+  path: z.string().min(1),
+  sizeBytes: z.number().int().min(0),
+});
+export type SkillFile = z.infer<typeof skillFileSchema>;
+
+// ---------- Agentes ----------
+
+export const agentSchema = z.object({
+  id,
+  name: z.string().min(1),
+  description: z.string(),
+  active: z.boolean(),
+  slackBotTokenSecretId: id.nullable(),
+  slackAppTokenSecretId: id.nullable(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type Agent = z.infer<typeof agentSchema>;
+
+export const agentVersionSchema = z.object({
+  id,
+  agentId: id,
+  version: z.number().int().min(1),
+  engine: engineSchema,
+  model: z.string().min(1),
+  rolePrompt: z.string(),
+  maxDurationSeconds: z.number().int().min(1),
+  maxTurns: z.number().int().min(1),
+  createdByUserId: id.nullable(),
+  createdAt: date,
+});
+export type AgentVersion = z.infer<typeof agentVersionSchema>;
+
+export const agentVersionSkillSchema = z.object({
+  agentVersionId: id,
+  skillId: id,
+  /** Versión fijada. `null` significa "la última al crear la ejecución". */
+  skillVersionId: id.nullable(),
+});
+export type AgentVersionSkill = z.infer<typeof agentVersionSkillSchema>;
+
+// ---------- Runners ----------
+
+export const runnerSchema = z.object({
+  id,
+  name: z.string().min(1),
+  driver: runnerDriverSchema,
+  /** Ejecuciones simultáneas que acepta este runner. */
+  capacity: z.number().int().min(1),
+  enabled: z.boolean(),
+  lastHeartbeatAt: date.nullable(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type Runner = z.infer<typeof runnerSchema>;
+
+// ---------- Ejecuciones ----------
+
+export const runSchema = z.object({
+  id,
+  agentId: id,
+  agentVersionId: id,
+  projectId: id,
+  origin: runOriginSchema,
+  /** Lo que pidió el usuario. Viaja como dato al prompt; nunca se ejecuta en el host. */
+  instruction: z.string(),
+  status: runStatusSchema,
+  slackChannelId: z.string().nullable(),
+  slackThreadTs: z.string().nullable(),
+  slackUserId: z.string().nullable(),
+  requestedByUserId: id.nullable(),
+  runnerId: id.nullable(),
+  error: z.string().nullable(),
+  costUsd: z.number().min(0).nullable(),
+  createdAt: date,
+  updatedAt: date,
+  claimedAt: date.nullable(),
+  startedAt: date.nullable(),
+  finishedAt: date.nullable(),
+});
+export type Run = z.infer<typeof runSchema>;
+
+/** Versión exacta de cada skill que recibió una ejecución. */
+export const runSkillSchema = z.object({
+  runId: id,
+  skillVersionId: id,
+});
+export type RunSkill = z.infer<typeof runSkillSchema>;
+
+export const runEventSchema = z.object({
+  id: z.number().int(),
+  runId: id,
+  /** Orden dentro de la ejecución, desde 1. Sirve para reanudar el flujo en vivo. */
+  seq: z.number().int().min(1),
+  type: z.string().min(1),
+  payload: json,
+  createdAt: date,
+});
+export type RunEvent = z.infer<typeof runEventSchema>;
+
+export const runArtifactSchema = z.object({
+  id,
+  runId: id,
+  name: z.string().min(1),
+  contentType: z.string().min(1),
+  sizeBytes: z.number().int().min(0),
+  /** Dónde está guardado el contenido. El almacén se define en la fase 6. */
+  storageKey: z.string().min(1),
+  createdAt: date,
+});
+export type RunArtifact = z.infer<typeof runArtifactSchema>;
+
+// ---------- Administración ----------
+
+/** Un secreto tal como lo ve el panel: sin su valor. */
+export const secretSchema = z.object({
+  id,
+  name: z.string().min(1),
+  /** Últimos caracteres del valor, para reconocerlo. */
+  hint: z.string(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type Secret = z.infer<typeof secretSchema>;
+
+export const userSchema = z.object({
+  id,
+  email: z.email(),
+  name: z.string(),
+  role: userRoleSchema,
+  active: z.boolean(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type User = z.infer<typeof userSchema>;
+
+export const sessionSchema = z.object({
+  id,
+  userId: id,
+  createdAt: date,
+  lastSeenAt: date,
+  expiresAt: date,
+});
+export type Session = z.infer<typeof sessionSchema>;
+
+export const auditLogEntrySchema = z.object({
+  id: z.number().int(),
+  actorUserId: id.nullable(),
+  /** Qué se hizo, por ejemplo `agent.update`. */
+  action: z.string().min(1),
+  entityType: z.string().min(1),
+  entityId: z.string().nullable(),
+  details: json,
+  createdAt: date,
+});
+export type AuditLogEntry = z.infer<typeof auditLogEntrySchema>;
+
+export const settingRowSchema = z.object({
+  key: z.string().min(1),
+  value: z.unknown(),
+  updatedAt: date,
+});
+export type SettingRow = z.infer<typeof settingRowSchema>;
+
+export const slackEventSchema = z.object({
+  eventId: z.string().min(1),
+  receivedAt: date,
+});
+export type SlackEvent = z.infer<typeof slackEventSchema>;

@@ -1,0 +1,147 @@
+import { ACTIVE_RUN_STATUSES } from '@code-mill/core';
+import { sql } from 'drizzle-orm';
+import {
+  bigint,
+  check,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from 'drizzle-orm/pg-core';
+import { users } from './admin.js';
+import { agentVersions, agents } from './agents.js';
+import { createdAt, primaryId, updatedAt } from './columns.js';
+import { runOriginEnum, runStatusEnum } from './enums.js';
+import { projects } from './projects.js';
+import { runners } from './runners.js';
+import { skillVersions } from './skills.js';
+
+// Lista literal para el predicado de los índices parciales: Postgres no acepta parámetros ahí.
+const activeStatuses = sql.raw(ACTIVE_RUN_STATUSES.map((status) => `'${status}'`).join(', '));
+
+export const runs = pgTable(
+  'runs',
+  {
+    id: primaryId(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'restrict' }),
+    /** Versión exacta del agente con la que corre o corrió. */
+    agentVersionId: uuid('agent_version_id').notNull(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    origin: runOriginEnum('origin').notNull(),
+    /** Lo que pidió el usuario. Es un dato para el prompt; nunca se ejecuta en el host. */
+    instruction: text('instruction').notNull(),
+    status: runStatusEnum('status').notNull().default('queued'),
+    slackChannelId: text('slack_channel_id'),
+    slackThreadTs: text('slack_thread_ts'),
+    slackUserId: text('slack_user_id'),
+    /** Usuario del panel que la lanzó, si vino del panel o de la API. */
+    requestedByUserId: uuid('requested_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    runnerId: uuid('runner_id').references(() => runners.id, { onDelete: 'set null' }),
+    error: text('error'),
+    costUsd: numeric('cost_usd', { precision: 12, scale: 6, mode: 'number' }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+    claimedAt: timestamp('claimed_at', { withTimezone: true }),
+    startedAt: timestamp('started_at', { withTimezone: true }),
+    finishedAt: timestamp('finished_at', { withTimezone: true }),
+  },
+  (t) => [
+    // La versión registrada tiene que ser del agente registrado.
+    foreignKey({
+      name: 'runs_agent_version_fk',
+      columns: [t.agentId, t.agentVersionId],
+      foreignColumns: [agentVersions.agentId, agentVersions.id],
+    }).onDelete('restrict'),
+    // Regla 3: una sola ejecución activa por hilo de Slack.
+    uniqueIndex('runs_one_active_per_slack_thread')
+      .on(t.slackChannelId, t.slackThreadTs)
+      .where(sql`${t.slackThreadTs} is not null and ${t.status} in (${activeStatuses})`),
+    check(
+      'runs_slack_thread_complete',
+      sql`(${t.slackChannelId} is null) = (${t.slackThreadTs} is null)`,
+    ),
+    check(
+      'runs_slack_origin_has_thread',
+      sql`${t.origin} <> 'slack' or ${t.slackThreadTs} is not null`,
+    ),
+    check('runs_cost_not_negative', sql`${t.costUsd} is null or ${t.costUsd} >= 0`),
+    // Reclamo de la cola: la más antigua en espera.
+    index('runs_queue_idx')
+      .on(t.createdAt)
+      .where(sql`${t.status} = 'queued'`),
+    // Conteo de activas para la concurrencia global y por runner.
+    index('runs_active_idx')
+      .on(t.runnerId)
+      .where(sql`${t.status} in (${activeStatuses})`),
+    index('runs_created_at_idx').on(t.createdAt),
+    index('runs_agent_id_idx').on(t.agentId),
+    index('runs_project_id_idx').on(t.projectId),
+  ],
+);
+
+/** Regla 4: versión exacta de cada skill que recibió la ejecución, ya resuelta "la última". */
+export const runSkills = pgTable(
+  'run_skills',
+  {
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    skillVersionId: uuid('skill_version_id')
+      .notNull()
+      .references(() => skillVersions.id, { onDelete: 'restrict' }),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.skillVersionId] })],
+);
+
+export const runEvents = pgTable(
+  'run_events',
+  {
+    id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    /** Orden dentro de la ejecución, desde 1. */
+    seq: integer('seq').notNull(),
+    type: text('type').notNull(),
+    payload: jsonb('payload').$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('run_events_run_seq_unique').on(t.runId, t.seq),
+    check('run_events_seq_positive', sql`${t.seq} > 0`),
+  ],
+);
+
+export const runArtifacts = pgTable(
+  'run_artifacts',
+  {
+    id: primaryId(),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => runs.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    contentType: text('content_type').notNull().default('application/octet-stream'),
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    /** Dónde está guardado el contenido. El almacén se define en la fase 6. */
+    storageKey: text('storage_key').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('run_artifacts_run_name_unique').on(t.runId, t.name),
+    check('run_artifacts_size_not_negative', sql`${t.sizeBytes} >= 0`),
+  ],
+);

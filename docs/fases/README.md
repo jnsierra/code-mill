@@ -8,7 +8,7 @@ Al cerrar una fase: llena sus "Notas de cierre" y cambia su estado en esta tabla
 |---|---|---|---|
 | 0 | [00-descubrimiento.md](00-descubrimiento.md) | Configuración de Slack registrada y `sbx` validado a mano | Terminada |
 | 1 | [01-esqueleto-docker.md](01-esqueleto-docker.md) | Monorepo y `docker compose up` con `/health` | Terminada |
-| 2 | [02-base-de-datos.md](02-base-de-datos.md) | Esquema, migraciones y datos iniciales | Pendiente |
+| 2 | [02-base-de-datos.md](02-base-de-datos.md) | Esquema, migraciones y datos iniciales | Terminada |
 | 3 | [03-autenticacion-panel.md](03-autenticacion-panel.md) | Inicio de sesión, roles y cascarón del panel | Pendiente |
 | 4 | [04-proyectos-skills.md](04-proyectos-skills.md) | Administración de proyectos y skills | Pendiente |
 | 5 | [05-agentes.md](05-agentes.md) | Administración de agentes y secretos | Pendiente |

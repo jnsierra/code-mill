@@ -1,0 +1,36 @@
+{
+  "name": "@code-mill/db",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "@code-mill/source": "./src/index.ts",
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "generate": "tsx --conditions=@code-mill/source node_modules/drizzle-kit/bin.cjs generate",
+    "migrate": "tsx --conditions=@code-mill/source --env-file=../../.env src/cli.ts migrate",
+    "seed": "tsx --conditions=@code-mill/source --env-file=../../.env src/cli.ts seed"
+  },
+  "dependencies": {
+    "@code-mill/core": "workspace:*",
+    "drizzle-orm": "^0.45.4",
+    "pg": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.23.1",
+    "drizzle-kit": "^0.31.11",
+    "tsx": "^4.23.15",
+    "vite": "^8.4.1"
+  }
+}

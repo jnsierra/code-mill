@@ -12,11 +12,12 @@ WORKDIR /repo
 FROM base AS manifests
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY packages/core/package.json packages/core/
+COPY packages/db/package.json packages/db/
 COPY apps/server/package.json apps/server/
 COPY apps/web/package.json apps/web/
 COPY apps/runner/package.json apps/runner/
 
-# ---------- build: todas las dependencias y compilación de server, web y core ----------
+# ---------- build: todas las dependencias y compilación de server, web y sus paquetes ----------
 FROM manifests AS build
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store pnpm install --frozen-lockfile
 COPY . .
@@ -33,9 +34,13 @@ ENV NODE_ENV=production
 ENV HOST=0.0.0.0
 ENV PORT=3100
 ENV WEB_DIST=/repo/apps/web/dist
+ENV SEEDS_DIR=/repo/seeds
 WORKDIR /repo
 COPY --from=prod-deps /repo/ ./
 COPY --from=build /repo/packages/core/dist packages/core/dist
+COPY --from=build /repo/packages/db/dist packages/db/dist
+COPY packages/db/migrations packages/db/migrations
+COPY seeds seeds
 COPY --from=build /repo/apps/server/dist apps/server/dist
 COPY --from=build /repo/apps/web/dist apps/web/dist
 USER node

@@ -1,0 +1,9 @@
+{
+  "name": "agente-question",
+  "description": "Responde preguntas sobre el repositorio de un proyecto sin modificarlo.",
+  "engine": "claude",
+  "model": "sonnet",
+  "maxDurationSeconds": 900,
+  "maxTurns": 40,
+  "skills": ["explorar-repo"]
+}

@@ -3,3 +3,5 @@ coverage/
 pnpm-lock.yaml
 # La documentación se escribe a mano; Prettier no la toca.
 *.md
+# Generado por drizzle-kit.
+packages/db/migrations/

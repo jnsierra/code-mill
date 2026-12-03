@@ -69,11 +69,14 @@ Requisitos: Node 22, Docker y Corepack activo (`corepack enable`); la versión d
 | Lint y formato (ESLint + Prettier) | `pnpm lint` |
 | Corregir formato | `pnpm format` |
 | Tipos | `pnpm typecheck` |
-| Todas las pruebas | `pnpm test` |
+| Todas las pruebas (necesitan `pnpm db:up`) | `pnpm test` |
 | Un archivo de pruebas | `pnpm test apps/server/src/app.test.ts` |
 | Una prueba por nombre | `pnpm test -t "responde 503"` |
-| Las pruebas de un paquete | `pnpm test --project server` (`server`, `web`, `core`) |
+| Las pruebas de un paquete | `pnpm test --project db` (`server`, `web`, `core`, `db`) |
 | Pruebas en modo observador | `pnpm test:watch` |
+| Aplicar migraciones desde el host | `pnpm db:migrate` |
+| Generar una migración tras cambiar el esquema | `pnpm db:generate --name <nombre>` |
+| Cargar los datos iniciales que falten | `pnpm db:seed` |
 | Levantar Docker (`app` y `db`) | `docker compose up -d --build` (o `pnpm docker:up`) |
 | Bajar Docker | `docker compose down` (o `pnpm docker:down`); con `-v` borra también la base |
 | Logs de `app` | `pnpm docker:logs` |
@@ -83,6 +86,10 @@ Puertos, todos en `127.0.0.1` y configurables en `.env`: **3100** panel y API (`
 
 `pnpm dev` corre el servidor (`tsx watch`, puerto 3100) y Vite (puerto 5173, reenvía `/health` y `/api` al servidor); el panel se abre en `http://localhost:5173`. Usa el mismo puerto 3100 que el contenedor `app`, así que antes hay que detenerlo: `docker compose stop app`.
 
-Los paquetes internos (`@code-mill/core`) se consumen desde su código fuente en desarrollo, pruebas, lint y typecheck mediante la condición de exports `@code-mill/source`; no hace falta compilarlos antes. Solo los builds y Docker usan `dist/`. Un paquete nuevo debe copiar el `package.json` y los dos `tsconfig` de `packages/core`.
+Las pruebas de `packages/db` corren contra el Postgres de Docker: cada archivo crea una base temporal, le aplica las migraciones y la borra. Usan `DATABASE_URL` del `.env` (o `TEST_DATABASE_URL`).
+
+`app` aplica las migraciones al arrancar y, si la base no tiene proyectos, skills ni agentes, carga `seeds/`. El esquema vive en `packages/db/src/schema/` y cada tabla tiene su esquema Zod en `packages/core/src/entities.ts`; `pnpm typecheck` falla si dejan de coincidir. Las migraciones ya aplicadas no se editan: se genera una nueva.
+
+Los paquetes internos (`@code-mill/core`, `@code-mill/db`) se consumen desde su código fuente en desarrollo, pruebas, lint y typecheck mediante la condición de exports `@code-mill/source`; no hace falta compilarlos antes. Solo los builds y Docker usan `dist/`. Un paquete nuevo debe copiar el `package.json` y los dos `tsconfig` de `packages/core`.
 
 Al agregar un paquete del que dependa el servidor, inclúyelo en las etapas `manifests` y `runtime` del `Dockerfile`. Si una dependencia nueva trae script de instalación, pnpm falla hasta que se apruebe o deniegue en `allowBuilds` de `pnpm-workspace.yaml`.

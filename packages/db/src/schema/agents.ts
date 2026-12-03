@@ -1,0 +1,84 @@
+import { sql } from 'drizzle-orm';
+import {
+  boolean,
+  check,
+  foreignKey,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  unique,
+  uuid,
+} from 'drizzle-orm/pg-core';
+import { secrets, users } from './admin.js';
+import { createdAt, primaryId, updatedAt } from './columns.js';
+import { engineEnum } from './enums.js';
+import { skillVersions, skills } from './skills.js';
+
+/** Lo que no se versiona de un agente: identidad, si está activo y su conexión con Slack. */
+export const agents = pgTable('agents', {
+  id: primaryId(),
+  name: text('name').notNull().unique(),
+  description: text('description').notNull().default(''),
+  active: boolean('active').notNull().default(true),
+  slackBotTokenSecretId: uuid('slack_bot_token_secret_id').references(() => secrets.id, {
+    onDelete: 'set null',
+  }),
+  slackAppTokenSecretId: uuid('slack_app_token_secret_id').references(() => secrets.id, {
+    onDelete: 'set null',
+  }),
+  createdAt: createdAt(),
+  updatedAt: updatedAt(),
+});
+
+/** Las versiones no se modifican: cada guardado crea una fila nueva. La vigente es la mayor. */
+export const agentVersions = pgTable(
+  'agent_versions',
+  {
+    id: primaryId(),
+    agentId: uuid('agent_id')
+      .notNull()
+      .references(() => agents.id, { onDelete: 'cascade' }),
+    version: integer('version').notNull(),
+    engine: engineEnum('engine').notNull(),
+    model: text('model').notNull(),
+    rolePrompt: text('role_prompt').notNull(),
+    maxDurationSeconds: integer('max_duration_seconds').notNull(),
+    maxTurns: integer('max_turns').notNull(),
+    createdByUserId: uuid('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('agent_versions_agent_version_unique').on(t.agentId, t.version),
+    // Destino de la clave foránea compuesta de runs.
+    unique('agent_versions_agent_id_id_unique').on(t.agentId, t.id),
+    check('agent_versions_version_positive', sql`${t.version} > 0`),
+    check('agent_versions_max_duration_positive', sql`${t.maxDurationSeconds} > 0`),
+    check('agent_versions_max_turns_positive', sql`${t.maxTurns} > 0`),
+  ],
+);
+
+export const agentVersionSkills = pgTable(
+  'agent_version_skills',
+  {
+    agentVersionId: uuid('agent_version_id')
+      .notNull()
+      .references(() => agentVersions.id, { onDelete: 'cascade' }),
+    skillId: uuid('skill_id')
+      .notNull()
+      .references(() => skills.id, { onDelete: 'restrict' }),
+    /** Versión fijada. `null` significa "la última al crear la ejecución". */
+    skillVersionId: uuid('skill_version_id'),
+  },
+  (t) => [
+    primaryKey({ columns: [t.agentVersionId, t.skillId] }),
+    // Si se fija una versión, tiene que ser de esa misma skill.
+    foreignKey({
+      name: 'agent_version_skills_skill_version_fk',
+      columns: [t.skillId, t.skillVersionId],
+      foreignColumns: [skillVersions.skillId, skillVersions.id],
+    }).onDelete('restrict'),
+  ],
+);

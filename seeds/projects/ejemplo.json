@@ -1,0 +1,7 @@
+{
+  "name": "ejemplo",
+  "repoUrl": "https://github.com/octocat/Hello-World.git",
+  "defaultBranch": "master",
+  "defaultEngine": "claude",
+  "allowedNetworkHosts": []
+}
