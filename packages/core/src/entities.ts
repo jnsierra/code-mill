@@ -220,8 +220,18 @@ export const flowRunStepSchema = z.object({
   input: json.nullable(),
   output: json.nullable(),
   error: z.string().nullable(),
-  /** Cuándo se publicó en el hilo lo que este paso tenía que decir (una entrega o su fallo). */
+  /**
+   * Cuándo se publicó en el hilo lo que este paso tenía que decir: una entrega, su fallo o, en
+   * una Pregunta, cómo se cerró.
+   */
   slackReportedAt: date.nullable(),
+  /** Pregunta: hasta cuándo espera la respuesta. */
+  waitingUntil: date.nullable(),
+  /** Pregunta: cuándo se publicó en el hilo, y el mensaje de Slack que lleva los botones. */
+  slackAskedAt: date.nullable(),
+  slackMessageTs: z.string().nullable(),
+  /** Pregunta: usuario de Slack que respondió. `null` si venció o se cerró sin respuesta. */
+  answeredBySlackUserId: z.string().nullable(),
   createdAt: date,
   updatedAt: date,
   finishedAt: date.nullable(),

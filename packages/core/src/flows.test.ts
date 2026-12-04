@@ -764,7 +764,7 @@ describe('lo que necesita el motor', () => {
     const problems = flowExecutionProblems(definitionOf(complete()));
     expect(problems.every((problem) => problem.code === 'not_runnable')).toBe(true);
     expect(problems.map((problem) => problem.step).sort()).toEqual(
-      ['entregar-video', 'grabar', 'preguntar', 'revisar'].sort(),
+      ['entregar-video', 'grabar', 'revisar'].sort(),
     );
     // De las entregas, solo la de archivos sigue sin poder ejecutarse.
     expect(problems.find((problem) => problem.step === 'entregar-video')).toMatchObject({

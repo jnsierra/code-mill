@@ -12,6 +12,7 @@ import {
   flowReachability,
   isTerminalFlowRunStatus,
   isTerminalRunStatus,
+  questionStepInputSchema,
   renderFlowText,
   selectFlowStepInputs,
   shortIdOf,
@@ -25,11 +26,14 @@ import {
   type FlowRunStatus,
   type FlowStep,
   type FlowStepStatus,
+  type QuestionOption,
+  type QuestionStepInput,
+  type QuestionStepOutput,
   type RunOrigin,
   type RunStatus,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { asc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
@@ -114,6 +118,39 @@ async function closeStep(
     ...(row.runId === null ? {} : { runId: row.runId }),
     ...(error === null ? {} : { error }),
   });
+}
+
+/**
+ * Cierra una Pregunta solo si sigue abierta. La actualización es condicional: quien llega
+ * primero (una respuesta, el vencimiento o una cancelación) la cierra, y los demás no cuentan.
+ */
+async function closeQuestion(
+  tx: DbOrTx,
+  row: StepRow,
+  status: Exclude<FlowStepStatus, 'running'>,
+  result: { output?: QuestionStepOutput; error?: string; answeredBy?: string } = {},
+  detail: Record<string, unknown> = {},
+): Promise<StepRow | null> {
+  const error = status === 'succeeded' ? null : (result.error ?? null);
+  const [closed] = await tx
+    .update(flowRunSteps)
+    .set({
+      status,
+      output: result.output ?? null,
+      error,
+      answeredBySlackUserId: result.answeredBy ?? null,
+      finishedAt: new Date(),
+    })
+    .where(and(eq(flowRunSteps.id, row.id), eq(flowRunSteps.status, 'running')))
+    .returning();
+  if (!closed) return null;
+  await addEvent(tx, row.flowRunId, 'step', {
+    step: row.stepKey,
+    status,
+    ...(error === null ? {} : { error }),
+    ...detail,
+  });
+  return closed;
 }
 
 // ---------- Crear ----------
@@ -313,6 +350,87 @@ export async function requestFlowCancel(
   });
 }
 
+// ---------- Responder una pregunta ----------
+
+export interface QuestionAnswer {
+  /** La fila del paso Pregunta. */
+  stepId: string;
+  /** Valor de la opción elegida. Solo se compara con las opciones de la pregunta. */
+  value: string;
+  /** Usuario de Slack que respondió. Que esté permitido en el proyecto lo comprueba quien llama. */
+  slackUserId: string;
+  via: 'button' | 'text';
+}
+
+export interface AcceptedAnswer {
+  step: FlowRunStepRow;
+  option: QuestionOption;
+}
+
+export type FlowRunStepRow = StepRow;
+
+/**
+ * Acepta la respuesta a una Pregunta abierta, o devuelve `null` si ya no se puede: la pregunta
+ * se respondió, venció o se cerró, el flujo ya no la espera, o el valor no es una de sus
+ * opciones. Regla 7: la actualización es condicional sobre el paso, así que de dos respuestas
+ * casi simultáneas solo cuenta la primera. La respuesta queda en la bitácora del flujo (regla 8)
+ * y como salida del paso.
+ */
+export async function answerFlowQuestion(
+  db: Db,
+  answer: QuestionAnswer,
+  now = new Date(),
+): Promise<AcceptedAnswer | null> {
+  const accepted = await db.transaction(async (tx) => {
+    const [found] = await tx.select().from(flowRunSteps).where(eq(flowRunSteps.id, answer.stepId));
+    if (found?.type !== 'question') return null;
+    const input = questionStepInputSchema.safeParse(found.input);
+    const option = input.success
+      ? input.data.options.find((candidate) => candidate.value === answer.value)
+      : undefined;
+    if (option === undefined) return null;
+    const output: QuestionStepOutput = { respuesta: option.value, via: answer.via };
+    const [step] = await tx
+      .update(flowRunSteps)
+      .set({
+        status: 'succeeded',
+        output,
+        error: null,
+        answeredBySlackUserId: answer.slackUserId,
+        finishedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(flowRunSteps.id, found.id),
+          eq(flowRunSteps.status, 'running'),
+          gt(flowRunSteps.waitingUntil, now),
+          // Un flujo que se está cancelando o ya cerró no espera respuestas.
+          sql`exists (select 1 from flow_runs fr where fr.id = "flow_run_steps"."flow_run_id" and fr.status in ('running', 'waiting_answer'))`,
+        ),
+      )
+      .returning();
+    if (!step) return null;
+    await addEvent(tx, step.flowRunId, 'step', {
+      step: step.stepKey,
+      status: 'succeeded',
+      answer: option.value,
+      label: option.label,
+      via: answer.via,
+      slackUser: answer.slackUserId,
+    });
+    return { step, option };
+  });
+  if (accepted !== null) {
+    try {
+      // Para que el flujo siga sin esperar al sondeo.
+      await advanceFlowRun(db, accepted.step.flowRunId, now);
+    } catch {
+      // La respuesta ya quedó guardada: el sondeo del motor reintenta y deja el error en el log.
+    }
+  }
+  return accepted;
+}
+
 // ---------- El motor ----------
 
 const usd = (value: number): string => `US$ ${value.toFixed(2)}`;
@@ -347,11 +465,18 @@ async function refreshCost(tx: DbOrTx, flowRun: FlowRunRow): Promise<FlowRunRow>
 }
 
 /** Por qué un paso dejó sin terminar bien al flujo. También es el aviso que va al hilo. */
-export function stepFailure(row: Pick<StepRow, 'status' | 'stepKey' | 'error'>): string {
+export function stepFailure(row: Pick<StepRow, 'status' | 'stepKey' | 'error' | 'type'>): string {
+  if (row.type === 'question' && row.status === 'timed_out') return questionExpired(row);
   return row.status === 'timed_out'
     ? `El paso "${row.stepKey}" superó su tiempo máximo`
     : `El paso "${row.stepKey}" falló: ${row.error ?? 'sin detalle'}`;
 }
+
+const questionExpired = (row: Pick<StepRow, 'stepKey'>): string =>
+  `La pregunta "${row.stepKey}" venció sin respuesta`;
+
+const isOpenQuestion = (row: StepRow): boolean =>
+  row.status === 'running' && row.type === 'question' && row.runId === null;
 
 /** Pide cancelar la ejecución de un paso. `true` si ya quedó cerrada (estaba en cola). */
 async function cancelStepRun(
@@ -454,6 +579,56 @@ async function runDelivery(
   });
 }
 
+/** Tope del texto de una Pregunta: el de un bloque de texto de Slack. */
+const MAX_QUESTION_CHARS = 2900;
+
+/**
+ * Un paso Pregunta: deja la pregunta abierta, con su texto ya armado y hasta cuándo espera. No
+ * habla con Slack: quien publica los avisos (`slack/notifier.ts`) la lleva al hilo con sus
+ * botones, y la respuesta entra por `answerFlowQuestion`. Sin hilo no hay a quién preguntar.
+ */
+async function startQuestion(
+  tx: DbOrTx,
+  flowRun: FlowRunRow,
+  step: Extract<FlowStep, { type: 'question' }>,
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+  now: Date,
+): Promise<void> {
+  let text = renderFlowText(step.config.text, outputs, escapeSlackText);
+  if (text.length > MAX_QUESTION_CHARS) text = `${text.slice(0, MAX_QUESTION_CHARS)}…`;
+  const input: QuestionStepInput = {
+    text,
+    options: step.config.options.map((option) => ({ value: option.value, label: option.label })),
+    ...(step.config.defaultOption === undefined
+      ? {}
+      : { defaultOption: step.config.defaultOption }),
+  };
+  const waitingUntil = new Date(now.getTime() + step.config.timeoutSeconds * 1000);
+  const [row] = await tx
+    .insert(flowRunSteps)
+    .values({
+      flowRunId: flowRun.id,
+      stepKey: step.key,
+      type: step.type,
+      input: { ...input },
+      waitingUntil,
+    })
+    .returning();
+  if (!row) throw new Error('no se pudo registrar el paso');
+  if (flowRun.slackThreadTs === null) {
+    await closeStep(tx, row, 'failed', {
+      error:
+        'No hay un hilo de Slack donde preguntar: este flujo no se lanzó desde Slack, y una pregunta solo se responde allí',
+    });
+    return;
+  }
+  await addEvent(tx, flowRun.id, 'step', {
+    step: step.key,
+    status: 'running',
+    waitingUntil: waitingUntil.toISOString(),
+  });
+}
+
 /** Un paso Agente: una ejecución normal, con la versión que quedó registrada en el flujo. */
 async function startAgentStep(
   tx: Tx,
@@ -538,6 +713,26 @@ async function advance(
     // 1. Pasos cuya ejecución ya terminó.
     let collected = false;
     for (const row of rows) {
+      if (isOpenQuestion(row)) {
+        // Una pregunta la cierra su respuesta (`answerFlowQuestion`); aquí, solo su vencimiento.
+        if (row.waitingUntil !== null && now.getTime() < row.waitingUntil.getTime()) continue;
+        const input = questionStepInputSchema.safeParse(row.input);
+        const fallback = input.success ? input.data.defaultOption : undefined;
+        if (fallback === undefined) {
+          await closeQuestion(tx, row, 'timed_out', { error: 'Nadie respondió a tiempo' });
+        } else {
+          await closeQuestion(
+            tx,
+            row,
+            'succeeded',
+            { output: { respuesta: fallback, via: 'default' } },
+            { answer: fallback, via: 'default' },
+          );
+        }
+        // Si una respuesta llegó antes, el cierre no contó: la vuelta siguiente lee de nuevo.
+        collected = true;
+        continue;
+      }
       if (row.status !== 'running' || row.runId === null) continue;
       const [run] = await tx
         .select({ status: runs.status, error: runs.error, output: runs.output })
@@ -555,8 +750,14 @@ async function advance(
     flowRun = await refreshCost(tx, flowRun);
 
     const active = rows.filter((row) => row.status === 'running');
-    const failed = rows.find((row) => row.status === 'failed' || row.status === 'timed_out');
+    // Una pregunta que venció sin opción por defecto no es un fallo: el flujo vence con ella.
+    const expired = rows.find((row) => row.type === 'question' && row.status === 'timed_out');
+    const failed =
+      rows.find(
+        (row) => row !== expired && (row.status === 'failed' || row.status === 'timed_out'),
+      ) ?? (flowRun.status === 'cancelling' ? expired : undefined);
     const cancelled = rows.find((row) => row.status === 'cancelled');
+    const onlyQuestions = active.length > 0 && active.every(isOpenQuestion);
 
     // 2. ¿Hay que cerrar el flujo? Solo se cierra cuando ya no queda ninguna ejecución viva.
     let closing: { to: FlowRunStatus; error: string | null; reason: string } | null = null;
@@ -573,6 +774,12 @@ async function advance(
         error: 'El flujo superó su tiempo máximo',
         reason: 'el flujo superó su tiempo máximo',
       };
+    } else if (expired) {
+      closing = {
+        to: 'timed_out',
+        error: questionExpired(expired),
+        reason: 'una pregunta venció sin respuesta',
+      };
     } else if (cancelled) {
       // Alguien canceló la ejecución de un paso por su cuenta: equivale a cancelar el flujo.
       flowRun = await transitionFlow(tx, flowRun, 'cancelling', {
@@ -580,12 +787,29 @@ async function advance(
       });
       continue;
     }
+    // El flujo deja de esperar respuestas en cuanto hay otra cosa que hacer. De la espera solo
+    // se sale hacia `running`, a cancelar o a vencer.
+    if (
+      flowRun.status === 'waiting_answer' &&
+      closing?.to !== 'timed_out' &&
+      (closing !== null || !onlyQuestions)
+    ) {
+      flowRun = await transitionFlow(tx, flowRun, 'running', {
+        reason: closing?.reason ?? 'la pregunta se cerró',
+      });
+    }
     if (closing !== null) {
       if (active.length === 0) {
         return transitionFlow(tx, flowRun, closing.to, { error: closing.error });
       }
       let closedNow = false;
       for (const row of active) {
+        if (isOpenQuestion(row)) {
+          // Una pregunta abierta se cierra aquí mismo: no hay runner que esperar.
+          await closeQuestion(tx, row, 'cancelled', {}, { reason: closing.reason });
+          closedNow = true;
+          continue;
+        }
         closedNow = (await cancelStepRun(tx, row, closing.reason, actorUserId)) || closedNow;
       }
       if (closedNow) continue;
@@ -643,6 +867,9 @@ async function advance(
       } else if (step.type === 'delivery') {
         await runDelivery(tx, flowRun, step, outputs);
         started = true;
+      } else if (step.type === 'question') {
+        await startQuestion(tx, flowRun, step, outputs, now);
+        started = true;
       } else {
         // `createFlowRun` ya los rechaza; esto cubre una versión guardada antes de esa regla.
         const [row] = await tx
@@ -657,7 +884,13 @@ async function advance(
       }
     }
     if (started) continue;
-    if (active.length > 0) return flowRun;
+    if (active.length > 0) {
+      // Lo único en marcha son preguntas abiertas: el flujo espera una respuesta.
+      if (onlyQuestions && flowRun.status === 'running') {
+        return transitionFlow(tx, flowRun, 'waiting_answer');
+      }
+      return flowRun;
+    }
     if (blockedByCost) {
       const error = `El flujo llegó a su tope de costo (${usd(flowRun.costUsd ?? 0)} de ${usd(flowRun.maxCostUsd ?? 0)}) y no arrancó más pasos`;
       return transitionFlow(tx, flowRun, 'failed', { error });

@@ -464,6 +464,7 @@ export function flowReachability(definition: FlowDefinition): Map<string, Set<st
 export const RUNNABLE_FLOW_STEP_TYPES = [
   'agent',
   'condition',
+  'question',
   'delivery',
 ] as const satisfies readonly FlowStepType[];
 

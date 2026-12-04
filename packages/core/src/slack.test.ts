@@ -89,11 +89,17 @@ describe('buildSlackManifest', () => {
       display_information: { name: string };
       features: { bot_user: { display_name: string } };
       oauth_config: { scopes: { bot: string[] } };
-      settings: { socket_mode_enabled: boolean; event_subscriptions: { bot_events: string[] } };
+      settings: {
+        socket_mode_enabled: boolean;
+        interactivity: { is_enabled: boolean };
+        event_subscriptions: { bot_events: string[] };
+      };
     };
     expect(manifest.display_information.name).toBe('agente-fabric');
     expect(manifest.features.bot_user.display_name).toBe('agente-fabric');
     expect(manifest.settings.socket_mode_enabled).toBe(true);
+    // Los botones de una pregunta necesitan la interactividad; con Socket Mode, sin URL.
+    expect(manifest.settings.interactivity).toEqual({ is_enabled: true });
     expect(manifest.oauth_config.scopes.bot).toEqual(
       expect.arrayContaining(['app_mentions:read', 'chat:write', 'files:write', 'reactions:write']),
     );

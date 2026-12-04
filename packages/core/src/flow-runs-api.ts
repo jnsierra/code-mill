@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema } from './enums.js';
 import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
-import { FLOW_STEP_TYPES, flowProblemSchema } from './flows.js';
+import { FLOW_STEP_TYPES, QUESTION_OUTPUT_FIELD, flowProblemSchema } from './flows.js';
 import { runStatusSchema } from './run-status.js';
 
 /*
@@ -72,6 +72,9 @@ export const flowRunStepViewSchema = z.object({
   /** Su salida estructurada; en una Condición, el valor comparado y la rama tomada. */
   output: z.record(z.string(), z.unknown()).nullable(),
   error: z.string().nullable(),
+  /** Pregunta: hasta cuándo espera, y el usuario de Slack que respondió. */
+  waitingUntil: z.coerce.date().nullable(),
+  answeredBySlackUserId: z.string().nullable(),
   startedAt: z.coerce.date().nullable(),
   finishedAt: z.coerce.date().nullable(),
 });
@@ -102,6 +105,51 @@ export const conditionStepOutputSchema = z.object({
   next: z.array(z.string()),
 });
 export type ConditionStepOutput = z.infer<typeof conditionStepOutputSchema>;
+
+/** Una opción de una Pregunta: el valor fijo que deja como respuesta y lo que dice su botón. */
+export const questionOptionSchema = z.object({ value: z.string(), label: z.string() });
+export type QuestionOption = z.infer<typeof questionOptionSchema>;
+
+/**
+ * Lo que una Pregunta guarda al abrirse (`flow_run_steps.input`): el texto ya armado, con los
+ * campos de otros pasos insertados como dato, y las opciones.
+ */
+export const questionStepInputSchema = z.object({
+  text: z.string(),
+  options: z.array(questionOptionSchema),
+  /** Valor que se toma si nadie responde a tiempo. */
+  defaultOption: z.string().optional(),
+});
+export type QuestionStepInput = z.infer<typeof questionStepInputSchema>;
+
+/** Cómo se respondió una Pregunta: con un botón, con un texto en el hilo o por vencimiento. */
+export const QUESTION_ANSWER_SOURCES = ['button', 'text', 'default'] as const;
+export type QuestionAnswerSource = (typeof QUESTION_ANSWER_SOURCES)[number];
+
+/** Salida de una Pregunta: el valor de la opción elegida y cómo llegó. */
+export const questionStepOutputSchema = z.object({
+  [QUESTION_OUTPUT_FIELD]: z.string(),
+  via: z.enum(QUESTION_ANSWER_SOURCES).optional(),
+});
+export type QuestionStepOutput = z.infer<typeof questionStepOutputSchema>;
+
+/**
+ * La opción que un texto escrito en el hilo elige, o `null`. No se interpreta nada: el texto
+ * solo se compara con el valor y con la etiqueta de cada opción, sin distinguir mayúsculas ni
+ * los espacios de los extremos. Si coincide con más de una opción, no elige ninguna.
+ */
+export function matchQuestionOption(
+  options: readonly QuestionOption[],
+  text: string,
+): QuestionOption | null {
+  const wanted = text.trim().toLowerCase();
+  if (wanted === '') return null;
+  const matches = options.filter(
+    (option) =>
+      option.value.trim().toLowerCase() === wanted || option.label.trim().toLowerCase() === wanted,
+  );
+  return matches.length === 1 ? (matches[0] ?? null) : null;
+}
 
 /** Lo que recibiría el agente de un paso si el flujo corriera ahora. */
 export const flowStepPreviewResponseSchema = z.object({

@@ -1,6 +1,6 @@
-import type { SlackThreadMessage } from '@code-mill/core';
+import type { FlowRunDetailResponse, SlackThreadMessage } from '@code-mill/core';
 import { schema } from '@code-mill/db';
-import { and, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -9,19 +9,36 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { advanceFlowRuns, createFlowRun } from './flows/service.js';
 import { HttpError } from './http-error.js';
 import { ArtifactStore } from './runs/artifacts.js';
-import type { SlackApi, SlackEnvelope, SlackPost } from './slack/api.js';
-import { handleSlackEvent, type SlackHandlerContext } from './slack/handler.js';
+import type {
+  SlackAction,
+  SlackApi,
+  SlackBlocksPost,
+  SlackEnvelope,
+  SlackMessageUpdate,
+  SlackPost,
+} from './slack/api.js';
+import { handleSlackAction, handleSlackEvent, type SlackHandlerContext } from './slack/handler.js';
 import { SlackManager, type SlackConnect, type SlackConnectOptions } from './slack/manager.js';
 import {
   reportFinishedFlowRuns,
   reportFinishedRuns,
   reportFlowSteps,
+  reportOpenQuestions,
   reportToSlack,
   type NotifierContext,
 } from './slack/notifier.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
-const { auditLog, flowRunSteps, flowRuns, runArtifacts, runners, runs, slackEvents } = schema;
+const {
+  auditLog,
+  flowRunEvents,
+  flowRunSteps,
+  flowRuns,
+  runArtifacts,
+  runners,
+  runs,
+  slackEvents,
+} = schema;
 
 const BOT = 'U0AGENTE01';
 const CHANNEL = 'C0C9LQHURJS';
@@ -52,8 +69,13 @@ class FakeSlack implements SlackApi {
   reactions: string[] = [];
   uploads: { filename: string; content: string }[] = [];
   thread: SlackThreadMessage[] = [];
+  /** Mensajes con bloques (preguntas), con el `ts` que se les dio. */
+  blockPosts: (SlackBlocksPost & { ts: string })[] = [];
+  updates: SlackMessageUpdate[] = [];
   failReactions = false;
   failPosts = 0;
+  failBlocks = 0;
+  failUpdates = 0;
 
   postMessage(post: SlackPost): Promise<void> {
     if (this.failPosts > 0) {
@@ -61,6 +83,23 @@ class FakeSlack implements SlackApi {
       return Promise.reject(new Error('channel_not_found'));
     }
     this.posts.push(post);
+    return Promise.resolve();
+  }
+  postBlocks(post: SlackBlocksPost): Promise<{ ts: string }> {
+    if (this.failBlocks > 0) {
+      this.failBlocks -= 1;
+      return Promise.reject(new Error('channel_not_found'));
+    }
+    const ts = `1796322000.00${String(this.blockPosts.length + 1).padStart(4, '0')}`;
+    this.blockPosts.push({ ...post, ts });
+    return Promise.resolve({ ts });
+  }
+  updateMessage(update: SlackMessageUpdate): Promise<void> {
+    if (this.failUpdates > 0) {
+      this.failUpdates -= 1;
+      return Promise.reject(new Error('message_not_found'));
+    }
+    this.updates.push(update);
     return Promise.resolve();
   }
   addReaction(_channel: string, ts: string, name: string): Promise<void> {
@@ -1263,6 +1302,809 @@ describe('flujos desde Slack', () => {
     expect(slack.posts).toEqual([]);
     expect(delivered.every((row) => row.slackReportedAt === null)).toBe(true);
   });
+
+  describe('preguntas con botones', () => {
+    const LATER = 11 * 60 * 1000;
+
+    /** Clasifica, pregunta y sigue por la rama de la respuesta: un agente o una entrega. */
+    const askFlow = (question: Record<string, unknown> = {}) => ({
+      steps: [
+        {
+          key: 'clasificar',
+          type: 'agent',
+          config: {
+            agent: 'paso-de-fondo',
+            output: {
+              type: 'object',
+              properties: { resumen: { type: 'string' } },
+              required: ['resumen'],
+            },
+          },
+          next: ['preguntar'],
+        },
+        {
+          key: 'preguntar',
+          type: 'question',
+          config: {
+            text: '¿Sigo con *{{clasificar.resumen}}*?',
+            options: [
+              { value: 'si', label: 'Sí, sigue' },
+              { value: 'no', label: 'No' },
+            ],
+            timeoutSeconds: 600,
+            ...question,
+          },
+          next: ['decidir'],
+        },
+        {
+          key: 'decidir',
+          type: 'condition',
+          config: {
+            step: 'preguntar',
+            field: 'respuesta',
+            branches: [
+              { values: ['si'], next: ['hacer'] },
+              { values: ['no'], next: ['avisar'] },
+            ],
+          },
+        },
+        { key: 'hacer', type: 'agent', config: { agent: 'paso-de-fondo' } },
+        {
+          key: 'avisar',
+          type: 'delivery',
+          config: { kind: 'text', text: 'No sigo (respuesta: {{preguntar.respuesta}}).' },
+        },
+      ],
+    });
+
+    const stepRow = async (key = 'preguntar') => {
+      const [row] = await ctx.database.db
+        .select()
+        .from(flowRunSteps)
+        .where(eq(flowRunSteps.stepKey, key));
+      if (!row) throw new Error(`el paso ${key} no tiene fila`);
+      return row;
+    };
+    /** Los pasos que ya tienen fila, por orden alfabético. */
+    const stepKeys = async () =>
+      (await ctx.database.db.select({ key: flowRunSteps.stepKey }).from(flowRunSteps))
+        .map((row) => row.key)
+        .sort();
+    const flowStatus = async () => (await threadFlows())[0]?.status;
+
+    /** Lanza el flujo desde Slack y lo lleva hasta la pregunta, ya publicada en el hilo. */
+    async function ask(question: Record<string, unknown> = {}, publish = true): Promise<string> {
+      await assignFlow(agentId, askFlow(question));
+      const flowRunId = await mentionFlow();
+      await workStep('succeeded', { output: JSON.stringify({ resumen: 'arreglar <!here>' }) });
+      slack.posts = [];
+      if (publish) await reportToSlack(notifier());
+      return flowRunId;
+    }
+
+    /** La pulsación de un botón del mensaje publicado. */
+    function press(value: string, changes: Partial<SlackAction> = {}, context = handler()) {
+      const message = slack.blockPosts[0];
+      if (!message) throw new Error('la pregunta no se publicó');
+      const actions = message.blocks[1] as { block_id: string };
+      return handleSlackAction(context, {
+        userId: USER,
+        channel: CHANNEL,
+        messageTs: message.ts,
+        blockId: actions.block_id,
+        actionId: 'cm_answer_0',
+        value,
+        ...changes,
+      });
+    }
+
+    const answerEvents = async (flowRunId: string) =>
+      (
+        await ctx.database.db
+          .select()
+          .from(flowRunEvents)
+          .where(eq(flowRunEvents.flowRunId, flowRunId))
+          .orderBy(asc(flowRunEvents.id))
+      )
+        .map((event) => event.payload)
+        .filter((payload) => payload.step === 'preguntar');
+
+    it('publica la pregunta con un botón por opción y el flujo queda esperando', async () => {
+      const before = Date.now();
+      const flowRunId = await ask({}, false);
+      expect(await flowStatus()).toBe('waiting_answer');
+      const open = await stepRow();
+      expect(open).toMatchObject({
+        type: 'question',
+        status: 'running',
+        runId: null,
+        slackAskedAt: null,
+        slackMessageTs: null,
+        // Lo que dejó el agente entra como dato: no puede mencionar a nadie.
+        input: {
+          text: '¿Sigo con *arreglar &lt;!here&gt;*?',
+          options: [
+            { value: 'si', label: 'Sí, sigue' },
+            { value: 'no', label: 'No' },
+          ],
+        },
+      });
+      const wait = (open.waitingUntil?.getTime() ?? 0) - before;
+      expect(wait).toBeGreaterThanOrEqual(600_000 - 1000);
+      expect(wait).toBeLessThan(600_000 + 60_000);
+
+      expect(await reportOpenQuestions(notifier())).toBe(1);
+      expect(slack.posts).toEqual([]);
+      expect(slack.blockPosts).toHaveLength(1);
+      expect(slack.blockPosts[0]).toMatchObject({
+        channel: CHANNEL,
+        threadTs: THREAD,
+        text: '¿Sigo con *arreglar &lt;!here&gt;*?',
+        blocks: [
+          {
+            type: 'section',
+            text: { type: 'mrkdwn', text: '¿Sigo con *arreglar &lt;!here&gt;*?' },
+          },
+          {
+            type: 'actions',
+            block_id: `cm_question:${open.id}`,
+            elements: [
+              {
+                type: 'button',
+                action_id: 'cm_answer_0',
+                text: { type: 'plain_text', text: 'Sí, sigue', emoji: true },
+                value: 'si',
+              },
+              {
+                type: 'button',
+                action_id: 'cm_answer_1',
+                text: { type: 'plain_text', text: 'No', emoji: true },
+                value: 'no',
+              },
+            ],
+          },
+        ],
+      });
+      const asked = await stepRow();
+      expect(asked.slackMessageTs).toBe(slack.blockPosts[0]?.ts);
+      expect(asked.slackAskedAt).not.toBeNull();
+
+      // Otra pasada no la repite, y el motor no la toca mientras no venza.
+      await reportToSlack(notifier());
+      await advanceFlowRuns(ctx.database.db);
+      expect(slack.blockPosts).toHaveLength(1);
+      expect(await flowStatus()).toBe('waiting_answer');
+      expect(await stepKeys()).toEqual(['clasificar', 'preguntar']);
+
+      // La vista del flujo tiene la pregunta y hasta cuándo espera.
+      const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+      const view = detail
+        .json<FlowRunDetailResponse>()
+        .steps.find((step) => step.key === 'preguntar');
+      expect(view).toMatchObject({ status: 'running', answeredBySlackUserId: null });
+      expect(new Date(view?.waitingUntil ?? 0).getTime()).toBe(open.waitingUntil?.getTime());
+
+      // Con la pregunta abierta, lo que no es una opción no cuenta: ni lanza ni responde.
+      const chat = await handleSlackEvent(handler(), envelope(reply, { text: 'no sé, quizás' }));
+      expect(chat).toEqual({ result: 'flow_busy', flowRunId });
+      const again = await handleSlackEvent(
+        handler(),
+        envelope(reply, { type: 'app_mention', text: `<@${BOT}> otra cosa` }, 'Ev0OTRA00002'),
+      );
+      expect(again).toEqual({ result: 'flow_busy', flowRunId });
+      expect((await stepRow()).status).toBe('running');
+    });
+
+    it('alguien permitido pulsa un botón y el flujo sigue por esa rama', async () => {
+      const flowRunId = await ask();
+      const outcome = await press('si');
+      expect(outcome).toEqual({ result: 'answered', flowRunId, step: 'preguntar', answer: 'si' });
+
+      const answered = await stepRow();
+      expect(answered).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'si', via: 'button' },
+        answeredBySlackUserId: USER,
+      });
+      // Siguió sin esperar al sondeo, por la rama de "si": corre el agente, no la entrega.
+      expect(await flowStatus()).toBe('running');
+      expect(await stepKeys()).toEqual(['clasificar', 'decidir', 'hacer', 'preguntar']);
+      expect((await stepRow('decidir')).output).toMatchObject({ value: 'si', next: ['hacer'] });
+
+      // El mensaje dice qué se eligió y quién, ya sin botones. No hace falta otro aviso.
+      expect(slack.posts).toEqual([]);
+      expect(slack.updates).toHaveLength(1);
+      expect(slack.updates[0]).toMatchObject({
+        channel: CHANNEL,
+        ts: slack.blockPosts[0]?.ts,
+        blocks: [
+          { type: 'section', text: { text: '¿Sigo con *arreglar &lt;!here&gt;*?' } },
+          {
+            type: 'context',
+            elements: [{ type: 'mrkdwn', text: `✅ *Sí, sigue* · respondió <@${USER}>` }],
+          },
+        ],
+      });
+      expect(JSON.stringify(slack.updates[0]?.blocks)).not.toContain('button');
+      await reportToSlack(notifier());
+      expect(slack.updates).toHaveLength(1);
+
+      // La respuesta queda en la bitácora del flujo, con quién la dio.
+      expect(await answerEvents(flowRunId)).toEqual([
+        expect.objectContaining({ status: 'running', waitingUntil: expect.any(String) as string }),
+        {
+          step: 'preguntar',
+          status: 'succeeded',
+          answer: 'si',
+          label: 'Sí, sigue',
+          via: 'button',
+          slackUser: USER,
+        },
+      ]);
+      const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+      expect(
+        detail.json<FlowRunDetailResponse>().steps.find((step) => step.key === 'preguntar'),
+      ).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'si' },
+        answeredBySlackUserId: USER,
+      });
+
+      await workStep();
+      expect(await flowStatus()).toBe('succeeded');
+      await reportToSlack(notifier());
+      expect(slack.posts).toHaveLength(1);
+      expect(slack.posts[0]?.text).toContain('⚙️ Flujo terminado');
+    });
+
+    it('un texto en el hilo idéntico a una opción también responde', async () => {
+      const flowRunId = await ask();
+      // La etiqueta, con otras mayúsculas y espacios: sigue siendo solo una comparación.
+      const outcome = await handleSlackEvent(handler(), envelope(reply, { text: '  NO ' }));
+      expect(outcome).toEqual({ result: 'answered', flowRunId, step: 'preguntar', answer: 'no' });
+      expect(await stepRow()).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'no', via: 'text' },
+        answeredBySlackUserId: USER,
+      });
+      // Rama de "no": la entrega, que cierra el flujo. La respuesta sirve como dato.
+      expect(await stepKeys()).toEqual(['avisar', 'clasificar', 'decidir', 'preguntar']);
+      expect(await flowStatus()).toBe('succeeded');
+      expect(slack.updates).toHaveLength(1);
+      expect(slack.updates[0]?.text).toContain(`✅ *No* · respondió <@${USER}>`);
+      await reportToSlack(notifier());
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        'No sigo (respuesta: no).',
+        expect.stringContaining('⚙️ Flujo terminado') as string,
+      ]);
+      expect(await ctx.database.db.select().from(runs)).toHaveLength(1);
+    });
+
+    it('también vale el texto con mención, y por el valor de la opción', async () => {
+      const flowRunId = await ask();
+      const text = `<@${BOT}> si`;
+      const asMessage = await handleSlackEvent(
+        handler(),
+        envelope(reply, { text }, 'Ev0MENSAJE03'),
+      );
+      const asMention = await handleSlackEvent(
+        handler(),
+        envelope(reply, { type: 'app_mention', text }, 'Ev0MENCION03'),
+      );
+      expect(asMessage).toEqual({ result: 'ignored', reason: 'handled_as_mention' });
+      expect(asMention).toEqual({
+        result: 'answered',
+        flowRunId,
+        step: 'preguntar',
+        answer: 'si',
+      });
+      expect(slack.posts).toEqual([]);
+    });
+
+    it('un usuario no permitido no puede responder, ni con el botón ni con texto', async () => {
+      await ask();
+      const pressed = await press('si', { userId: 'U0EXTRANA1' });
+      expect(pressed).toEqual({ result: 'ignored', reason: 'user_not_allowed' });
+      const written = await handleSlackEvent(
+        handler(),
+        envelope(reply, { text: 'si', user: 'U0EXTRANA1' }, 'Ev0EXTRANA02'),
+      );
+      expect(written).toEqual({ result: 'ignored', reason: 'user_not_allowed' });
+
+      expect((await stepRow()).status).toBe('running');
+      expect(await flowStatus()).toBe('waiting_answer');
+      expect(slack.updates).toEqual([]);
+      expect(slack.posts).toEqual([]);
+      // La pregunta sigue abierta para quien sí puede.
+      expect((await press('si')).result).toBe('answered');
+    });
+
+    it('dos pulsaciones casi simultáneas cuentan como una', async () => {
+      const flowRunId = await ask();
+      const outcomes = await Promise.all([press('si'), press('no'), press('si')]);
+      const answered = outcomes.filter((outcome) => outcome.result === 'answered');
+      expect(answered).toHaveLength(1);
+      expect(outcomes.filter((outcome) => outcome.result === 'answer_rejected')).toHaveLength(2);
+
+      const winner = answered[0] as { answer: string };
+      expect((await stepRow()).output).toMatchObject({ respuesta: winner.answer });
+      const events = await answerEvents(flowRunId);
+      expect(events.filter((payload) => payload.status === 'succeeded')).toHaveLength(1);
+      // El flujo tomó una sola rama.
+      await advanceFlowRuns(ctx.database.db);
+      const keys = await stepKeys();
+      expect(keys).toHaveLength(4);
+      expect(keys).toContain(winner.answer === 'si' ? 'hacer' : 'avisar');
+
+      // Una pulsación tardía tampoco cuenta, ni un texto.
+      expect(await press(winner.answer === 'si' ? 'no' : 'si')).toEqual({
+        result: 'answer_rejected',
+        flowRunId,
+      });
+      expect((await stepRow()).output).toMatchObject({ respuesta: winner.answer });
+    });
+
+    it('un botón y un texto a la vez: solo uno responde', async () => {
+      await ask();
+      const outcomes = await Promise.all([
+        press('si'),
+        handleSlackEvent(handler(), envelope(reply, { text: 'no' })),
+      ]);
+      // Quien pierde llega con la pregunta ya cerrada: no cuenta, ni lanza nada.
+      const results = outcomes.map((outcome) => outcome.result);
+      expect(results.filter((result) => result === 'answered')).toHaveLength(1);
+      expect(
+        results.filter((result) => result === 'answer_rejected' || result === 'flow_busy'),
+      ).toHaveLength(1);
+      expect(await threadFlows()).toHaveLength(1);
+      expect((await stepRow()).status).toBe('succeeded');
+    });
+
+    it('al vencer toma la opción por defecto y lo avisa en el hilo', async () => {
+      const flowRunId = await ask({ defaultOption: 'no' });
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + LATER));
+
+      expect(await stepRow()).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'no', via: 'default' },
+        answeredBySlackUserId: null,
+      });
+      expect(await stepKeys()).toEqual(['avisar', 'clasificar', 'decidir', 'preguntar']);
+      expect(await flowStatus()).toBe('succeeded');
+      expect(await answerEvents(flowRunId)).toContainEqual({
+        step: 'preguntar',
+        status: 'succeeded',
+        answer: 'no',
+        via: 'default',
+      });
+
+      await reportToSlack(notifier());
+      expect(slack.updates).toHaveLength(1);
+      expect(slack.updates[0]?.text).toContain(
+        '⏱️ Nadie respondió a tiempo. Se tomó la opción por defecto: *No*',
+      );
+      expect(JSON.stringify(slack.updates[0]?.blocks)).not.toContain('button');
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        '⚙️ Nadie respondió la pregunta a tiempo. Sigo con la opción por defecto: "No".',
+        'No sigo (respuesta: no).',
+        expect.stringContaining('⚙️ Flujo terminado') as string,
+      ]);
+      // Un botón pulsado después ya no cuenta.
+      expect((await press('si')).result).toBe('answer_rejected');
+    });
+
+    it('sin opción por defecto, al vencer el flujo queda timed_out y lo avisa', async () => {
+      const flowRunId = await ask();
+      // Antes de tiempo no pasa nada.
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + 9 * 60 * 1000));
+      expect(await flowStatus()).toBe('waiting_answer');
+
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + LATER));
+      expect(await stepRow()).toMatchObject({
+        status: 'timed_out',
+        output: null,
+        error: 'Nadie respondió a tiempo',
+      });
+      expect((await threadFlows())[0]).toMatchObject({
+        status: 'timed_out',
+        error: 'La pregunta "preguntar" venció sin respuesta',
+      });
+      expect(await stepKeys()).toEqual(['clasificar', 'preguntar']);
+
+      await reportToSlack(notifier());
+      expect(slack.updates).toHaveLength(1);
+      expect(slack.updates[0]?.text).toContain('⏱️ Venció sin respuesta');
+      // El motivo se dice una vez: el final no lo repite.
+      expect(slack.posts).toHaveLength(2);
+      expect(slack.posts[0]?.text).toBe('⚙️ La pregunta "preguntar" venció sin respuesta.');
+      expect(slack.posts[1]?.text).toMatch(
+        new RegExp(
+          `^⚙️ Flujo: tiempo agotado · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`,
+        ),
+      );
+      expect(await press('si')).toEqual({ result: 'answer_rejected', flowRunId });
+      expect(await flowStatus()).toBe('timed_out');
+    });
+
+    it('una respuesta que llega con el plazo ya cumplido no cuenta, aunque el motor no haya pasado', async () => {
+      await ask();
+      await ctx.database.db
+        .update(flowRunSteps)
+        .set({ waitingUntil: new Date(Date.now() - 1000) })
+        .where(eq(flowRunSteps.stepKey, 'preguntar'));
+      expect((await press('si')).result).toBe('answer_rejected');
+      expect((await stepRow()).status).toBe('running');
+    });
+
+    it('cancelar con una pregunta abierta la cierra', async () => {
+      const flowRunId = await ask();
+      const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'cancelar' }));
+      expect(outcome).toEqual({ result: 'flow_cancel_requested', flowRunId });
+      // No hay sandbox que esperar: el flujo queda cancelado en el acto.
+      expect(await flowStatus()).toBe('cancelled');
+      expect(await stepRow()).toMatchObject({ status: 'cancelled', output: null });
+
+      await reportToSlack(notifier());
+      expect(slack.updates).toHaveLength(1);
+      expect(slack.updates[0]?.text).toContain('Pregunta cerrada sin respuesta');
+      expect(JSON.stringify(slack.updates[0]?.blocks)).not.toContain('button');
+      expect(slack.posts).toHaveLength(1);
+      expect(slack.posts[0]?.text).toContain('⚙️ Flujo cancelado');
+
+      expect(await press('si')).toEqual({ result: 'answer_rejected', flowRunId });
+      expect(await stepKeys()).toEqual(['clasificar', 'preguntar']);
+    });
+
+    it('cancelar desde el panel también la cierra', async () => {
+      const flowRunId = await ask();
+      const response = await admin.request({
+        method: 'POST',
+        url: `/api/flow-runs/${flowRunId}/cancel`,
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      expect(await flowStatus()).toBe('cancelled');
+      expect((await stepRow()).status).toBe('cancelled');
+      expect((await press('si')).result).toBe('answer_rejected');
+    });
+
+    it('si el flujo supera su tiempo con la pregunta abierta, la cierra y vence', async () => {
+      await ask({ timeoutSeconds: 7 * 24 * 60 * 60 });
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + 2 * 24 * 60 * 60 * 1000));
+      expect((await threadFlows())[0]).toMatchObject({
+        status: 'timed_out',
+        error: 'El flujo superó su tiempo máximo',
+      });
+      expect((await stepRow()).status).toBe('cancelled');
+    });
+
+    it('si una opción se llama "Cancelar", escribirla responde la pregunta y no cancela el flujo', async () => {
+      const flowRunId = await ask({
+        options: [
+          { value: 'si', label: 'Seguir' },
+          { value: 'no', label: 'Cancelar' },
+        ],
+      });
+      const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'cancelar' }));
+      expect(outcome).toEqual({ result: 'answered', flowRunId, step: 'preguntar', answer: 'no' });
+      expect(await flowStatus()).toBe('succeeded');
+    });
+
+    it('solo vale el botón de esa pregunta, en su canal, por su agente y con una de sus opciones', async () => {
+      const flowRunId = await ask();
+      const open = await stepRow();
+      expect(await press('si', { blockId: 'otra-cosa' })).toEqual({
+        result: 'ignored',
+        reason: 'not_a_question',
+      });
+      expect(await press('si', { blockId: `cm_question:${randomUUID()}` })).toEqual({
+        result: 'ignored',
+        reason: 'unknown_question',
+      });
+      // El paso existe, pero no es una pregunta.
+      const other = await stepRow('clasificar');
+      expect(await press('si', { blockId: `cm_question:${other.id}` })).toEqual({
+        result: 'ignored',
+        reason: 'unknown_question',
+      });
+      expect(await press('si', { channel: 'C0OTROCANAL' })).toEqual({
+        result: 'ignored',
+        reason: 'unknown_question',
+      });
+      // La app de otro agente no responde por este.
+      expect(await press('si', {}, fabric())).toEqual({
+        result: 'ignored',
+        reason: 'unknown_question',
+      });
+      // El valor solo se compara con las opciones guardadas.
+      expect(await press('quizas')).toEqual({ result: 'answer_rejected', flowRunId });
+      expect(await press('SI')).toEqual({ result: 'answer_rejected', flowRunId });
+
+      expect(await stepRow()).toMatchObject({ id: open.id, status: 'running' });
+      expect(slack.updates).toEqual([]);
+      expect((await press('si')).result).toBe('answered');
+    });
+
+    it('la respuesta sin mención llega a la pregunta aunque otro agente haya atendido el hilo después', async () => {
+      const flowRunId = await ask();
+      // El otro agente atiende el mismo hilo con una ejecución suelta.
+      const other = await handleSlackEvent(
+        fabric(),
+        envelope(
+          reply,
+          { type: 'app_mention', text: `<@${FABRIC_BOT}> y tú mira esto` },
+          'Ev0FABRIC001',
+        ),
+      );
+      expect(other.result).toBe('created');
+      // La respuesta sin mención es para la pregunta de este agente; el otro no la toma.
+      const forOther = await handleSlackEvent(
+        fabric(),
+        envelope(reply, { text: 'no' }, 'Ev0FABRIC002'),
+      );
+      expect(forOther.result).toBe('busy');
+      const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'no' }));
+      expect(outcome).toEqual({ result: 'answered', flowRunId, step: 'preguntar', answer: 'no' });
+    });
+
+    it('si Slack falla al publicar la pregunta, lo reintenta; respondida antes por texto, lo dice aparte', async () => {
+      const flowRunId = await ask({}, false);
+      slack.failBlocks = 1;
+      expect(await reportOpenQuestions(notifier())).toBe(0);
+      expect(slack.blockPosts).toEqual([]);
+      expect((await stepRow()).slackAskedAt).toBeNull();
+      // Sin tokens tampoco se da por publicada.
+      expect(await reportOpenQuestions(notifier(null))).toBe(0);
+      expect((await stepRow()).slackAskedAt).toBeNull();
+
+      // Alguien que vio la pregunta en el panel la responde por texto antes de que salga.
+      const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'no' }));
+      expect(outcome).toEqual({ result: 'answered', flowRunId, step: 'preguntar', answer: 'no' });
+      expect(slack.updates).toEqual([]);
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        `⚙️ Respuesta registrada: "No" (<@${USER}>).`,
+      ]);
+      // Ya cerrada, no se publica con botones.
+      await reportToSlack(notifier());
+      expect(slack.blockPosts).toEqual([]);
+    });
+
+    it('si Slack falla al actualizar el mensaje o al avisar, no se pierde el cierre', async () => {
+      await ask({ defaultOption: 'no' });
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + LATER));
+      // El aviso falla: se reintenta en la pasada siguiente, y la entrega espera su turno.
+      slack.failPosts = 1;
+      await reportFlowSteps(notifier());
+      expect(slack.posts).toEqual([]);
+      expect((await stepRow()).slackReportedAt).toBeNull();
+      await reportToSlack(notifier());
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        '⚙️ Nadie respondió la pregunta a tiempo. Sigo con la opción por defecto: "No".',
+        'No sigo (respuesta: no).',
+        expect.stringContaining('⚙️ Flujo terminado') as string,
+      ]);
+    });
+
+    it('si el mensaje ya no se puede actualizar, el cierre sale como aviso', async () => {
+      await ask();
+      slack.failUpdates = 1;
+      expect((await press('si')).result).toBe('answered');
+      expect(slack.updates).toEqual([]);
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        `⚙️ Respuesta registrada: "Sí, sigue" (<@${USER}>).`,
+      ]);
+      expect((await stepRow()).slackReportedAt).not.toBeNull();
+    });
+
+    it('una pregunta espera a que salga la entrega anterior del hilo', async () => {
+      await assignFlow(agentId, {
+        steps: [
+          {
+            key: 'avisar',
+            type: 'delivery',
+            config: { kind: 'text', text: 'Antes de seguir:' },
+            next: ['preguntar'],
+          },
+          {
+            key: 'preguntar',
+            type: 'question',
+            config: {
+              text: '¿Sigo?',
+              options: [
+                { value: 'si', label: 'Sí' },
+                { value: 'no', label: 'No' },
+              ],
+              timeoutSeconds: 60,
+            },
+            next: ['hacer'],
+          },
+          { key: 'hacer', type: 'agent', config: { agent: 'paso-de-fondo' } },
+        ],
+      });
+      await mentionFlow();
+      slack.posts = [];
+      expect(await flowStatus()).toBe('waiting_answer');
+      expect(await reportOpenQuestions(notifier())).toBe(0);
+      await reportToSlack(notifier());
+      expect(slack.posts.map((post) => post.text)).toEqual(['Antes de seguir:']);
+      expect(slack.blockPosts).toHaveLength(1);
+      // Con la respuesta arranca el agente, sin importar cuál fue.
+      expect((await press('no')).result).toBe('answered');
+      expect(await ctx.database.db.select().from(runs)).toHaveLength(1);
+    });
+
+    describe('con otro paso en paralelo', () => {
+      const question = {
+        key: 'preguntar',
+        type: 'question',
+        config: {
+          text: '¿Sigo?',
+          options: [
+            { value: 'si', label: 'Sí' },
+            { value: 'no', label: 'No' },
+          ],
+          timeoutSeconds: 600,
+        },
+        next: ['fin'],
+      };
+      const parallelFlow = {
+        steps: [
+          {
+            key: 'clasificar',
+            type: 'agent',
+            config: { agent: 'paso-de-fondo' },
+            next: ['preguntar', 'mirar'],
+          },
+          question,
+          { key: 'mirar', type: 'agent', config: { agent: 'paso-de-fondo' }, next: ['fin'] },
+          {
+            key: 'fin',
+            type: 'delivery',
+            config: { kind: 'text', text: 'Respuesta: {{preguntar.respuesta}}' },
+          },
+        ],
+      };
+
+      it('el flujo solo queda esperando respuesta cuando lo único en marcha es la pregunta', async () => {
+        await assignFlow(agentId, parallelFlow);
+        await mentionFlow();
+        await workStep();
+        // La pregunta está abierta, pero también corre un agente.
+        expect((await stepRow()).status).toBe('running');
+        expect(await flowStatus()).toBe('running');
+        await reportToSlack(notifier());
+        expect(slack.blockPosts).toHaveLength(1);
+
+        await workStep();
+        expect(await flowStatus()).toBe('waiting_answer');
+        // El paso al que llegan los dos caminos espera la respuesta.
+        expect(await stepKeys()).toEqual(['clasificar', 'mirar', 'preguntar']);
+
+        expect((await press('si')).result).toBe('answered');
+        expect(await flowStatus()).toBe('succeeded');
+        expect((await stepRow('fin')).output).toMatchObject({ text: 'Respuesta: si' });
+      });
+
+      it('respondida con el agente todavía en marcha, el flujo sigue corriendo y termina después', async () => {
+        await assignFlow(agentId, parallelFlow);
+        await mentionFlow();
+        await workStep();
+        await reportToSlack(notifier());
+        expect((await press('no')).result).toBe('answered');
+        expect(await flowStatus()).toBe('running');
+        expect(await stepKeys()).toEqual(['clasificar', 'mirar', 'preguntar']);
+        await workStep();
+        expect(await flowStatus()).toBe('succeeded');
+        expect((await stepRow('fin')).output).toMatchObject({ text: 'Respuesta: no' });
+      });
+
+      it('si la pregunta vence sin opción por defecto, cancela el paso en marcha y el flujo vence', async () => {
+        await assignFlow(agentId, parallelFlow);
+        await mentionFlow();
+        await workStep();
+        await advanceFlowRuns(ctx.database.db, new Date(Date.now() + LATER));
+        expect((await stepRow()).status).toBe('timed_out');
+        expect((await stepRow('mirar')).status).toBe('cancelled');
+        expect((await threadFlows())[0]).toMatchObject({
+          status: 'timed_out',
+          error: 'La pregunta "preguntar" venció sin respuesta',
+        });
+        const stepRuns = await ctx.database.db.select().from(runs);
+        expect(stepRuns.map((run) => run.status).sort()).toEqual(['cancelled', 'succeeded']);
+      });
+
+      it('si el otro paso falla, la pregunta se cierra y el flujo falla', async () => {
+        await assignFlow(agentId, parallelFlow);
+        const flowRunId = await mentionFlow();
+        await workStep();
+        await reportToSlack(notifier());
+        await workStep('failed', { error: 'se rompió' });
+        expect((await stepRow()).status).toBe('cancelled');
+        expect((await threadFlows())[0]).toMatchObject({
+          status: 'failed',
+          error: 'El paso "mirar" falló: se rompió',
+        });
+        expect(await press('si')).toEqual({ result: 'answer_rejected', flowRunId });
+        // El botón pulsado tarde deja el mensaje sin botones.
+        expect(slack.updates).toHaveLength(1);
+        expect(slack.updates[0]?.text).toContain('Pregunta cerrada sin respuesta');
+      });
+
+      it('dos preguntas abiertas: al fallar lo que sigue a una, la otra se cierra y el flujo falla', async () => {
+        await assignFlow(agentId, {
+          steps: [
+            {
+              key: 'clasificar',
+              type: 'agent',
+              config: { agent: 'paso-de-fondo' },
+              next: ['preguntar', 'otra'],
+            },
+            { ...question, next: ['decidir'] },
+            { ...question, key: 'otra', next: ['fin'] },
+            {
+              key: 'decidir',
+              type: 'condition',
+              config: {
+                step: 'preguntar',
+                field: 'respuesta',
+                branches: [{ values: ['si'], next: ['fin'] }],
+              },
+            },
+            { key: 'fin', type: 'delivery', config: { kind: 'text', text: 'Listo.' } },
+          ],
+        });
+        await mentionFlow();
+        await workStep();
+        expect(await flowStatus()).toBe('waiting_answer');
+        // "no" no tiene rama en la condición: ese paso falla con la otra pregunta aún abierta.
+        const first = await stepRow();
+        const outcome = await handleSlackAction(handler(), {
+          userId: USER,
+          channel: CHANNEL,
+          messageTs: '1796322000.000001',
+          blockId: `cm_question:${first.id}`,
+          actionId: 'cm_answer_1',
+          value: 'no',
+        });
+        expect(outcome.result).toBe('answered');
+        expect((await stepRow('otra')).status).toBe('cancelled');
+        const [flowRun] = await threadFlows();
+        expect(flowRun?.status).toBe('failed');
+        expect(flowRun?.error).toMatch(/^El paso "decidir" falló/);
+      });
+    });
+
+    it('un flujo lanzado desde el panel no tiene dónde preguntar: el paso falla con ese motivo', async () => {
+      await assignFlow(agentId, askFlow());
+      const flowRun = await createFlowRun(ctx.database.db, {
+        agentId,
+        projectId,
+        instruction: 'desde el panel',
+        origin: 'panel',
+        requestedByUserId: null,
+      });
+      await workStep('succeeded', { output: JSON.stringify({ resumen: 'algo' }) });
+      const [after] = await ctx.database.db
+        .select()
+        .from(flowRuns)
+        .where(eq(flowRuns.id, flowRun.id));
+      expect(after).toMatchObject({ status: 'failed' });
+      expect(after?.error).toMatch(/^El paso "preguntar" falló: No hay un hilo de Slack/);
+      await reportToSlack(notifier());
+      expect(slack.blockPosts).toEqual([]);
+      expect(slack.posts).toEqual([]);
+    });
+
+    it('la base exige hasta cuándo espera una pregunta abierta', async () => {
+      const flowRunId = await ask();
+      await expect(
+        ctx.database.db.insert(flowRunSteps).values({
+          flowRunId,
+          stepKey: 'otra',
+          type: 'question',
+        }),
+      ).rejects.toThrow();
+    });
+  });
 });
 
 describe('gestor de listeners', () => {
@@ -1426,6 +2268,36 @@ describe('gestor de listeners', () => {
     open()[0]?.options.onEvent(envelope(mention));
     await expect.poll(threadRuns).toHaveLength(1);
     await expect.poll(() => slack.posts.length).toBe(1);
+  });
+
+  it('la pulsación de un botón recibida por el listener llega al manejador', async () => {
+    const seen: object[] = [];
+    await manager?.stop();
+    manager = new SlackManager({
+      db: ctx.database.db,
+      secretsKey,
+      artifacts: new ArtifactStore(tmpdir()),
+      panelUrl: PANEL,
+      connect,
+      createApi: () => slack,
+      log: { ...quiet, info: (data) => seen.push(data) },
+      retryMs: 0,
+    });
+    await assignTokens();
+    await manager.sync();
+    open()[0]?.options.onAction({
+      userId: USER,
+      channel: CHANNEL,
+      messageTs: '1796322000.000001',
+      blockId: 'cm_question:no-es-un-id',
+      actionId: 'cm_answer_0',
+      value: 'si',
+    });
+    await expect
+      .poll(() => seen)
+      .toContainEqual(
+        expect.objectContaining({ slackUser: USER, result: 'ignored', reason: 'not_a_question' }),
+      );
   });
 
   it('refleja la reconexión y, al detenerse, cierra todo', async () => {

@@ -9,7 +9,8 @@ import { z } from 'zod';
  * - `cancelling`: se pidió cancelar; falta que termine la ejecución activa.
  * - `succeeded`, `failed`, `cancelled`, `timed_out`: finales.
  *
- * El motor todavía no usa las dos esperas: llegan con los pasos Pregunta y Grabación.
+ * `waiting_answer` lo usa el paso Pregunta: el flujo queda así mientras lo único en marcha sean
+ * preguntas abiertas. `waiting_emulator` llega con el paso Grabación.
  */
 export const FLOW_RUN_STATUSES = [
   'running',

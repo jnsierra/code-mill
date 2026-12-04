@@ -21,7 +21,7 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | 14 | [14-flujos-datos.md](14-flujos-datos.md) | Flujos versionados, validación y editor JSON provisional | Terminada, falta prueba manual |
 | 15 | [15-motor-flujos.md](15-motor-flujos.md) | Motor con pasos Agente y Condición, salida estructurada y vista en el panel | Terminada, falta prueba manual |
 | 16 | [16-flujos-slack.md](16-flujos-slack.md) | Flujos desde Slack y Entrega de texto y de branch | Terminada, falta prueba manual |
-| 17 | [17-pregunta.md](17-pregunta.md) | Pregunta con botones | Pendiente |
+| 17 | [17-pregunta.md](17-pregunta.md) | Pregunta con botones | Terminada, falta prueba manual |
 | 18 | [18-revision.md](18-revision.md) | Revisión con vueltas y máximo | Pendiente |
 | 19 | [19-entrega-archivos.md](19-entrega-archivos.md) | Archivos entre pasos y Entrega de archivos al hilo | Pendiente |
 | 20 | [20-grabacion-base.md](20-grabacion-base.md) | Grabación en el host sobre el branch base | Pendiente |

@@ -4,8 +4,13 @@ import { createHash } from 'node:crypto';
 import { and, eq, isNotNull, lt } from 'drizzle-orm';
 import type { ArtifactStore } from '../runs/artifacts.js';
 import { readSecretValue } from '../secrets/store.js';
-import type { SlackApi, SlackEnvelope } from './api.js';
-import { handleSlackEvent } from './handler.js';
+import type { SlackAction, SlackApi, SlackEnvelope } from './api.js';
+import {
+  handleSlackAction,
+  handleSlackEvent,
+  type SlackHandlerContext,
+  type SlackOutcome,
+} from './handler.js';
 import { reportToSlack } from './notifier.js';
 
 const { agents, slackEvents } = schema;
@@ -16,6 +21,8 @@ export interface SlackConnectOptions {
   appToken: string;
   /** Un evento recibido. `botUserId` es el usuario del bot de esta app. */
   onEvent: (envelope: SlackEnvelope) => void;
+  /** La pulsación de un botón de una pregunta. */
+  onAction: (action: SlackAction) => void;
   /** Cambios de la conexión después de establecerla. */
   onState: (state: 'connected' | 'reconnecting') => void;
 }
@@ -212,34 +219,43 @@ export class SlackManager {
     const entry: Entry = { fingerprint, handle: null, status: blank('connecting'), failedAt: null };
     this.entries.set(agentId, entry);
     const isCurrent = () => this.entries.get(agentId) === entry;
+    /** Atiende algo que llegó de Slack con la conexión vigente y deja el resultado en el log. */
+    const handle = (
+      what: 'evento' | 'acción',
+      detail: object,
+      run: (context: SlackHandlerContext) => Promise<SlackOutcome>,
+    ) => {
+      const current = entry.handle;
+      if (!isCurrent() || !current) return;
+      run({
+        db: this.options.db,
+        api: current.api,
+        agentId,
+        botUserId: current.botUserId,
+        panelUrl: this.options.panelUrl,
+        log,
+      })
+        .then((outcome) => {
+          log.info({ agent: agentName, ...detail, ...outcome }, `slack: ${what}`);
+        })
+        .catch((error: unknown) => {
+          log.error({ err: error, agent: agentName }, `slack: falló el manejo de: ${what}`);
+        });
+    };
     try {
-      const handle = await this.options.connect({
+      const connection = await this.options.connect({
         agentName,
         botToken,
         appToken,
         onEvent: (envelope) => {
-          const current = entry.handle;
-          if (!isCurrent() || !current) return;
-          handleSlackEvent(
-            {
-              db: this.options.db,
-              api: current.api,
-              agentId,
-              botUserId: current.botUserId,
-              panelUrl: this.options.panelUrl,
-              log,
-            },
-            envelope,
-          )
-            .then((outcome) => {
-              log.info(
-                { agent: agentName, eventId: envelope.eventId, ...outcome },
-                'slack: evento',
-              );
-            })
-            .catch((error: unknown) => {
-              log.error({ err: error, agent: agentName }, 'slack: falló el manejo de un evento');
-            });
+          handle('evento', { eventId: envelope.eventId }, (context) =>
+            handleSlackEvent(context, envelope),
+          );
+        },
+        onAction: (action) => {
+          handle('acción', { slackUser: action.userId }, (context) =>
+            handleSlackAction(context, action),
+          );
         },
         onState: (state) => {
           if (isCurrent() && entry.status.state !== state) {
@@ -247,16 +263,16 @@ export class SlackManager {
           }
         },
       });
-      entry.handle = handle;
+      entry.handle = connection;
       entry.status = {
         state: 'connected',
         error: null,
-        team: handle.team,
-        botUserId: handle.botUserId,
-        botName: handle.botName,
+        team: connection.team,
+        botUserId: connection.botUserId,
+        botName: connection.botName,
         since: new Date(),
       };
-      log.info({ agent: agentName, team: handle.team }, 'slack: listener conectado');
+      log.info({ agent: agentName, team: connection.team }, 'slack: listener conectado');
     } catch (error) {
       entry.failedAt = Date.now();
       entry.status = { ...blank('error'), error: describeError(error) };

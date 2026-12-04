@@ -3,15 +3,21 @@ import {
   TERMINAL_FLOW_RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
   escapeSlackText,
+  questionStepInputSchema,
   type FlowRun,
   type Run,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
 import { stepFailure } from '../flows/service.js';
 import type { ArtifactStore } from '../runs/artifacts.js';
 import type { SlackApi } from './api.js';
 import { flowRunUrl, runUrl } from './handler.js';
+import {
+  openQuestionBlocks,
+  reflectClosedQuestion,
+  updateClosedQuestionMessage,
+} from './questions.js';
 
 const { flowRunSteps, flowRuns, runArtifacts, runEvents, runs } = schema;
 
@@ -166,10 +172,14 @@ export async function reportFinishedRuns(context: NotifierContext): Promise<numb
 
 // ---------- Flujos ----------
 
-/** Lo que un paso tiene que decir en el hilo: una entrega hecha o un paso que falló. */
+/**
+ * Lo que un paso tiene que decir en el hilo: una entrega hecha, un paso que falló o una
+ * pregunta que se cerró (respondida, vencida o cancelada).
+ */
 const stepHasNotice = or(
   and(eq(flowRunSteps.type, 'delivery'), eq(flowRunSteps.status, 'succeeded')),
-  inArray(flowRunSteps.status, ['failed', 'timed_out']),
+  and(ne(flowRunSteps.type, 'question'), inArray(flowRunSteps.status, ['failed', 'timed_out'])),
+  and(eq(flowRunSteps.type, 'question'), ne(flowRunSteps.status, 'running')),
 );
 
 const pendingStepNotice = (since: Date) =>
@@ -177,7 +187,8 @@ const pendingStepNotice = (since: Date) =>
 
 /**
  * Publica en el hilo de cada flujo nacido en Slack lo que sus pasos dejaron por decir: el texto
- * de cada Entrega y el aviso de cada paso que falló, con su nombre. Va en el orden en que
+ * de cada Entrega, el aviso de cada paso que falló, con su nombre, y el cierre de cada pregunta
+ * (su mensaje pierde los botones y dice qué se eligió y quién). Va en el orden en que
  * terminaron; si Slack falla con uno, los siguientes de ese flujo esperan a la otra pasada.
  * Devuelve cuántos publicó.
  */
@@ -209,6 +220,11 @@ export async function reportFlowSteps(context: NotifierContext): Promise<number>
       stuck.add(step.flowRunId); // sin tokens: se reintenta mientras dure la ventana
       continue;
     }
+    if (step.type === 'question') {
+      if (await reflectClosedQuestion(context, api, step, { channel, threadTs })) reported += 1;
+      else stuck.add(step.flowRunId);
+      continue;
+    }
     let text: string;
     if (step.status === 'succeeded') {
       const delivered = (step.output as { text?: unknown } | null)?.text;
@@ -237,6 +253,96 @@ export async function reportFlowSteps(context: NotifierContext): Promise<number>
         .set({ slackReportedAt: null })
         .where(eq(flowRunSteps.id, step.id));
       stuck.add(step.flowRunId);
+    }
+  }
+  return reported;
+}
+
+/**
+ * Publica en su hilo las preguntas abiertas que aún no salieron, con un botón por opción, y
+ * guarda qué mensaje es para poder actualizarlo al cerrarla. Espera a que haya salido lo que los
+ * pasos anteriores tenían que decir. Devuelve cuántas publicó.
+ */
+export async function reportOpenQuestions(context: NotifierContext): Promise<number> {
+  const since = new Date(Date.now() - REPORT_WINDOW_MS);
+  const pending = await context.db
+    .select({
+      step: flowRunSteps,
+      agentId: flowRuns.agentId,
+      channel: flowRuns.slackChannelId,
+      threadTs: flowRuns.slackThreadTs,
+    })
+    .from(flowRunSteps)
+    .innerJoin(flowRuns, eq(flowRuns.id, flowRunSteps.flowRunId))
+    .where(
+      and(
+        isNotNull(flowRuns.slackThreadTs),
+        eq(flowRunSteps.type, 'question'),
+        eq(flowRunSteps.status, 'running'),
+        isNull(flowRunSteps.slackAskedAt),
+      ),
+    )
+    .orderBy(asc(flowRunSteps.createdAt), asc(flowRunSteps.id))
+    .limit(20);
+
+  let reported = 0;
+  for (const { step, agentId, channel, threadTs } of pending) {
+    if (channel === null || threadTs === null) continue;
+    const input = questionStepInputSchema.safeParse(step.input);
+    if (!input.success) continue; // el motor siempre la guarda con esta forma
+    const [earlier] = await context.db
+      .select({ id: flowRunSteps.id })
+      .from(flowRunSteps)
+      .where(and(eq(flowRunSteps.flowRunId, step.flowRunId), pendingStepNotice(since)))
+      .limit(1);
+    if (earlier) continue;
+    const api = await context.apiFor(agentId);
+    if (!api) continue; // sin tokens: se reintenta mientras la pregunta siga abierta
+    // Se marca antes de publicar: si dos pasadas coinciden, solo una publica.
+    const [claimed] = await context.db
+      .update(flowRunSteps)
+      .set({ slackAskedAt: new Date() })
+      .where(
+        and(
+          eq(flowRunSteps.id, step.id),
+          eq(flowRunSteps.status, 'running'),
+          isNull(flowRunSteps.slackAskedAt),
+        ),
+      )
+      .returning({ id: flowRunSteps.id });
+    if (!claimed) continue;
+    try {
+      const { ts } = await api.postBlocks({
+        channel,
+        threadTs,
+        text: input.data.text,
+        blocks: openQuestionBlocks(step.id, input.data),
+      });
+      const [saved] = await context.db
+        .update(flowRunSteps)
+        .set({ slackMessageTs: ts })
+        .where(eq(flowRunSteps.id, step.id))
+        .returning();
+      reported += 1;
+      // Si la respondieron por texto mientras se publicaba y su cierre ya se avisó, el mensaje
+      // recién publicado no puede quedarse con los botones.
+      if (saved && saved.status !== 'running' && saved.slackReportedAt !== null) {
+        await updateClosedQuestionMessage(api, saved, channel, ts).catch((error: unknown) => {
+          context.log.warn(
+            { err: error, flowRunId: step.flowRunId, step: step.stepKey },
+            'slack: no se pudo actualizar el mensaje de una pregunta',
+          );
+        });
+      }
+    } catch (error) {
+      context.log.warn(
+        { err: error, flowRunId: step.flowRunId, step: step.stepKey },
+        'slack: no se pudo publicar una pregunta',
+      );
+      await context.db
+        .update(flowRunSteps)
+        .set({ slackAskedAt: null })
+        .where(eq(flowRunSteps.id, step.id));
     }
   }
   return reported;
@@ -343,9 +449,13 @@ export async function reportFinishedFlowRuns(context: NotifierContext): Promise<
   return reported;
 }
 
-/** Una pasada completa: finales de ejecuciones sueltas, avisos de pasos y finales de flujos. */
+/**
+ * Una pasada completa: finales de ejecuciones sueltas, avisos de pasos, preguntas abiertas y
+ * finales de flujos.
+ */
 export async function reportToSlack(context: NotifierContext): Promise<void> {
   await reportFinishedRuns(context);
   await reportFlowSteps(context);
+  await reportOpenQuestions(context);
   await reportFinishedFlowRuns(context);
 }

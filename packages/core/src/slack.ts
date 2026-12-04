@@ -15,7 +15,7 @@ export const SLACK_STATUS_PREFIX = '⚙️';
 export const SLACK_ACK_REACTION = 'eyes';
 
 /** Slack escapa estos tres caracteres en el texto de los mensajes. */
-function unescapeSlack(text: string): string {
+export function unescapeSlackText(text: string): string {
   return text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 }
 
@@ -29,7 +29,7 @@ export function escapeSlackText(text: string): string {
 
 /** Texto de un mensaje sin la mención al propio agente. */
 export function slackRequestText(text: string, botUserId: string): string {
-  return unescapeSlack(text.replaceAll(`<@${botUserId}>`, ' '))
+  return unescapeSlackText(text.replaceAll(`<@${botUserId}>`, ' '))
     .replace(/[ \t]+/g, ' ')
     .trim();
 }
@@ -149,7 +149,8 @@ export function buildSlackManifest(agentName: string): Record<string, unknown> {
     oauth_config: { scopes: { bot: [...SLACK_BOT_SCOPES] } },
     settings: {
       event_subscriptions: { bot_events: [...SLACK_BOT_EVENTS] },
-      interactivity: { is_enabled: false },
+      // Los botones de un paso Pregunta. Con Socket Mode no hace falta una URL.
+      interactivity: { is_enabled: true },
       org_deploy_enabled: false,
       socket_mode_enabled: true,
       token_rotation_enabled: false,

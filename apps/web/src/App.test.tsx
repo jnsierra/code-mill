@@ -597,6 +597,8 @@ describe('App', () => {
       input: null,
       output: null,
       error: null,
+      waitingUntil: null,
+      answeredBySlackUserId: null,
       startedAt: null,
       finishedAt: null,
       ...changes,
@@ -714,6 +716,129 @@ describe('App', () => {
       );
       expect(done).not.toContain('Cancelar flujo');
       expect(done).toContain('Terminado');
+    });
+
+    describe('paso Pregunta', () => {
+      const question = (changes: object = {}) =>
+        step('preguntar', {
+          type: 'question',
+          agentName: null,
+          agentVersion: null,
+          repoAccess: null,
+          status: 'running',
+          input: {
+            text: '¿Sigo con *arreglar &lt;!here&gt;*?',
+            options: [
+              { value: 'si', label: 'Sí, sigue' },
+              { value: 'no', label: 'No' },
+            ],
+          },
+          // El reloj de la vista arranca al pintar: se deja margen para no depender del segundo.
+          waitingUntil: new Date(Date.now() + 2 * 3_600_000 + 30 * 60_000 + 30_000),
+          startedAt: now,
+          ...changes,
+        });
+      const view = (questionStep: object, changes: object = {}, log: object[] = events) =>
+        render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+          [
+            ['flow-runs', id],
+            { flowRun: { ...flowRun, ...changes }, steps: [questionStep], events: log },
+          ],
+        ]);
+
+      it('abierta: muestra la pregunta, las opciones y el tiempo que queda', () => {
+        const html = view(question(), { status: 'waiting_answer' });
+        expect(html).toContain('Esperando respuesta');
+        expect(html).toContain('Pregunta');
+        // El texto se guardó escapado para Slack; aquí se lee tal cual y React lo escapa.
+        expect(html).toContain('¿Sigo con *arreglar &lt;!here&gt;*?');
+        expect(html).toContain('Sí, sigue · No');
+        expect(html).toContain('Espera la respuesta en el hilo de Slack');
+        expect(html).toMatch(/quedan 2 h 30 min/);
+        expect(html).toContain('Si nadie responde, el flujo queda con el tiempo agotado.');
+        expect(html).not.toContain('Respuesta:');
+      });
+
+      it('abierta con opción por defecto, dice con cuál sigue; y vencido el plazo, que está venciendo', () => {
+        const html = view(
+          question({
+            input: {
+              text: '¿Sigo?',
+              options: [
+                { value: 'si', label: 'Sí, sigue' },
+                { value: 'no', label: 'No' },
+              ],
+              defaultOption: 'no',
+            },
+            waitingUntil: new Date(Date.now() - 5000),
+          }),
+          { status: 'waiting_answer' },
+        );
+        expect(html).toContain('Si nadie responde, sigue con &quot;No&quot;.');
+        expect(html).toContain('venciendo…');
+      });
+
+      it('respondida: muestra la respuesta, quién la dio y cómo; y queda en la bitácora', () => {
+        const html = view(
+          question({
+            status: 'succeeded',
+            output: { respuesta: 'si', via: 'button' },
+            answeredBySlackUserId: 'U0USUARIA1',
+            finishedAt: new Date(now.getTime() + 42_000),
+          }),
+          {},
+          [
+            {
+              id: 1,
+              type: 'step',
+              payload: {
+                step: 'preguntar',
+                status: 'running',
+                waitingUntil: '2026-07-01T10:10:00.000Z',
+              },
+              createdAt: now,
+            },
+            {
+              id: 2,
+              type: 'step',
+              payload: {
+                step: 'preguntar',
+                status: 'succeeded',
+                answer: 'si',
+                label: 'Sí, sigue',
+                via: 'button',
+                slackUser: 'U0USUARIA1',
+              },
+              createdAt: now,
+            },
+          ],
+        );
+        expect(html).toMatch(/Respuesta:.*<strong>Sí, sigue<\/strong>/s);
+        expect(html).toContain('Respondió U0USUARIA1 en Slack con un botón.');
+        expect(html).not.toContain('Espera la respuesta');
+        expect(html).toContain('espera respuesta hasta');
+        expect(html).toMatch(/respuesta <span class="mono">si<\/span>/);
+        expect(html).toContain('U0USUARIA1 en Slack');
+      });
+
+      it('por vencimiento: dice que se tomó la opción por defecto, o que venció', () => {
+        const byDefault = view(
+          question({ status: 'succeeded', output: { respuesta: 'no', via: 'default' } }),
+        );
+        expect(byDefault).toMatch(/Respuesta:.*<strong>No<\/strong>/s);
+        expect(byDefault).toContain('Nadie respondió a tiempo: se tomó la opción por defecto.');
+
+        const expired = view(question({ status: 'timed_out', error: 'Nadie respondió a tiempo' }), {
+          status: 'timed_out',
+          error: 'La pregunta "preguntar" venció sin respuesta',
+        });
+        expect(expired).toContain('Nadie respondió a tiempo');
+        expect(expired).toContain('La pregunta &quot;preguntar&quot; venció sin respuesta');
+        expect(expired).toContain('¿Sigo con');
+
+        const closed = view(question({ status: 'cancelled' }), { status: 'cancelled' });
+        expect(closed).toContain('Se cerró sin respuesta.');
+      });
     });
 
     it('un flujo fallido dice por qué, qué paso falló y cuáles no corrieron', () => {

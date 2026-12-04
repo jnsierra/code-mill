@@ -7,6 +7,9 @@ import {
   flowStepStatusSchema,
   flowRunStatusSchema,
   isTerminalFlowRunStatus,
+  questionStepInputSchema,
+  questionStepOutputSchema,
+  unescapeSlackText,
   type FlowRunEventView,
   type FlowRunStepView,
   type FlowRunSummary,
@@ -128,8 +131,61 @@ function json(value: unknown): string {
   return JSON.stringify(value, null, 2);
 }
 
+const ANSWER_SOURCE_TEXT = { button: 'con un botón', text: 'con un texto en el hilo' } as const;
+
+/** Una Pregunta: qué se preguntó, cuánto le queda mientras espera y qué se respondió. */
+function QuestionResult({ step, now }: { step: FlowRunStepView; now: number }) {
+  const input = questionStepInputSchema.safeParse(step.input);
+  if (!input.success) {
+    return step.error === null ? (
+      <span className="muted">—</span>
+    ) : (
+      <p className="bad-text">{step.error}</p>
+    );
+  }
+  const { text, options, defaultOption } = input.data;
+  const labelOf = (value: string) =>
+    options.find((option) => option.value === value)?.label ?? value;
+  const output = questionStepOutputSchema.safeParse(step.output);
+  const left = step.waitingUntil === null ? null : step.waitingUntil.getTime() - now;
+  return (
+    <div className="stack">
+      {/* El texto se guarda escapado para Slack; aquí se muestra tal cual, como texto. */}
+      <p>{unescapeSlackText(text)}</p>
+      <p className="muted">Opciones: {options.map((option) => option.label).join(' · ')}</p>
+      {step.status === 'running' && (
+        <p>
+          Espera la respuesta en el hilo de Slack
+          {left !== null && (left > 0 ? ` · quedan ${formatDuration(left)}` : ' · venciendo…')}
+          <span className="cell-sub">
+            {defaultOption === undefined
+              ? 'Si nadie responde, el flujo queda con el tiempo agotado.'
+              : `Si nadie responde, sigue con "${labelOf(defaultOption)}".`}
+          </span>
+        </p>
+      )}
+      {step.status === 'succeeded' && output.success && (
+        <p>
+          Respuesta: <strong>{labelOf(output.data.respuesta)}</strong>{' '}
+          <span className="mono muted">({output.data.respuesta})</span>
+          <span className="cell-sub">
+            {output.data.via === 'default'
+              ? 'Nadie respondió a tiempo: se tomó la opción por defecto.'
+              : `Respondió ${step.answeredBySlackUserId ?? 'alguien'} en Slack${
+                  output.data.via === undefined ? '' : ` ${ANSWER_SOURCE_TEXT[output.data.via]}`
+                }.`}
+          </span>
+        </p>
+      )}
+      {step.status === 'cancelled' && <p className="muted">Se cerró sin respuesta.</p>}
+      {step.error !== null && <p className="bad-text">{step.error}</p>}
+    </div>
+  );
+}
+
 /** Lo que dejó un paso: su salida estructurada o, en una Condición, por dónde siguió. */
-function StepResult({ step }: { step: FlowRunStepView }) {
+function StepResult({ step, now }: { step: FlowRunStepView; now: number }) {
+  if (step.type === 'question') return <QuestionResult step={step} now={now} />;
   if (step.error !== null) return <p className="bad-text">{step.error}</p>;
   if (step.type === 'condition') {
     const taken = conditionStepOutputSchema.safeParse(step.output);
@@ -161,8 +217,13 @@ function StepResult({ step }: { step: FlowRunStepView }) {
   );
 }
 
-export function FlowRunSteps(props: { steps: FlowRunStepView[]; flowFinished: boolean }) {
-  const { steps, flowFinished } = props;
+export function FlowRunSteps(props: {
+  steps: FlowRunStepView[];
+  flowFinished: boolean;
+  /** La hora actual, para lo que le queda a una pregunta abierta. */
+  now: number;
+}) {
+  const { steps, flowFinished, now } = props;
   return (
     <div className="card table-card">
       <table aria-label="Pasos de la ejecución de flujo">
@@ -209,7 +270,7 @@ export function FlowRunSteps(props: { steps: FlowRunStepView[]; flowFinished: bo
                 {step.status === null ? (
                   <span className="muted">—</span>
                 ) : (
-                  <StepResult step={step} />
+                  <StepResult step={step} now={now} />
                 )}
               </td>
               <td className="num muted">
@@ -248,10 +309,29 @@ function eventText(event: FlowRunEventView): React.ReactNode {
     );
   }
   const status = flowStepStatusSchema.safeParse(payload.status);
+  // Una Pregunta deja además hasta cuándo espera y, al cerrarse, la respuesta y quién la dio.
+  const waitingUntil = typeof payload.waitingUntil === 'string' ? payload.waitingUntil : null;
+  const answer = typeof payload.answer === 'string' ? payload.answer : null;
+  const slackUser = typeof payload.slackUser === 'string' ? payload.slackUser : null;
   return (
     <>
       Paso <span className="mono">{String(payload.step)}</span>{' '}
       {status.success ? <StepStatusBadge status={status.data} /> : String(payload.status)}
+      {waitingUntil !== null && (
+        <span className="muted"> espera respuesta hasta {formatDate(new Date(waitingUntil))}</span>
+      )}
+      {answer !== null && (
+        <span>
+          {' '}
+          respuesta <span className="mono">{answer}</span>
+          <span className="muted">
+            {payload.via === 'default'
+              ? ' · por vencimiento, opción por defecto'
+              : slackUser !== null && ` · ${slackUser} en Slack`}
+          </span>
+        </span>
+      )}
+      {reason !== null && <span className="muted"> {reason}</span>}
       {error !== null && <span className="bad-text"> {error}</span>}
     </>
   );
@@ -412,7 +492,7 @@ function FlowRunDetail({ id }: { id: string }) {
       </div>
 
       <h2>Pasos</h2>
-      <FlowRunSteps steps={steps} flowFinished={finished} />
+      <FlowRunSteps steps={steps} flowFinished={finished} now={now} />
 
       <section className="card log" aria-label="Bitácora">
         <div className="log-head">

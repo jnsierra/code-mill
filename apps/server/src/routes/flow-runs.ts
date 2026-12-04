@@ -147,6 +147,8 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
           input: row?.input ?? null,
           output: row?.output ?? null,
           error: row?.error ?? null,
+          waitingUntil: row?.waitingUntil ?? null,
+          answeredBySlackUserId: row?.answeredBySlackUserId ?? null,
           startedAt: row?.createdAt ?? null,
           finishedAt: row?.finishedAt ?? null,
         };

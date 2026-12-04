@@ -118,6 +118,13 @@ export function SlackAssistant({ agentName }: { agentName: string }) {
         <span className="mono">reactions:write</span> el agente responde igual, pero no reacciona al
         mensaje.
       </p>
+      <p className="muted">
+        Los botones de las preguntas de un flujo necesitan la interactividad, que este manifiesto ya
+        trae activada (<span className="mono">interactivity.is_enabled</span>). En una app creada
+        antes hay que volver a pegar el manifiesto en su página <em>App Manifest</em>; los tokens no
+        cambian. Sin eso los botones se ven, pero pulsarlos no hace nada: la pregunta solo se puede
+        responder escribiendo la opción en el hilo.
+      </p>
     </details>
   );
 }

@@ -1,7 +1,8 @@
 import { App, LogLevel, SocketModeReceiver, type Logger } from '@slack/bolt';
-import { WebClient } from '@slack/web-api';
+import { WebClient, type KnownBlock } from '@slack/web-api';
 import { createReadStream } from 'node:fs';
 import type { SlackApi } from './api.js';
+import { QUESTION_ACTION_PATTERN } from './questions.js';
 import type { SlackConnect } from './manager.js';
 
 interface Log {
@@ -46,6 +47,25 @@ export function webSlackApi(client: WebClient, botUserId?: string): SlackApi {
         }
       }
       await client.chat.postMessage({ channel, thread_ts: threadTs, text, ...NO_PREVIEWS });
+    },
+    async postBlocks({ channel, threadTs, text, blocks }) {
+      const response = await client.chat.postMessage({
+        channel,
+        thread_ts: threadTs,
+        text,
+        blocks: blocks as unknown as KnownBlock[],
+        ...NO_PREVIEWS,
+      });
+      if (response.ts === undefined) throw new Error('Slack no devolvió el mensaje publicado');
+      return { ts: response.ts };
+    },
+    async updateMessage({ channel, ts, text, blocks }) {
+      await client.chat.update({
+        channel,
+        ts,
+        text,
+        blocks: blocks as unknown as KnownBlock[],
+      });
     },
     async addReaction(channel, ts, name) {
       await client.reactions.add({ channel, timestamp: ts, name });
@@ -103,6 +123,23 @@ export function boltConnect(log: Log): SlackConnect {
     app.event('message', async ({ event, body }) => {
       options.onEvent({ eventId: body.event_id, event });
       await Promise.resolve();
+    });
+    // Los botones de una pregunta. Se confirma la recepción a Slack y se pasa como dato.
+    app.action(QUESTION_ACTION_PATTERN, async ({ ack, body, action }) => {
+      await ack();
+      if (body.type !== 'block_actions' || !('block_id' in action)) return;
+      if (action.type !== 'button') return;
+      const channel = body.channel?.id;
+      const messageTs = body.message?.ts;
+      if (channel === undefined || messageTs === undefined) return;
+      options.onAction({
+        userId: body.user.id,
+        channel,
+        messageTs,
+        blockId: action.block_id,
+        actionId: action.action_id,
+        value: action.value ?? '',
+      });
     });
     app.error(async (error) => {
       log.warn({ agent: options.agentName }, `slack: ${error.message.slice(0, 300)}`);

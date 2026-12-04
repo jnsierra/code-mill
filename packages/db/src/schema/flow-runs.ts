@@ -134,6 +134,14 @@ export const flowRunSteps = pgTable(
     error: text('error'),
     /** Cuándo se publicó en el hilo lo que el paso tenía que decir: una entrega o su fallo. */
     slackReportedAt: timestamp('slack_reported_at', { withTimezone: true }),
+    /** Pregunta: hasta cuándo espera la respuesta. */
+    waitingUntil: timestamp('waiting_until', { withTimezone: true }),
+    /** Pregunta: cuándo se publicó en el hilo. Vacío: todavía falta publicarla. */
+    slackAskedAt: timestamp('slack_asked_at', { withTimezone: true }),
+    /** Pregunta: el mensaje de Slack que lleva los botones. */
+    slackMessageTs: text('slack_message_ts'),
+    /** Pregunta: usuario de Slack que respondió. Vacío si venció o se cerró sin respuesta. */
+    answeredBySlackUserId: text('answered_by_slack_user_id'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
@@ -141,6 +149,11 @@ export const flowRunSteps = pgTable(
   (t) => [
     unique('flow_run_steps_step_iteration_unique').on(t.flowRunId, t.stepKey, t.iteration),
     check('flow_run_steps_iteration_positive', sql`${t.iteration} > 0`),
+    // Regla 6: toda espera tiene tiempo máximo. Una pregunta abierta no usa runner.
+    check(
+      'flow_run_steps_question_waits',
+      sql`${t.type} <> 'question' or ${t.status} <> 'running' or (${t.waitingUntil} is not null and ${t.runId} is null)`,
+    ),
     index('flow_run_steps_run_id_idx').on(t.runId),
   ],
 );

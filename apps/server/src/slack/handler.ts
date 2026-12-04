@@ -5,18 +5,35 @@ import {
   isSlackCancelText,
   isTerminalFlowRunStatus,
   isTerminalRunStatus,
+  matchQuestionOption,
+  questionStepInputSchema,
   slackRequestText,
+  type FlowRunStep,
+  type QuestionOption,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { createFlowRun, requestFlowCancel } from '../flows/service.js';
+import { answerFlowQuestion, createFlowRun, requestFlowCancel } from '../flows/service.js';
 import { HttpError } from '../http-error.js';
 import { createRun, requestCancel } from '../runs/service.js';
-import type { SlackApi, SlackEnvelope } from './api.js';
+import type { SlackAction, SlackApi, SlackEnvelope } from './api.js';
+import {
+  questionStepIdOf,
+  reflectClosedQuestion,
+  updateClosedQuestionMessage,
+} from './questions.js';
 
-const { agents, flowRuns, projectSlackChannels, projectSlackUsers, projects, runs, slackEvents } =
-  schema;
+const {
+  agents,
+  flowRunSteps,
+  flowRuns,
+  projectSlackChannels,
+  projectSlackUsers,
+  projects,
+  runs,
+  slackEvents,
+} = schema;
 
 /** Lo que interesa de un evento `app_mention` o `message`. El resto de campos se ignora. */
 const messageEventSchema = z.object({
@@ -50,6 +67,8 @@ export type SlackOutcome =
   | { result: 'flow_created'; flowRunId: string }
   | { result: 'flow_busy'; flowRunId: string }
   | { result: 'flow_cancel_requested'; flowRunId: string }
+  | { result: 'answered'; flowRunId: string; step: string; answer: string }
+  | { result: 'answer_rejected'; flowRunId: string }
   | { result: 'nothing_to_cancel' }
   | { result: 'empty' }
   | { result: 'rejected'; reason: string };
@@ -62,9 +81,113 @@ export function flowRunUrl(panelUrl: string, flowRunId: string): string {
   return `${panelUrl.replace(/\/+$/, '')}/ejecuciones/flujos/${flowRunId}`;
 }
 
+async function isAllowedUser(db: Db, projectId: string, slackUserId: string): Promise<boolean> {
+  const [allowed] = await db
+    .select({ id: projectSlackUsers.id })
+    .from(projectSlackUsers)
+    .where(
+      and(
+        eq(projectSlackUsers.projectId, projectId),
+        eq(projectSlackUsers.slackUserId, slackUserId),
+      ),
+    );
+  return allowed !== undefined;
+}
+
+/** Tras aceptar una respuesta, el mensaje pierde los botones sin esperar al sondeo. */
+async function showAnswer(
+  context: SlackHandlerContext,
+  step: FlowRunStep,
+  thread: { channel: string; threadTs: string },
+): Promise<void> {
+  try {
+    await reflectClosedQuestion(context, context.api, step, thread);
+  } catch (error) {
+    // Si falla aquí, lo reintenta quien publica los avisos.
+    context.log.warn({ err: error }, 'slack: no se pudo mostrar la respuesta de una pregunta');
+  }
+}
+
+/**
+ * Atiende la pulsación de un botón de una pregunta. Nada de lo que trae se da por bueno: el
+ * bloque solo dice qué paso buscar, y el valor solo se compara con las opciones guardadas. Vale
+ * si quien pulsa está permitido en el proyecto y la pregunta sigue abierta; de dos pulsaciones
+ * casi simultáneas cuenta la primera (regla 7).
+ */
+export async function handleSlackAction(
+  context: SlackHandlerContext,
+  action: SlackAction,
+): Promise<SlackOutcome> {
+  const { db, agentId } = context;
+  const stepId = questionStepIdOf(action.blockId);
+  if (stepId === null) return { result: 'ignored', reason: 'not_a_question' };
+  const [found] = await db
+    .select({
+      step: flowRunSteps,
+      flowRunId: flowRuns.id,
+      flowAgentId: flowRuns.agentId,
+      projectId: flowRuns.projectId,
+      channel: flowRuns.slackChannelId,
+      threadTs: flowRuns.slackThreadTs,
+    })
+    .from(flowRunSteps)
+    .innerJoin(flowRuns, eq(flowRuns.id, flowRunSteps.flowRunId))
+    .where(eq(flowRunSteps.id, stepId));
+  // La pregunta tiene que ser de un flujo de este agente y de este canal.
+  if (
+    found?.step.type !== 'question' ||
+    found.flowAgentId !== agentId ||
+    found.channel !== action.channel ||
+    found.threadTs === null
+  ) {
+    return { result: 'ignored', reason: 'unknown_question' };
+  }
+  const thread = { channel: found.channel, threadTs: found.threadTs };
+  if (!(await isAllowedUser(db, found.projectId, action.userId))) {
+    context.log.info(
+      { slackUser: action.userId, channel: action.channel, flowRunId: found.flowRunId },
+      'slack: usuario no permitido pulsó un botón, se ignora',
+    );
+    return { result: 'ignored', reason: 'user_not_allowed' };
+  }
+
+  const accepted = await answerFlowQuestion(db, {
+    stepId,
+    value: action.value,
+    slackUserId: action.userId,
+    via: 'button',
+  });
+  if (accepted === null) {
+    // Ya estaba cerrada (otra respuesta, el vencimiento o una cancelación), o el valor no es
+    // una opción. Si el mensaje seguía con botones, se le quitan.
+    const [current] = await db.select().from(flowRunSteps).where(eq(flowRunSteps.id, stepId));
+    if (
+      current !== undefined &&
+      current.status !== 'running' &&
+      current.slackMessageTs === action.messageTs
+    ) {
+      await updateClosedQuestionMessage(
+        context.api,
+        current,
+        thread.channel,
+        action.messageTs,
+      ).catch(() => undefined);
+    }
+    return { result: 'answer_rejected', flowRunId: found.flowRunId };
+  }
+  await showAnswer(context, accepted.step, thread);
+  return {
+    result: 'answered',
+    flowRunId: found.flowRunId,
+    step: accepted.step.stepKey,
+    answer: accepted.option.value,
+  };
+}
+
 /**
  * Atiende un evento de Slack. Nada de lo que trae se ejecuta aquí: el texto solo se compara con
- * la palabra de cancelar o se guarda como instrucción de una ejecución o de un flujo. Si el
+ * la palabra de cancelar y con las opciones de una pregunta abierta, o se guarda como
+ * instrucción de una ejecución o de un flujo. Si el
  * agente tiene un flujo asignado, la mención lanza el flujo; sin flujo, una ejecución suelta.
  */
 export async function handleSlackEvent(
@@ -108,16 +231,7 @@ export async function handleSlackEvent(
     .where(eq(projectSlackChannels.slackChannelId, event.channel));
   if (!channel) return { result: 'ignored', reason: 'channel_without_project' };
 
-  const [allowed] = await db
-    .select({ id: projectSlackUsers.id })
-    .from(projectSlackUsers)
-    .where(
-      and(
-        eq(projectSlackUsers.projectId, channel.projectId),
-        eq(projectSlackUsers.slackUserId, event.user),
-      ),
-    );
-  if (!allowed) {
+  if (!(await isAllowedUser(db, channel.projectId, event.user))) {
     context.log.info(
       { slackUser: event.user, channel: event.channel, project: channel.projectName },
       'slack: usuario no permitido, se ignora',
@@ -167,14 +281,59 @@ export async function handleSlackEvent(
     ownFlow !== undefined && !isTerminalFlowRunStatus(ownFlow.status) ? ownFlow : undefined;
   const request = slackRequestText(rawText, botUserId);
 
+  // ¿El texto es, tal cual, una opción de una pregunta abierta del flujo de este agente? No se
+  // interpreta: solo se compara con el valor y la etiqueta de cada opción.
+  let chosen: { step: FlowRunStep; option: QuestionOption } | undefined;
+  if (activeFlow) {
+    const open = await db
+      .select()
+      .from(flowRunSteps)
+      .where(
+        and(
+          eq(flowRunSteps.flowRunId, activeFlow.id),
+          eq(flowRunSteps.type, 'question'),
+          eq(flowRunSteps.status, 'running'),
+        ),
+      )
+      .orderBy(asc(flowRunSteps.createdAt), asc(flowRunSteps.id));
+    for (const step of open) {
+      const input = questionStepInputSchema.safeParse(step.input);
+      const option = input.success ? matchQuestionOption(input.data.options, request) : null;
+      if (option !== null) {
+        chosen = { step, option };
+        break;
+      }
+    }
+  }
+
   if (event.type === 'message') {
     const cancelsOwn =
       (active !== undefined || activeFlow !== undefined) && isSlackCancelText(request);
     // Una respuesta sin mención sigue la conversación con el agente que atendió el hilo la
-    // última vez; a los demás solo les concierne si es la orden de cancelar lo suyo.
-    if (!cancelsOwn && latest?.agentId !== agentId) {
+    // última vez; a los demás solo les concierne si es la orden de cancelar lo suyo o la
+    // respuesta a una pregunta suya.
+    if (!cancelsOwn && chosen === undefined && latest?.agentId !== agentId) {
       return { result: 'ignored', reason: 'thread_of_another_agent' };
     }
+  }
+
+  if (activeFlow && chosen) {
+    // Va antes que `cancelar`: si una opción se llama así, escribirla responde la pregunta.
+    const accepted = await answerFlowQuestion(db, {
+      stepId: chosen.step.id,
+      value: chosen.option.value,
+      slackUserId: event.user,
+      via: 'text',
+    });
+    // Si otra respuesta llegó antes, esta no cuenta ni se toma por otra cosa.
+    if (accepted === null) return { result: 'answer_rejected', flowRunId: activeFlow.id };
+    await showAnswer(context, accepted.step, { channel: event.channel, threadTs });
+    return {
+      result: 'answered',
+      flowRunId: activeFlow.id,
+      step: accepted.step.stepKey,
+      answer: accepted.option.value,
+    };
   }
 
   const reply = (text: string) =>
@@ -206,8 +365,9 @@ export async function handleSlackEvent(
   }
 
   if (activeFlow) {
-    // Con un flujo en curso, un mensaje solo puede cancelarlo. La respuesta sin mención se
-    // ignora: la gente puede estar conversando en el hilo.
+    // Con un flujo en curso, un mensaje solo puede cancelarlo o responder una pregunta abierta
+    // (arriba). Cualquier otra respuesta sin mención se ignora: la gente puede estar conversando
+    // en el hilo.
     if (event.type === 'app_mention') {
       await reply(
         `Ya tengo un flujo en curso en este hilo: ${flowRunUrl(context.panelUrl, activeFlow.id)}\n` +
