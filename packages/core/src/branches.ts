@@ -136,3 +136,32 @@ export const pushEventPayloadSchema = z.discriminatedUnion('status', [
   z.object({ status: z.literal('rejected'), branch: z.string(), reason: z.string() }),
 ]);
 export type PushEventPayload = z.infer<typeof pushEventPayloadSchema>;
+
+/*
+ * Autor de los commits del agente. El runner los fija dentro del sandbox con
+ * `git config --global user.name <nombre>` y `user.email <correo>`: van como argumentos y como
+ * valores de configuración, así que no pueden empezar con guion, ni llevar saltos de línea ni
+ * otros caracteres de control. Tampoco `<` ni `>`, que git usa para delimitar el correo.
+ */
+
+/** Autor que tienen los proyectos que no eligieron otro. */
+export const DEFAULT_GIT_AUTHOR = { name: 'code-mill', email: 'code-mill@localhost' } as const;
+
+export const gitAuthorNameSchema = z
+  .string()
+  .trim()
+  .min(1, 'El nombre del autor no puede estar vacío')
+  .max(100)
+  .regex(
+    /^[^\p{Cc}<>-][^\p{Cc}<>]*$/u,
+    'Nombre de autor inválido: sin saltos de línea, sin "<" ni ">" y sin guion al comienzo',
+  );
+
+export const gitAuthorEmailSchema = z
+  .string()
+  .trim()
+  .max(200)
+  .regex(
+    /^[A-Za-z0-9_+][A-Za-z0-9._+-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/,
+    'Correo de autor inválido: algo como nombre@dominio, sin espacios',
+  );

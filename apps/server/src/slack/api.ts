@@ -1,4 +1,5 @@
 import type { SlackThreadMessage } from '@code-mill/core';
+import type { FilesInThread } from './upload-wait.js';
 
 export interface SlackPost {
   channel: string;
@@ -38,6 +39,14 @@ export interface SlackFilesUpload {
 }
 
 /**
+ * Lo que pasó después de que Slack aceptó la subida: si el mensaje con los archivos se vio en
+ * el hilo antes de seguir (`shown`) o no (ver `FilesInThread`).
+ */
+export interface SlackFilesUploadResult {
+  inThread: FilesInThread;
+}
+
+/**
  * Slack respondió que no: el archivo no cabe, el tipo no se admite, falta un permiso, el canal
  * no existe. Reintentar no cambia nada. Cualquier otro error (red, límite de peticiones) se
  * toma por pasajero.
@@ -70,9 +79,15 @@ export interface SlackApi {
   }): Promise<void>;
   /**
    * Sube varios archivos al hilo como un solo mensaje, con su texto: o salen todos o no sale
-   * ninguno. Lanza `SlackRejectedError` si Slack los rechaza.
+   * ninguno. Lanza `SlackRejectedError` si Slack los rechaza. Aceptados, espera a ver el
+   * mensaje en el hilo y dice si lo vio.
    */
-  uploadFiles(upload: SlackFilesUpload): Promise<void>;
+  uploadFiles(upload: SlackFilesUpload): Promise<SlackFilesUploadResult>;
+  /**
+   * Nombre visible de un usuario (`users.info`, que pide el scope `users:read`), o `null` si
+   * Slack no da ninguno. Lanza si no se pudo preguntar.
+   */
+  userName(userId: string): Promise<string | null>;
 }
 
 /** Evento tal como llega por Socket Mode: el identificador del sobre y su contenido. */

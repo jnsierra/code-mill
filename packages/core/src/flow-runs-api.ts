@@ -95,6 +95,8 @@ export const flowRunReviewQuestionViewSchema = z.object({
   error: z.string().nullable(),
   waitingUntil: z.coerce.date().nullable(),
   answeredBySlackUserId: z.string().nullable(),
+  /** Nombre de quien respondió, si Slack lo dio; si no, se muestra el identificador. */
+  answeredBySlackUserName: z.string().nullable().default(null),
   startedAt: z.coerce.date(),
   finishedAt: z.coerce.date().nullable(),
 });
@@ -127,6 +129,7 @@ export const flowRunStepViewSchema = z.object({
   /** Pregunta: hasta cuándo espera, y el usuario de Slack que respondió. */
   waitingUntil: z.coerce.date().nullable(),
   answeredBySlackUserId: z.string().nullable(),
+  answeredBySlackUserName: z.string().nullable().default(null),
   startedAt: z.coerce.date().nullable(),
   finishedAt: z.coerce.date().nullable(),
   /**

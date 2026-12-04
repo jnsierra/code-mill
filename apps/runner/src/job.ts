@@ -10,6 +10,8 @@ import {
   SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
+  gitAuthorEmailSchema,
+  gitAuthorNameSchema,
   type RunnerFinishRequest,
   type RunnerJob,
 } from '@code-mill/core';
@@ -106,6 +108,25 @@ async function writeInputFiles(
     await mkdir(dirname(target), { recursive: true });
     // `wx`: dos archivos con el mismo paso y nombre no se pisan; el segundo es un error.
     await writeFile(target, content, { flag: 'wx' });
+  }
+}
+
+/**
+ * Fija el autor (y committer) de los commits que haga el agente: `git config --global` dentro del
+ * sandbox, que no trae identidad propia (git la inventa con el usuario y el nombre del equipo).
+ * Los valores vienen del proyecto, ya validados; aquí se validan de nuevo porque van como
+ * argumentos a `git`, y como lista, nunca en una línea de shell.
+ */
+async function setGitAuthor(job: RunnerJob, driver: SandboxDriver): Promise<void> {
+  const settings = [
+    ['user.name', gitAuthorNameSchema.parse(job.project.gitAuthor.name)],
+    ['user.email', gitAuthorEmailSchema.parse(job.project.gitAuthor.email)],
+  ] as const;
+  for (const [key, value] of settings) {
+    const result = await driver.exec(job.sandboxName, ['git', 'config', '--global', key, value]);
+    if (result.exitCode !== 0) {
+      throw new Error(`no se pudo fijar ${key} de git en el sandbox (código ${result.exitCode})`);
+    }
   }
 }
 
@@ -220,6 +241,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     if (prepared.exitCode !== 0 && stopped() === null) {
       throw new Error(`no se pudo preparar el sandbox (código ${prepared.exitCode})`);
     }
+    if (stopped() !== null) return stoppedResult();
+    await setGitAuthor(job, driver);
 
     const state = await controlPlane.started(job.runId);
     if (state.stop) stop('cancel');
@@ -237,6 +260,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       prompt: job.prompt,
       model: job.model,
       maxTurns: job.maxTurns,
+      disallowedTools: job.disallowedTools,
     });
     const result = await driver.exec(job.sandboxName, command, {
       onStdout: (chunk) => {

@@ -101,7 +101,13 @@ describe('buildSlackManifest', () => {
     // Los botones de una pregunta necesitan la interactividad; con Socket Mode, sin URL.
     expect(manifest.settings.interactivity).toEqual({ is_enabled: true });
     expect(manifest.oauth_config.scopes.bot).toEqual(
-      expect.arrayContaining(['app_mentions:read', 'chat:write', 'files:write', 'reactions:write']),
+      expect.arrayContaining([
+        'app_mentions:read',
+        'chat:write',
+        'files:write',
+        'reactions:write',
+        'users:read',
+      ]),
     );
     expect(manifest.settings.event_subscriptions.bot_events).toEqual([
       'app_mention',

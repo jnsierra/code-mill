@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createProjectRequestSchema, updateProjectRequestSchema } from './api.js';
 import {
+  DEFAULT_GIT_AUTHOR,
   WORK_BRANCH_PREFIX,
   commitPrefixSchema,
+  gitAuthorEmailSchema,
+  gitAuthorNameSchema,
   forbiddenPrefixOf,
   isProtectedPath,
   isWorkBranch,
@@ -177,5 +180,44 @@ describe('evento push', () => {
       pushEventPayloadSchema.safeParse({ status: 'rejected', branch, reason: 'x' }).success,
     ).toBe(true);
     expect(pushEventPayloadSchema.safeParse({ status: 'rejected', branch }).success).toBe(false);
+  });
+});
+
+describe('autor de los commits del agente', () => {
+  it('admite nombres y correos normales, con acentos y espacios en el nombre', () => {
+    expect(gitAuthorNameSchema.parse('  Fábrica de Ana  ')).toBe('Fábrica de Ana');
+    expect(gitAuthorNameSchema.parse(DEFAULT_GIT_AUTHOR.name)).toBe('code-mill');
+    expect(gitAuthorEmailSchema.parse(DEFAULT_GIT_AUTHOR.email)).toBe('code-mill@localhost');
+    expect(gitAuthorEmailSchema.parse('bot+fabrica@example.com')).toBe('bot+fabrica@example.com');
+  });
+
+  it('rechaza lo que podría leerse como opción o romper la configuración de git', () => {
+    for (const bad of [
+      '',
+      '-x',
+      '--global',
+      'a\nb',
+      'a\rb',
+      'a\u0000b',
+      'Ana <ana@x>',
+      'x'.repeat(101),
+    ]) {
+      expect(gitAuthorNameSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+    for (const bad of ['', '-a@b', 'a b@c', 'a@b\nc', '<a@b>', 'sin-arroba', 'a@-b', 'a@']) {
+      expect(gitAuthorEmailSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('un proyecto nuevo trae el autor por defecto, y se puede cambiar', () => {
+    const project = { name: 'demo', repoUrl: 'https://github.com/example/demo.git' };
+    expect(createProjectRequestSchema.parse(project)).toMatchObject({
+      gitAuthorName: 'code-mill',
+      gitAuthorEmail: 'code-mill@localhost',
+    });
+    expect(
+      updateProjectRequestSchema.parse({ gitAuthorName: 'Ana', gitAuthorEmail: 'ana@example.com' }),
+    ).toEqual({ gitAuthorName: 'Ana', gitAuthorEmail: 'ana@example.com' });
+    expect(updateProjectRequestSchema.safeParse({ gitAuthorName: 'a\nb' }).success).toBe(false);
   });
 });

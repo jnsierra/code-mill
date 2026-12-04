@@ -120,6 +120,10 @@ describe('proyectos', () => {
     ['ruta protegida que sale del repo', { protectedPaths: ['../otro'] }],
     ['ruta protegida con patrón', { protectedPaths: ['*.yml'] }],
     ['prefijo de commit con salto de línea', { forbiddenCommitPrefixes: ['a\nb'] }],
+    ['autor que parece opción', { gitAuthorName: '--global' }],
+    ['autor con salto de línea', { gitAuthorName: 'Ana\n[user]' }],
+    ['correo de autor con espacio', { gitAuthorEmail: 'ana @example.com' }],
+    ['correo de autor que parece opción', { gitAuthorEmail: '-c@x' }],
   ])('rechaza %s, al crear y al editar', async (_name, overrides) => {
     const created = await admin.request({
       method: 'POST',
@@ -135,6 +139,32 @@ describe('proyectos', () => {
       payload: overrides,
     });
     expect(edited.statusCode, edited.body).toBe(400);
+  });
+
+  it('nace con el autor de commits por defecto, que se edita y se audita', async () => {
+    const project = await createProject();
+    const before = projectDetailResponseSchema.parse(
+      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+    );
+    expect(before.project).toMatchObject({
+      gitAuthorName: 'code-mill',
+      gitAuthorEmail: 'code-mill@localhost',
+    });
+
+    const changes = { gitAuthorName: 'Fábrica de Ana', gitAuthorEmail: 'fabrica@example.com' };
+    const edited = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: changes,
+    });
+    expect(edited.statusCode, edited.body).toBe(200);
+    expect(projectDetailResponseSchema.parse(edited.json()).project).toMatchObject(changes);
+    expect((await audit(project.id))[1]?.details).toMatchObject({
+      changes: {
+        gitAuthorName: { from: 'code-mill', to: 'Fábrica de Ana' },
+        gitAuthorEmail: { from: 'code-mill@localhost', to: 'fabrica@example.com' },
+      },
+    });
   });
 
   it('nace con .github/ protegida; las barreras del push se editan y se auditan', async () => {

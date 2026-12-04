@@ -15,6 +15,7 @@ const project: JobProject = {
   forbiddenBranches: [],
   protectedPaths: ['.github/'],
   forbiddenCommitPrefixes: [],
+  gitAuthor: { name: 'code-mill', email: 'code-mill@localhost' },
 };
 
 let jobCounter = 0;

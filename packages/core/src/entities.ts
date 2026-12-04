@@ -37,6 +37,9 @@ export const projectSchema = z.object({
   protectedPaths: z.array(z.string().min(1)),
   /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
   forbiddenCommitPrefixes: z.array(z.string().min(1)),
+  /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
+  gitAuthorName: z.string().min(1),
+  gitAuthorEmail: z.string().min(1),
   active: z.boolean(),
   createdAt: date,
   updatedAt: date,
@@ -117,6 +120,8 @@ export const agentVersionSchema = z.object({
   rolePrompt: z.string(),
   maxDurationSeconds: z.number().int().min(1),
   maxTurns: z.number().int().min(1),
+  /** Herramientas del motor bloqueadas en esta versión. Vacía: ninguna. Solo aplica a Claude. */
+  disallowedTools: z.array(z.string().min(1)),
   createdByUserId: id.nullable(),
   createdAt: date,
 });
@@ -232,6 +237,8 @@ export const flowRunStepSchema = z.object({
   slackMessageTs: z.string().nullable(),
   /** Pregunta: usuario de Slack que respondió. `null` si venció o se cerró sin respuesta. */
   answeredBySlackUserId: z.string().nullable(),
+  /** Pregunta: nombre de quien respondió, si Slack lo dio. */
+  answeredBySlackUserName: z.string().nullable(),
   createdAt: date,
   updatedAt: date,
   finishedAt: date.nullable(),

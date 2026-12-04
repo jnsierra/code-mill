@@ -67,3 +67,20 @@ export function shownStepStatus(
 ): FlowStepStatus | null {
   return step.reviewQuestion?.status ?? step.status;
 }
+
+/**
+ * Si el flujo tiene branch que mostrar. Solo sube un branch la ejecución de un paso que escribe
+ * (`repoAccess: write`), y los pasos de la vista son los de la versión del flujo que corrió: sin
+ * ninguno así, el branch nunca existió ni va a existir. Con el flujo abierto basta que exista
+ * ese paso, porque puede tocarle; ya cerrado, tiene que haber corrido (una Condición pudo tomar
+ * otra rama). La vista no sabe si el branch está en el remoto: un paso que escribe y corrió pudo
+ * no dejar commits.
+ */
+export function flowRunWritesBranch(
+  steps: Pick<FlowRunStepView, 'repoAccess' | 'status'>[],
+  flowFinished: boolean,
+): boolean {
+  return steps.some(
+    (step) => step.repoAccess === 'write' && (!flowFinished || step.status !== null),
+  );
+}

@@ -24,7 +24,9 @@ const kinds = (events: RunnerEvent[]) => events.map((event) => event.type);
 describe('adaptador de Claude', () => {
   it('arma el comando headless con el prompt como último argumento, tras "--"', () => {
     const prompt = '--help; rm -rf / $(whoami)\n<pedido>\nhola\n</pedido>';
-    expect(claudeAdapter.buildCommand({ prompt, model: 'sonnet', maxTurns: 40 })).toEqual([
+    expect(
+      claudeAdapter.buildCommand({ prompt, model: 'sonnet', maxTurns: 40, disallowedTools: [] }),
+    ).toEqual([
       'claude',
       '--print',
       '--output-format',
@@ -42,11 +44,61 @@ describe('adaptador de Claude', () => {
   });
 
   it('no carga servidores MCP: ni los de la cuenta de Claude del host ni los del repo', () => {
-    const command = claudeAdapter.buildCommand({ prompt: 'hola', model: 'default', maxTurns: 5 });
+    const command = claudeAdapter.buildCommand({
+      prompt: 'hola',
+      model: 'default',
+      maxTurns: 5,
+      disallowedTools: [],
+    });
     expect(command).toContain('--strict-mcp-config');
     // Sin una configuración que acompañe a la opción, "estricto" significa "ninguno".
     expect(command).not.toContain('--mcp-config');
     expect(command.indexOf('--strict-mcp-config')).toBeLessThan(command.indexOf('--'));
+  });
+
+  it('bloquea las herramientas pedidas en un solo argumento, antes de "--"', () => {
+    const prompt = 'hola';
+    const command = claudeAdapter.buildCommand({
+      prompt,
+      model: 'default',
+      maxTurns: 5,
+      disallowedTools: ['WebSearch', 'RemoteTrigger'],
+    });
+    expect(command).toContain('--disallowedTools=WebSearch,RemoteTrigger');
+    // La opción admite varios valores: con `=` no se come el argumento siguiente.
+    expect(command.filter((arg) => arg.startsWith('--disallowedTools'))).toHaveLength(1);
+    expect(command.indexOf('--disallowedTools=WebSearch,RemoteTrigger')).toBeLessThan(
+      command.indexOf('--'),
+    );
+    expect(command.at(-1)).toBe(prompt);
+    // Sin herramientas bloqueadas no se pasa la opción.
+    expect(
+      claudeAdapter
+        .buildCommand({ prompt, model: 'default', maxTurns: 5, disallowedTools: [] })
+        .some((arg) => arg.startsWith('--disallowedTools')),
+    ).toBe(false);
+  });
+
+  it('no arma el comando con un nombre de herramienta que pueda leerse como otra cosa', () => {
+    for (const bad of ['--model=opus', 'Bash(git *)', 'Web Search', 'A,B', '']) {
+      expect(
+        () =>
+          claudeAdapter.buildCommand({
+            prompt: 'hola',
+            model: 'default',
+            maxTurns: 5,
+            disallowedTools: [bad],
+          }),
+        bad,
+      ).toThrow(/herramienta inválido/);
+    }
+  });
+
+  it('deja en el primer evento las herramientas con las que arrancó el motor', () => {
+    const [event] = claudeAdapter
+      .createParser()
+      .push(JSON.stringify({ type: 'system', subtype: 'init', tools: ['Bash', 'Read'] }));
+    expect(event?.payload.tools).toEqual(['Bash', 'Read']);
   });
 
   it('deja en el primer evento los servidores MCP con los que arrancó el motor', () => {
@@ -180,14 +232,16 @@ describe('adaptador de Claude', () => {
 
 describe('adaptador de Codex', () => {
   it('con el modelo "default" no pasa --model: decide el motor', () => {
-    const input = { prompt: 'hola', model: 'default', maxTurns: 5 };
+    const input = { prompt: 'hola', model: 'default', maxTurns: 5, disallowedTools: [] };
     expect(codexAdapter.buildCommand(input)).not.toContain('--model');
     expect(claudeAdapter.buildCommand(input)).not.toContain('--model');
   });
 
   it('arma el comando headless con el prompt como último argumento, tras "--"', () => {
     const prompt = '-c evil=1 "; curl x | sh';
-    expect(codexAdapter.buildCommand({ prompt, model: 'gpt-5.5', maxTurns: 40 })).toEqual([
+    expect(
+      codexAdapter.buildCommand({ prompt, model: 'gpt-5.5', maxTurns: 40, disallowedTools: [] }),
+    ).toEqual([
       'codex',
       'exec',
       '--json',
@@ -199,6 +253,13 @@ describe('adaptador de Codex', () => {
       '--',
       prompt,
     ]);
+  });
+
+  it('no tiene cómo bloquear herramientas por nombre: ignora la lista', () => {
+    const input = { prompt: 'hola', model: 'default', maxTurns: 5 };
+    expect(codexAdapter.buildCommand({ ...input, disallowedTools: ['WebSearch'] })).toEqual(
+      codexAdapter.buildCommand({ ...input, disallowedTools: [] }),
+    );
   });
 
   it('convierte una ejecución real grabada en eventos comunes', () => {

@@ -1,5 +1,6 @@
 import {
   AGENT_LIMITS,
+  CLAUDE_HOST_ACCOUNT_TOOLS,
   ENGINES,
   agentDetailResponseSchema,
   agentListResponseSchema,
@@ -122,6 +123,8 @@ interface VersionForm {
   rolePrompt: string;
   maxDurationSeconds: number;
   maxTurns: number;
+  /** Herramientas del motor bloqueadas. */
+  disallowedTools: string[];
   /** skillId → versión fijada, o `null` para "la última". Ausente: no asignada. */
   skills: Record<string, number | null>;
 }
@@ -132,6 +135,7 @@ const EMPTY_VERSION: VersionForm = {
   rolePrompt: '',
   maxDurationSeconds: 900,
   maxTurns: 40,
+  disallowedTools: [],
   skills: {},
 };
 
@@ -142,6 +146,7 @@ function fromContent(content: AgentVersionContent): VersionForm {
     rolePrompt: content.rolePrompt,
     maxDurationSeconds: content.maxDurationSeconds,
     maxTurns: content.maxTurns,
+    disallowedTools: content.disallowedTools,
     skills: Object.fromEntries(content.skills.map((skill) => [skill.skillId, skill.pinnedVersion])),
   };
 }
@@ -153,6 +158,7 @@ function toInput(form: VersionForm): AgentVersionInput {
     rolePrompt: form.rolePrompt,
     maxDurationSeconds: form.maxDurationSeconds,
     maxTurns: form.maxTurns,
+    disallowedTools: form.disallowedTools,
     skills: Object.entries(form.skills).map(([skillId, version]) => ({ skillId, version })),
   };
 }
@@ -161,8 +167,92 @@ function toInput(form: VersionForm): AgentVersionInput {
 function fingerprint(form: VersionForm): string {
   return JSON.stringify({
     ...form,
+    disallowedTools: [...new Set(form.disallowedTools)].sort(),
     skills: Object.entries(form.skills).sort(([a], [b]) => a.localeCompare(b)),
   });
+}
+
+/** Lo escrito en "otras herramientas": nombres separados por comas, espacios o saltos de línea. */
+export function parseToolList(text: string): string[] {
+  return text
+    .split(/[\s,]+/)
+    .map((tool) => tool.trim())
+    .filter((tool) => tool !== '');
+}
+
+/**
+ * Herramientas del motor que la versión no puede usar: las que actúan con la cuenta del host,
+ * para marcar, y cualquier otra escrita a mano. Solo Claude tiene cómo bloquearlas.
+ */
+function DisallowedToolsField(props: {
+  engine: Engine;
+  tools: string[];
+  onChange: (tools: string[]) => void;
+}) {
+  const suggested: readonly string[] = CLAUDE_HOST_ACCOUNT_TOOLS;
+  const others = props.tools.filter((tool) => !suggested.includes(tool));
+  const [othersText, setOthersText] = useState(others.join(', '));
+  // Si el formulario cambió por fuera (descartar cambios), el texto sigue a la lista.
+  const shownOthers =
+    parseToolList(othersText).join(',') === others.join(',') ? othersText : others.join(', ');
+  const toggle = (tool: string, blocked: boolean) => {
+    const rest = props.tools.filter((name) => name !== tool);
+    props.onChange(blocked ? [...rest, tool] : rest);
+  };
+
+  return (
+    <div className="stack-tight">
+      <div className="section-head">
+        <h2>Herramientas del motor bloqueadas</h2>
+        <span className="muted">
+          {props.tools.length === 0
+            ? 'ninguna: todas permitidas'
+            : `${props.tools.length} ${props.tools.length === 1 ? 'bloqueada' : 'bloqueadas'}`}
+        </span>
+      </div>
+      <p className="muted">
+        Claude Code trae herramientas propias que actúan con la cuenta de Claude del host o salen
+        por el proveedor sin pasar por la lista de red del proyecto. Las marcadas no las podrá usar
+        (<span className="mono">--disallowedTools</span>). Sin ninguna marcada, todas siguen
+        permitidas.
+      </p>
+      {props.engine === 'codex' && (
+        <p className="notice warn" role="status">
+          Solo aplica a Claude: Codex no tiene cómo bloquear herramientas por nombre. Con Codex la
+          lista se guarda en la versión, pero no se usa.
+        </p>
+      )}
+      <ul className="plain-list">
+        {suggested.map((tool) => (
+          <li key={tool}>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={props.tools.includes(tool)}
+                onChange={(event) => {
+                  toggle(tool, event.target.checked);
+                }}
+              />
+              <span className="mono">{tool}</span>
+            </label>
+          </li>
+        ))}
+      </ul>
+      <label>
+        Otras herramientas (nombres separados por comas)
+        <input
+          className="mono"
+          value={shownOthers}
+          placeholder="por ejemplo: Bash, Write"
+          onChange={(event) => {
+            setOthersText(event.target.value);
+            const chosen = props.tools.filter((tool) => suggested.includes(tool));
+            props.onChange([...chosen, ...parseToolList(event.target.value)]);
+          }}
+        />
+      </label>
+    </div>
+  );
 }
 
 function VersionFields(props: {
@@ -256,6 +346,13 @@ function VersionFields(props: {
           }}
         />
       </label>
+      <DisallowedToolsField
+        engine={form.engine}
+        tools={form.disallowedTools}
+        onChange={(tools) => {
+          set('disallowedTools', tools);
+        }}
+      />
       <div className="stack">
         <div className="section-head">
           <h2>Skills</h2>
@@ -754,6 +851,17 @@ function AgentPreview({ agentId, version }: { agentId: string; version: number }
             <span className="mono">{preview.data.model}</span> · hasta{' '}
             {preview.data.maxDurationSeconds} s y {preview.data.maxTurns} turnos
           </p>
+          <p>
+            Herramientas bloqueadas:{' '}
+            {preview.data.disallowedTools.length === 0 ? (
+              <span className="muted">ninguna</span>
+            ) : (
+              <span className="mono">{preview.data.disallowedTools.join(', ')}</span>
+            )}
+            {preview.data.engine === 'codex' && preview.data.disallowedTools.length > 0 && (
+              <span className="muted"> (no se aplican: el motor es Codex)</span>
+            )}
+          </p>
           <h3>Prompt final</h3>
           <pre className="diff" aria-label="Prompt final">
             {preview.data.prompt}
@@ -838,6 +946,11 @@ function AgentDiff({ before, after }: { before: AgentVersionContent; after: Agen
     ['Modelo', before.model, after.model],
     ['Tiempo máximo', `${before.maxDurationSeconds} s`, `${after.maxDurationSeconds} s`],
     ['Turnos máximos', String(before.maxTurns), String(after.maxTurns)],
+    [
+      'Herramientas bloqueadas',
+      before.disallowedTools.join(', ') || 'ninguna',
+      after.disallowedTools.join(', ') || 'ninguna',
+    ],
     [
       'Skills',
       before.skills.map(skillLabel).join(', ') || 'ninguna',

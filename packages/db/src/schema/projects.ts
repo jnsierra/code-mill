@@ -30,6 +30,9 @@ export const projects = pgTable('projects', {
     .array()
     .notNull()
     .default(sql`'{}'::text[]`),
+  /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
+  gitAuthorName: text('git_author_name').notNull().default('code-mill'),
+  gitAuthorEmail: text('git_author_email').notNull().default('code-mill@localhost'),
   active: boolean('active').notNull().default(true),
   createdAt: createdAt(),
   updatedAt: updatedAt(),

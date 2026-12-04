@@ -116,7 +116,8 @@ export function SlackAssistant({ agentName }: { agentName: string }) {
       <p className="muted">
         Si la app ya existía con menos permisos, agrégale los del manifiesto y reinstálala: sin{' '}
         <span className="mono">reactions:write</span> el agente responde igual, pero no reacciona al
-        mensaje.
+        mensaje; sin <span className="mono">users:read</span>, el panel muestra el identificador de
+        Slack de quien responde una pregunta en vez de su nombre.
       </p>
       <p className="muted">
         Los botones de las preguntas de un flujo necesitan la interactividad, que este manifiesto ya

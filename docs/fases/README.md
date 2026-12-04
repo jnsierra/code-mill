@@ -38,14 +38,11 @@ Quedan con prueba manual pendiente la 13 (los agentes padre sobre el proyecto de
 
 Pendientes que dejaron las pruebas, ninguno bloquea la fase 20:
 
-- **Decisión de seguridad:** Claude Code conserva en el sandbox herramientas propias que actúan con la cuenta del host (`WebSearch`, `RemoteTrigger`, `CronCreate`…). Está en "Riesgos conocidos" de `../arquitectura.md`.
-- **Decisión:** el autor de los commits es `agent <agent@cm-….docker.internal>`, el usuario interno del sandbox.
-- **Decisión:** los workflows del proyecto de referencia corren con un push a cualquier branch que no sea `main`; un `code-mill/<id>` los dispararía.
+- **Decidido: se acepta que corran** los workflows del proyecto de referencia con los branches `code-mill/<id>` (corren con un push a cualquier branch que no sea `main`).
 - Terminado un flujo, una respuesta sin mención en el hilo lanza otro flujo (decisión 1 de la fase 16).
-- El panel muestra el identificador de Slack (`U0…`) de quien respondió una pregunta, no su nombre.
-- La vista de un flujo muestra "Branch del requerimiento" aunque ningún paso escriba y el branch no exista.
-- Si Slack tarda más de 15 s en mostrar el mensaje de archivos, el final puede salir antes y no queda aviso en el log.
 - El revisor de un flujo real debe comprobar el pedido: en las pruebas, un flujo terminó "aprobado" sin hacer lo pedido porque el revisor de prueba solo miraba una formalidad.
+
+Ajustes tras las pruebas (resueltos, migración `0009_ajustes_tras_pruebas`): cada versión de agente lleva sus herramientas del motor bloqueadas, vacía por defecto (todo permitido, como antes), que en Claude van con `--disallowedTools` y en Codex no aplican porque no tiene un equivalente; los commits del agente salen con el autor del proyecto (`code-mill <code-mill@localhost>` por defecto, editable en el panel); el panel muestra el nombre de quien respondió una pregunta si Slack lo da (pide `users:read` en el manifiesto; sin él, el identificador); "Branch del requerimiento" sale solo si algún paso del flujo escribe; y si Slack no muestra a tiempo el mensaje de archivos queda un aviso en la bitácora del flujo.
 
 Las fases 17, 20, 21 y 24 necesitan a la persona dueña del Slack y del Mac: no se pueden cerrar solo con pruebas automáticas. La 18 pide además una prueba real con dos agentes, y la 19, subir archivos reales a un hilo.
 

@@ -156,7 +156,7 @@ Los tres roles consultan; solo `admin` cambia. Las reglas compartidas entre serv
 
 Toda versión de skill nace en `saveSkill` (`apps/server/src/routes/skills.ts`); no insertes en `skill_versions` por otro camino. El zip de importación se lee en `apps/server/src/skills/archive.ts` y nunca se escribe a disco.
 
-Los valores de un proyecto (URL del repo, branches, rutas protegidas, prefijos de commit, hosts) acaban como argumentos de `git` y `sbx` en el runner: si relajas su validación en `core`, revisa que sigan sin poder leerse como opciones.
+Los valores de un proyecto (URL del repo, branches, rutas protegidas, prefijos de commit, hosts, autor de los commits) acaban como argumentos de `git` y `sbx` en el runner: si relajas su validación en `core`, revisa que sigan sin poder leerse como opciones.
 
 En el panel, cada sección define sus subrutas con `<Routes>` dentro de su página (`apps/web/src/pages/`).
 
@@ -164,7 +164,7 @@ En el panel, cada sección define sus subrutas con `<Routes>` dentro de su pági
 
 `SECRETS_MASTER_KEY` (32 bytes en base64 o hexadecimal) cifra los secretos con AES-256-GCM; es obligatoria, y `app` no arranca si no descifra los secretos que ya existen. El cifrado está en `apps/server/src/secrets/crypto.ts`. Las respuestas de secretos se arman con `publicSecretColumns` (sin `encrypted_value`); para usar un valor dentro del servidor está `readSecretValue`, que ninguna ruta debe devolver.
 
-De un agente se versiona motor, modelo, prompt de rol, límites y skills; toda versión nueva nace en `addVersion` (`apps/server/src/routes/agents.ts`). El prompt que recibe el motor lo arma `buildRunPrompt` (`packages/core/src/prompt.ts`) y las skills a copiar las resuelve `resolveAgentSkills` (`apps/server/src/agents/service.ts`): la vista previa y las ejecuciones deben usar las dos, para que lo que se ve sea lo que se ejecuta.
+De un agente se versiona motor, modelo, prompt de rol, límites, herramientas del motor bloqueadas (`disallowedTools`) y skills; toda versión nueva nace en `addVersion` (`apps/server/src/routes/agents.ts`). Un campo versionado nuevo va también en `sameAgentVersion` (o guardar solo ese cambio daría 409), en la ruta de restaurar y en la vista previa. El prompt que recibe el motor lo arma `buildRunPrompt` (`packages/core/src/prompt.ts`) y las skills a copiar las resuelve `resolveAgentSkills` (`apps/server/src/agents/service.ts`): la vista previa y las ejecuciones deben usar las dos, para que lo que se ve sea lo que se ejecuta.
 
 ## Agentes padre y proyectos con agentes propios
 
@@ -189,6 +189,8 @@ Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env
 `SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`, y `RepoMirror` (`apps/runner/src/repo-mirror.ts`) el único que invoca `git` y el único que hace push. Los dos usan `spawnProcess`: sin shell y con argumentos en lista. Si agregas un argumento que venga de un proyecto, un agente o una ejecución, valídalo ahí mismo y ponlo después de `--` cuando el programa lo admita.
 
 Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta de skills y conversión de su salida a los eventos comunes). Sus pruebas reproducen salidas reales grabadas en `src/fixtures/`; si un motor cambia de formato, graba una salida nueva en vez de editar la existente. Un evento `error` suelto de Codex ("Reconnecting…") no es un fallo: solo lo son `turn.failed` o un código de salida distinto de cero. El modelo `default` significa "no pasar `--model`".
+
+Las herramientas bloqueadas de la versión del agente van a Claude como un solo argumento, `--disallowedTools=<a,b>` (la opción admite varios valores y sin `=` se comería el siguiente); Codex no tiene un equivalente por nombre y su adaptador las ignora. El runner fija el autor de los commits del proyecto con `git config --global` en el sandbox antes de arrancar el motor.
 
 Los motores arrancan sin servidores MCP (`--strict-mcp-config` en Claude, `mcp_servers.mcp-gateway.enabled=false` en Codex). No quites esas opciones: sin ellas el login de Claude del host mete en el sandbox los conectores de esa cuenta (correo, documentos), y el motor los usaría con permisos omitidos. El primer evento de una ejecución de Claude lleva `mcpServers`, y `pnpm test:sbx` exige que venga vacío.
 
@@ -282,6 +284,8 @@ En un hilo pueden trabajar varios agentes a la vez: cada listener decide mirando
 El final se publica por sondeo de `runs.slack_reported_at`, no por un aviso del servicio de ejecuciones. Los enlaces usan `PANEL_URL`.
 
 Si el agente mencionado tiene flujo (`agents.flow_id`), `handler.ts` llama a `createFlowRun` en vez de `createRun`, y el hilo queda en `flow_runs` (columnas de Slack e índice único de un flujo activo por canal, hilo y agente de cara). Las ejecuciones de los pasos heredan `origin: 'slack'` pero no llevan hilo. De un flujo, `notifier.ts` publica por sondeo tres cosas, en este orden (`reportToSlack`): las entregas y los pasos fallidos (`flow_run_steps.slack_reported_at`) y, cuando ya salieron, el final (`flow_runs.slack_reported_at`). Al tocar el manejador, comprueba los dos caminos: agente con flujo y sin flujo.
+
+Quien responde una pregunta queda con su identificador y, si Slack lo da (`SlackApi.userName`, scope `users:read`), con su nombre; si no, la respuesta vale igual. Cuando el mensaje de archivos no se ve en el hilo a tiempo, `finishFileDelivery` deja un evento `warning` en la bitácora del flujo.
 
 Las preguntas de un flujo: `slack/questions.ts` arma el mensaje con botones y el mismo mensaje ya cerrado; `notifier.ts` publica las abiertas (`reportOpenQuestions`, con `flow_run_steps.slack_asked_at`) y lleva al hilo su cierre. La pulsación de un botón entra por `handleSlackAction` y un texto igual a una opción por `handleSlackEvent`; los dos comprueban que el usuario esté permitido en el proyecto y llaman a `answerFlowQuestion`. Nada de lo que trae la pulsación se da por bueno: el bloque dice qué paso buscar y el valor se compara con las opciones guardadas. Las pulsaciones no traen `event_id`: la que cuenta la decide la actualización condicional del paso. `SlackConnectOptions` tiene `onAction` además de `onEvent`.
 

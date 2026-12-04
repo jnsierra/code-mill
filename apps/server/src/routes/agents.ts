@@ -68,6 +68,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
           engine: data.engine,
           model: data.model,
           skills: data.skills.length,
+          disallowedTools: data.disallowedTools,
           ...details,
         },
       });
@@ -150,6 +151,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         model: current.model,
         maxDurationSeconds: current.maxDurationSeconds,
         maxTurns: current.maxTurns,
+        disallowedTools: current.disallowedTools,
         prompt: buildRunPrompt({
           rolePrompt: current.rolePrompt,
           instruction:
@@ -190,6 +192,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
             engine: data.engine,
             model: data.model,
             skills: data.skills.length,
+            disallowedTools: data.disallowedTools,
           },
         });
         return { agentId: agent.id, version: 1 };
@@ -221,6 +224,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
       rolePrompt: old.rolePrompt,
       maxDurationSeconds: old.maxDurationSeconds,
       maxTurns: old.maxTurns,
+      disallowedTools: old.disallowedTools,
       skills: old.skills.map((skill) => ({ skillId: skill.skillId, version: skill.pinnedVersion })),
     };
     return reply

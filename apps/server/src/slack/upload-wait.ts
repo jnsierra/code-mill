@@ -39,16 +39,23 @@ export function uploadedFileIds(response: unknown): string[] {
 }
 
 /**
- * Espera a que el hilo tenga un mensaje con todos los archivos subidos. Devuelve `false` si no
- * apareció a tiempo o no se pudo leer el hilo: Slack ya aceptó los archivos, así que eso no
+ * Cómo terminó la espera. Solo `shown` asegura que lo que se publique después sale detrás de
+ * los archivos: `timeout`, el mensaje no apareció a tiempo; `unreadable`, no se pudo leer el
+ * hilo; `no_ids`, la subida no devolvió ids que buscar.
+ */
+export type FilesInThread = 'shown' | 'timeout' | 'unreadable' | 'no_ids';
+
+/**
+ * Espera a que el hilo tenga un mensaje con todos los archivos subidos. Si no apareció a tiempo
+ * o no se pudo leer el hilo lo dice, sin lanzar: Slack ya aceptó los archivos, así que eso no
  * es un fallo de la entrega.
  */
 export async function waitForFilesInThread(
   read: ThreadFilesReader,
   target: { channel: string; threadTs: string; fileIds: string[]; since: Date },
   options: UploadWaitOptions = {},
-): Promise<boolean> {
-  if (target.fileIds.length === 0) return false;
+): Promise<FilesInThread> {
+  if (target.fileIds.length === 0) return 'no_ids';
   const intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
   const attempts = Math.max(
     1,
@@ -73,10 +80,10 @@ export async function waitForFilesInThread(
           (message.files ?? []).flatMap((file) => (file.id === undefined ? [] : [file.id])),
         ),
       );
-      if (target.fileIds.every((id) => shared.has(id))) return true;
+      if (target.fileIds.every((id) => shared.has(id))) return 'shown';
     } catch {
-      return false;
+      return 'unreadable';
     }
   }
-  return false;
+  return 'timeout';
 }

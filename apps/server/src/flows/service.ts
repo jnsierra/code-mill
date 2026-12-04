@@ -91,7 +91,8 @@ const MAX_PASSES = FLOW_LIMITS.maxSteps * 3 + 10;
 async function addEvent(
   tx: DbOrTx,
   flowRunId: string,
-  type: 'status' | 'step',
+  /** `warning`: un aviso que no cambia ningún estado, solo queda en la bitácora. */
+  type: 'status' | 'step' | 'warning',
   payload: Record<string, unknown>,
 ): Promise<void> {
   await tx.insert(flowRunEvents).values({ flowRunId, type, payload });
@@ -169,6 +170,7 @@ async function closeQuestion(
       output: result.output ?? null,
       error,
       answeredBySlackUserId: result.answeredBy ?? null,
+      answeredBySlackUserName: null,
       finishedAt: new Date(),
     })
     .where(and(eq(flowRunSteps.id, row.id), eq(flowRunSteps.status, 'running')))
@@ -390,6 +392,8 @@ export interface QuestionAnswer {
   value: string;
   /** Usuario de Slack que respondió. Que esté permitido en el proyecto lo comprueba quien llama. */
   slackUserId: string;
+  /** Su nombre visible, si Slack lo dio. `null`: el panel muestra el identificador. */
+  slackUserName?: string | null;
   via: 'button' | 'text';
 }
 
@@ -428,6 +432,7 @@ export async function answerFlowQuestion(
         output,
         error: null,
         answeredBySlackUserId: answer.slackUserId,
+        answeredBySlackUserName: answer.slackUserName ?? null,
         finishedAt: new Date(),
       })
       .where(
@@ -448,6 +453,7 @@ export async function answerFlowQuestion(
       label: option.label,
       via: answer.via,
       slackUser: answer.slackUserId,
+      ...((answer.slackUserName ?? null) === null ? {} : { slackUserName: answer.slackUserName }),
     });
     return { step, option };
   });
@@ -767,7 +773,9 @@ async function runDelivery(
   });
 }
 
-export type FileDeliveryResult = { ok: true } | { ok: false; error: string };
+export type FileDeliveryResult =
+  /** `warning`: Slack los recibió, pero algo de lo que vino después merece quedar en la bitácora. */
+  { ok: true; warning?: string } | { ok: false; error: string };
 
 /**
  * Cierra una Entrega de archivos abierta: Slack los recibió, o los rechazó. La llama quien
@@ -805,6 +813,12 @@ export async function finishFileDelivery(
         ? { files: delivery.success ? delivery.data.files.length : 0, published: 'slack' }
         : { error: result.error }),
     });
+    if (result.ok && result.warning !== undefined) {
+      await addEvent(tx, step.flowRunId, 'warning', {
+        step: step.stepKey,
+        message: result.warning,
+      });
+    }
     return step;
   });
   if (closed === null) return false;

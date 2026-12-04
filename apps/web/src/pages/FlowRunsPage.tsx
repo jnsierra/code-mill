@@ -22,7 +22,12 @@ import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import { Icon } from '../icons.js';
 import { formatDate } from '../lib/files.js';
-import { flowRunDuration, idleStepLabel, shownStepStatus } from '../lib/flow-runs.js';
+import {
+  flowRunDuration,
+  flowRunWritesBranch,
+  idleStepLabel,
+  shownStepStatus,
+} from '../lib/flow-runs.js';
 import { ORIGIN_LABELS, excerpt, formatClock, formatCost, formatDuration } from '../lib/runs.js';
 import { Empty, Loading } from '../Loading.js';
 import { useCanOperate } from '../session.js';
@@ -138,7 +143,13 @@ const ANSWER_SOURCE_TEXT = { button: 'con un botón', text: 'con un texto en el 
 
 type QuestionView = Pick<
   FlowRunStepView,
-  'status' | 'input' | 'output' | 'error' | 'waitingUntil' | 'answeredBySlackUserId'
+  | 'status'
+  | 'input'
+  | 'output'
+  | 'error'
+  | 'waitingUntil'
+  | 'answeredBySlackUserId'
+  | 'answeredBySlackUserName'
 >;
 
 /** Una Pregunta: qué se preguntó, cuánto le queda mientras espera y qué se respondió. */
@@ -179,7 +190,9 @@ function QuestionResult({ step, now }: { step: QuestionView; now: number }) {
           <span className="cell-sub">
             {output.data.via === 'default'
               ? 'Nadie respondió a tiempo: se tomó la opción por defecto.'
-              : `Respondió ${step.answeredBySlackUserId ?? 'alguien'} en Slack${
+              : `Respondió ${
+                  step.answeredBySlackUserName ?? step.answeredBySlackUserId ?? 'alguien'
+                } en Slack${
                   output.data.via === undefined ? '' : ` ${ANSWER_SOURCE_TEXT[output.data.via]}`
                 }.`}
           </span>
@@ -481,6 +494,18 @@ function eventText(event: FlowRunEventView): React.ReactNode {
   const { payload } = event;
   const reason = typeof payload.reason === 'string' ? payload.reason : null;
   const error = typeof payload.error === 'string' ? payload.error : null;
+  if (event.type === 'warning') {
+    return (
+      <>
+        {typeof payload.step === 'string' && (
+          <>
+            Paso <span className="mono">{payload.step}</span>{' '}
+          </>
+        )}
+        <span className="warn-text">{String(payload.message)}</span>
+      </>
+    );
+  }
   if (event.type === 'status') {
     const status = flowRunStatusSchema.safeParse(payload.status);
     return (
@@ -495,7 +520,13 @@ function eventText(event: FlowRunEventView): React.ReactNode {
   // Una Pregunta deja además hasta cuándo espera y, al cerrarse, la respuesta y quién la dio.
   const waitingUntil = typeof payload.waitingUntil === 'string' ? payload.waitingUntil : null;
   const answer = typeof payload.answer === 'string' ? payload.answer : null;
-  const slackUser = typeof payload.slackUser === 'string' ? payload.slackUser : null;
+  // El nombre lo guarda la respuesta si Slack lo dio; las anteriores solo traen el identificador.
+  const slackUser =
+    typeof payload.slackUserName === 'string'
+      ? payload.slackUserName
+      : typeof payload.slackUser === 'string'
+        ? payload.slackUser
+        : null;
   // Una Revisión y su autor dan vueltas; la Revisión deja además su veredicto.
   const iteration = typeof payload.iteration === 'number' ? payload.iteration : null;
   const verdict = typeof payload.verdict === 'string' ? payload.verdict : null;
@@ -548,6 +579,16 @@ function eventText(event: FlowRunEventView): React.ReactNode {
   );
 }
 
+const EVENT_KINDS = {
+  status: { icon: 'flujos', label: 'Flujo' },
+  step: { icon: 'server', label: 'Paso' },
+  warning: { icon: 'alert', label: 'Aviso' },
+} as const;
+
+function eventKind(type: string): keyof typeof EVENT_KINDS {
+  return type === 'status' || type === 'warning' ? type : 'step';
+}
+
 export function FlowRunLog(props: { events: FlowRunEventView[]; startedAt: Date }) {
   const start = props.startedAt.getTime();
   return (
@@ -561,12 +602,8 @@ export function FlowRunLog(props: { events: FlowRunEventView[]; startedAt: Date 
             {formatClock(event.createdAt.getTime() - start)}
           </span>
           <span className="event-kind">
-            <Icon
-              name={event.type === 'status' ? 'flujos' : 'server'}
-              size={12}
-              strokeWidth={2.2}
-            />
-            {event.type === 'status' ? 'Flujo' : 'Paso'}
+            <Icon name={EVENT_KINDS[eventKind(event.type)].icon} size={12} strokeWidth={2.2} />
+            {EVENT_KINDS[eventKind(event.type)].label}
           </span>
           <div className="event-body">
             <p>{eventText(event)}</p>
@@ -677,13 +714,15 @@ function FlowRunDetail({ id }: { id: string }) {
         </div>
       </div>
 
-      <div className="card branch-strip">
-        <div>
-          <div className="label-caps">Branch del requerimiento</div>
-          <div className="mono">{flowRun.branchName}</div>
+      {flowRunWritesBranch(steps, finished) && (
+        <div className="card branch-strip">
+          <div>
+            <div className="label-caps">Branch del requerimiento</div>
+            <div className="mono">{flowRun.branchName}</div>
+          </div>
+          <CopyButton text={flowRun.branchName} label="Copiar branch" />
         </div>
-        <CopyButton text={flowRun.branchName} label="Copiar branch" />
-      </div>
+      )}
 
       <div className="card stack">
         <h2>Pedido</h2>

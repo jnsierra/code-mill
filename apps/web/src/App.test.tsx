@@ -231,6 +231,10 @@ describe('App', () => {
       expect(form).not.toContain('Rama por defecto');
       // Un proyecto nuevo propone proteger .github/.
       expect(form).toMatch(/<textarea[^>]*>\.github\/<\/textarea>/);
+      // Y el autor por defecto de los commits del agente.
+      expect(form).toContain('Autor de los commits');
+      expect(form).toMatch(/<input[^>]*value="code-mill"/);
+      expect(form).toMatch(/<input[^>]*value="code-mill@localhost"/);
     });
   });
 
@@ -403,6 +407,7 @@ describe('App', () => {
         rolePrompt: 'Rol.',
         maxDurationSeconds: 900,
         maxTurns: 40,
+        disallowedTools: [],
         skills: [],
       };
       const agentSeed: [readonly unknown[], unknown][] = [
@@ -423,6 +428,47 @@ describe('App', () => {
       const list = render('/agentes', session('lector'), undefined, agentSeed);
       expect(list).toContain('<th>Flujo</th>');
       expect(list).toContain('flujo-de-ayuda');
+    });
+
+    it('la pantalla del agente deja bloquear herramientas, y con Codex dice que no aplican', () => {
+      const info = {
+        id: agentId,
+        name: 'agente-question',
+        description: '',
+        active: true,
+        slackBotTokenSecret: null,
+        slackAppTokenSecret: null,
+        flow: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const current = (engine: string) => ({
+        id: agentId,
+        version: 1,
+        createdAt: now,
+        createdByEmail: null,
+        engine,
+        model: 'default',
+        rolePrompt: 'Rol.',
+        maxDurationSeconds: 900,
+        maxTurns: 40,
+        disallowedTools: ['Bash', 'WebSearch'],
+        skills: [],
+      });
+      const page = (engine: string) =>
+        render(`/agentes/${agentId}`, session('admin'), undefined, [
+          ...seed(),
+          [['agents', agentId], { agent: info, current: current(engine), versions: [] }],
+        ]);
+
+      const claude = page('claude');
+      expect(claude).toContain('Herramientas del motor bloqueadas');
+      expect(claude).toContain('2 bloqueadas');
+      expect(claude).toMatch(/<input type="checkbox" checked=""\/><span class="mono">WebSearch/);
+      expect(claude).toMatch(/<input type="checkbox"\/><span class="mono">RemoteTrigger/);
+      expect(claude).toMatch(/<input class="mono"[^>]* value="Bash"/);
+      expect(claude).not.toContain('Solo aplica a Claude');
+      expect(page('codex')).toContain('Solo aplica a Claude');
     });
 
     it('checkDraft: JSON roto, definición con problemas y agentes aún sin cargar', () => {
@@ -705,6 +751,37 @@ describe('App', () => {
       expect(html).toContain('Se actualiza sola');
     });
 
+    it('sin pasos que escriban no muestra el branch del requerimiento', () => {
+      const readOnly = steps.map((one) =>
+        one.repoAccess === 'write' ? { ...one, repoAccess: 'read' } : one,
+      );
+      const html = render(
+        `/ejecuciones/flujos/${id}`,
+        session('lector'),
+        undefined,
+        seed({}, readOnly),
+      );
+      expect(html).toContain('Clasificar el pedido');
+      expect(html).not.toContain('Branch del requerimiento');
+      expect(html).not.toContain('Copiar branch');
+    });
+
+    it('terminado el flujo, muestra el branch solo si corrió algún paso que escribe', () => {
+      const path = `/ejecuciones/flujos/${id}`;
+      const done = { status: 'succeeded', finishedAt: now };
+      // "arreglar" escribe y corrió.
+      expect(render(path, session('lector'), undefined, seed(done))).toContain(
+        'Branch del requerimiento',
+      );
+      // La condición tomó otra rama: ningún paso que escribe llegó a correr.
+      const otherBranch = steps.map((one) =>
+        one.repoAccess === 'write' ? { ...one, status: null, runId: null, runStatus: null } : one,
+      );
+      expect(render(path, session('lector'), undefined, seed(done, otherBranch))).not.toContain(
+        'Branch del requerimiento',
+      );
+    });
+
     it('solo operador y admin pueden cancelar, y solo mientras el flujo sigue abierto', () => {
       const path = `/ejecuciones/flujos/${id}`;
       expect(render(path, session('operador'), undefined, seed())).toContain('Cancelar flujo');
@@ -823,6 +900,54 @@ describe('App', () => {
         expect(html).toContain('espera respuesta hasta');
         expect(html).toMatch(/respuesta <span class="mono">si<\/span>/);
         expect(html).toContain('U0USUARIA1 en Slack');
+      });
+
+      it('respondida con el nombre que dio Slack: muestra el nombre y no el identificador', () => {
+        const html = view(
+          question({
+            status: 'succeeded',
+            output: { respuesta: 'si', via: 'text' },
+            answeredBySlackUserId: 'U0USUARIA1',
+            answeredBySlackUserName: 'Ana Pérez',
+            finishedAt: now,
+          }),
+          {},
+          [
+            {
+              id: 1,
+              type: 'step',
+              payload: {
+                step: 'preguntar',
+                status: 'succeeded',
+                answer: 'si',
+                via: 'text',
+                slackUser: 'U0USUARIA1',
+                slackUserName: 'Ana Pérez',
+              },
+              createdAt: now,
+            },
+          ],
+        );
+        expect(html).toContain('Respondió Ana Pérez en Slack con un texto en el hilo.');
+        expect(html).toContain('Ana Pérez en Slack');
+        expect(html).not.toContain('U0USUARIA1');
+      });
+
+      it('un aviso de la bitácora sale como aviso, con su paso y su texto', () => {
+        const html = view(question({ status: 'succeeded' }), {}, [
+          {
+            id: 1,
+            type: 'warning',
+            payload: { step: 'entregar', message: 'Slack no mostró el mensaje de archivos' },
+            createdAt: now,
+          },
+        ]);
+        expect(html).toContain('Aviso');
+        expect(html).toMatch(/Paso <span class="mono">entregar<\/span>/);
+        expect(html).toContain(
+          '<span class="warn-text">Slack no mostró el mensaje de archivos</span>',
+        );
+        expect(html).not.toContain('undefined');
       });
 
       it('por vencimiento: dice que se tomó la opción por defecto, o que venció', () => {
@@ -1138,6 +1263,23 @@ describe('App', () => {
         );
         expect(answered).toMatch(/Respuesta:.*<strong>Cancelar<\/strong>/s);
         expect(answered).toContain('Respondió U0USUARIA1 en Slack con un texto en el hilo.');
+        const named = view(
+          [
+            review({
+              rounds,
+              reviewQuestion: {
+                ...question,
+                status: 'succeeded',
+                output: { respuesta: 'cancelar', via: 'button' },
+                answeredBySlackUserId: 'U0USUARIA1',
+                answeredBySlackUserName: 'Ana Pérez',
+                finishedAt: now,
+              },
+            }),
+          ],
+          { status: 'cancelled', finishedAt: now },
+        );
+        expect(named).toContain('Respondió Ana Pérez en Slack con un botón.');
 
         const failed = view(
           [

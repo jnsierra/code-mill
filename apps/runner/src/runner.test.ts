@@ -35,6 +35,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
       forbiddenBranches: [],
       protectedPaths: ['.github/'],
       forbiddenCommitPrefixes: [],
+      gitAuthor: { name: 'code-mill', email: 'code-mill@localhost' },
     },
     repoAccess: 'read',
     workBranch: null,
@@ -44,6 +45,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     prompt: 'Rol\n<pedido>\nhola; rm -rf /\n</pedido>',
     maxDurationSeconds: 60,
     maxTurns: 10,
+    disallowedTools: [],
     structuredOutput: false,
     inputFiles: [],
     skills: [
@@ -314,6 +316,8 @@ describe('un trabajo', () => {
       `create ${job.sandboxName}`,
       `copyIn ${job.sandboxName} /home/agent/.claude/skills/explorar`,
       `exec ${job.sandboxName} mkdir`,
+      `exec ${job.sandboxName} git`,
+      `exec ${job.sandboxName} git`,
       `exec ${job.sandboxName} claude`,
       `copyOut ${job.sandboxName} /home/agent/artifacts`,
       `remove ${job.sandboxName}`,
@@ -348,6 +352,58 @@ describe('un trabajo', () => {
       '--max-turns',
       '10',
     ]);
+  });
+
+  it('las herramientas bloqueadas de la versión llegan al comando del motor', async () => {
+    let seen: readonly string[] = [];
+    const driver = new FakeSandboxDriver({
+      script: ({ argv }) => {
+        seen = argv;
+        return Promise.resolve(0);
+      },
+    });
+    await runJob(makeJob({ disallowedTools: ['WebSearch', 'CronCreate'] }), env(driver)).done;
+    expect(seen).toContain('--disallowedTools=WebSearch,CronCreate');
+    expect(seen.at(-1)).toContain('<pedido>');
+  });
+
+  it('fija el autor de los commits del proyecto antes de arrancar el motor', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({
+      project: {
+        ...makeJob().project,
+        gitAuthor: { name: 'Fábrica de Ana', email: 'fabrica@example.com' },
+      },
+    });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({ status: 'succeeded' });
+    expect(driver.gitConfig).toEqual([
+      ['--global', 'user.name', 'Fábrica de Ana'],
+      ['--global', 'user.email', 'fabrica@example.com'],
+    ]);
+    const calls = driver.calls.map((call) => call.split(' ').at(-1));
+    expect(calls.lastIndexOf('git')).toBeLessThan(calls.indexOf('claude'));
+  });
+
+  it('con un autor que podría leerse como opción no arranca el motor', async () => {
+    let engineRan = false;
+    const driver = new FakeSandboxDriver({
+      script: () => {
+        engineRan = true;
+        return Promise.resolve(0);
+      },
+    });
+    const job = makeJob({
+      project: { ...makeJob().project, gitAuthor: { name: '--global', email: 'a@b' } },
+    });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({
+      status: 'failed',
+      error: expect.stringMatching(/Falló el runner: .*Nombre de autor inválido/s) as unknown,
+    });
+    expect(engineRan).toBe(false);
+    expect(driver.gitConfig).toEqual([]);
+    expect(await driver.list()).toEqual([]);
   });
 
   it('sube como artefactos los archivos normales de la carpeta acordada', async () => {
@@ -679,6 +735,8 @@ describe('salida estructurada de un paso de un flujo', () => {
     expect(driver.calls).toEqual([
       `create ${job.sandboxName}`,
       `exec ${job.sandboxName} mkdir`,
+      `exec ${job.sandboxName} git`,
+      `exec ${job.sandboxName} git`,
       `exec ${job.sandboxName} claude`,
       `copyOut ${job.sandboxName} /home/agent/artifacts`,
       `copyOut ${job.sandboxName} /home/agent/salida`,
@@ -854,6 +912,8 @@ describe('archivos de pasos anteriores', () => {
       `create ${job.sandboxName}`,
       `copyIn ${job.sandboxName} /home/agent/insumos`,
       `exec ${job.sandboxName} mkdir`,
+      `exec ${job.sandboxName} git`,
+      `exec ${job.sandboxName} git`,
       `exec ${job.sandboxName} claude`,
       `copyOut ${job.sandboxName} /home/agent/artifacts`,
       `remove ${job.sandboxName}`,

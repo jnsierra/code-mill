@@ -9,11 +9,14 @@ import {
   userSchema,
 } from './entities.js';
 import {
+  DEFAULT_GIT_AUTHOR,
   DEFAULT_PROTECTED_PATHS,
   forbiddenBranchesSchema,
   forbiddenCommitPrefixesSchema,
   projectBranchSchema,
   protectedPathsSchema,
+  gitAuthorEmailSchema,
+  gitAuthorNameSchema,
 } from './branches.js';
 import { engineSchema, userRoleSchema } from './enums.js';
 import { flowDefinitionSchema, flowProblemSchema } from './flows.js';
@@ -141,6 +144,9 @@ export const createProjectRequestSchema = z.object({
   protectedPaths: protectedPathsSchema.default([...DEFAULT_PROTECTED_PATHS]),
   /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
   forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema.default([]),
+  /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
+  gitAuthorName: gitAuthorNameSchema.default(DEFAULT_GIT_AUTHOR.name),
+  gitAuthorEmail: gitAuthorEmailSchema.default(DEFAULT_GIT_AUTHOR.email),
 });
 export type CreateProjectRequest = z.input<typeof createProjectRequestSchema>;
 
@@ -154,6 +160,8 @@ export const updateProjectRequestSchema = z
     forbiddenBranches: forbiddenBranchesSchema,
     protectedPaths: protectedPathsSchema,
     forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema,
+    gitAuthorName: gitAuthorNameSchema,
+    gitAuthorEmail: gitAuthorEmailSchema,
     active: z.boolean(),
   })
   .partial()
@@ -307,6 +315,41 @@ export const AGENT_LIMITS = {
   maxTurns: 500,
 } as const;
 
+/**
+ * Nombre de una herramienta del motor que se puede bloquear. Va a `--disallowedTools` de Claude
+ * como argumento: solo letras, números y guion bajo, sin comas, espacios, paréntesis ni guion
+ * inicial, así que no puede leerse como opción ni como una regla con patrón (`Bash(git *)`).
+ */
+export const ENGINE_TOOL_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,99}$/;
+
+export const engineToolNameSchema = z
+  .string()
+  .trim()
+  .regex(
+    ENGINE_TOOL_NAME_PATTERN,
+    'Nombre de herramienta inválido: letras, números y guion bajo, como WebSearch',
+  );
+
+/**
+ * Herramientas propias de Claude Code que actúan con la cuenta de Claude del host o salen por el
+ * proveedor sin pasar por la lista de red. Son las candidatas a bloquear; el panel las sugiere.
+ */
+export const CLAUDE_HOST_ACCOUNT_TOOLS = [
+  'WebSearch',
+  'WebFetch',
+  'RemoteTrigger',
+  'CronCreate',
+  'Workflow',
+  'PushNotification',
+  'DesignSync',
+] as const;
+
+/** Herramientas bloqueadas de una versión de agente: sin repetir y en orden, para compararlas. */
+export const disallowedToolsSchema = z
+  .array(engineToolNameSchema)
+  .max(50)
+  .transform((tools) => [...new Set(tools)].sort());
+
 const agentName = z
   .string()
   .trim()
@@ -327,6 +370,11 @@ export const agentVersionInputSchema = z.object({
     .min(AGENT_LIMITS.minDurationSeconds)
     .max(AGENT_LIMITS.maxDurationSeconds),
   maxTurns: z.number().int().min(1).max(AGENT_LIMITS.maxTurns),
+  /**
+   * Herramientas del motor que esta versión no puede usar. Vacía (lo que se asume si no viene):
+   * todas permitidas. Solo aplica a Claude; Codex no tiene un equivalente por herramienta.
+   */
+  disallowedTools: disallowedToolsSchema.default([]),
   skills: z
     .array(
       z.object({
@@ -377,6 +425,7 @@ export const agentVersionContentSchema = z.object({
   rolePrompt: z.string(),
   maxDurationSeconds: z.number().int(),
   maxTurns: z.number().int(),
+  disallowedTools: z.array(z.string()),
   skills: z.array(
     z.object({
       skillId: z.uuid(),
@@ -444,6 +493,8 @@ export const agentPreviewResponseSchema = z.object({
   model: z.string(),
   maxDurationSeconds: z.number().int(),
   maxTurns: z.number().int(),
+  /** Herramientas que el motor no podrá usar. Con Codex no se aplican. */
+  disallowedTools: z.array(z.string()),
   prompt: z.string(),
   skills: z.array(
     z.object({

@@ -137,6 +137,10 @@ a {
   color: var(--st-failed);
 }
 
+.warn-text {
+  color: var(--st-timeout);
+}
+
 .icon {
   flex: none;
 }

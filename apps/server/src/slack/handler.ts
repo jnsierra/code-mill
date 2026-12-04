@@ -108,6 +108,47 @@ async function showAnswer(
   }
 }
 
+/** Lo más que se espera a Slack por el nombre de quien respondió antes de seguir sin él. */
+export const ANSWERER_NAME_TIMEOUT_MS = 3000;
+
+/** Nombre de quien responde, para mostrarlo en el panel: una línea, sin caracteres de control. */
+export function cleanSlackUserName(name: string | null): string | null {
+  if (name === null) return null;
+  const clean = name
+    .replace(/\p{Cc}+/gu, ' ')
+    .trim()
+    .slice(0, 100);
+  return clean === '' ? null : clean;
+}
+
+/**
+ * Nombre visible de quien responde una pregunta, o `null` si Slack no lo da a tiempo: sin el
+ * scope `users:read`, con Slack caído o lento. Nunca lanza: la respuesta vale igual, y el panel
+ * muestra el identificador.
+ */
+async function answererName(context: SlackHandlerContext, userId: string): Promise<string | null> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const name = await Promise.race([
+      context.api.userName(userId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Slack no respondió a tiempo'));
+        }, ANSWERER_NAME_TIMEOUT_MS);
+      }),
+    ]);
+    return cleanSlackUserName(name);
+  } catch (error) {
+    context.log.info(
+      { slackUser: userId, err: (error as Error).message },
+      'slack: no se pudo obtener el nombre de quien respondió, queda su identificador',
+    );
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Atiende la pulsación de un botón de una pregunta. Nada de lo que trae se da por bueno: el
  * bloque solo dice qué paso buscar, y el valor solo se compara con las opciones guardadas. Vale
@@ -155,6 +196,7 @@ export async function handleSlackAction(
     stepId,
     value: action.value,
     slackUserId: action.userId,
+    slackUserName: await answererName(context, action.userId),
     via: 'button',
   });
   if (accepted === null) {
@@ -323,6 +365,7 @@ export async function handleSlackEvent(
       stepId: chosen.step.id,
       value: chosen.option.value,
       slackUserId: event.user,
+      slackUserName: await answererName(context, event.user),
       via: 'text',
     });
     // Si otra respuesta llegó antes, esta no cuenta ni se toma por otra cosa.

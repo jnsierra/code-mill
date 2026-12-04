@@ -14,7 +14,7 @@ Desde este momento ya se puede usar en **Ejecuciones → Nueva ejecución**. En 
 Cada agente tiene su propia app: así Slack entrega cada mención solo al agente mencionado.
 
 1. En la pantalla del agente, abre **Asistente: conectar este agente con Slack** y pulsa **Copiar manifiesto**.
-2. En `https://api.slack.com/apps`: **Create New App** → **Paste a manifest** → elige el espacio → pega el manifiesto en la pestaña JSON → **Create**. El resumen debe mostrar 6 permisos y 3 eventos. El manifiesto activa además la interactividad (los botones de las preguntas de un flujo); con Socket Mode no pide ninguna URL.
+2. En `https://api.slack.com/apps`: **Create New App** → **Paste a manifest** → elige el espacio → pega el manifiesto en la pestaña JSON → **Create**. El resumen debe mostrar 7 permisos y 3 eventos. El manifiesto activa además la interactividad (los botones de las preguntas de un flujo); con Socket Mode no pide ninguna URL.
 3. **Basic Information → App-Level Tokens → Generate Token and Scopes**: nombre `socket-mode`, permiso `connections:write`. Copia el token (`xapp-…`).
 4. **Install App → Install to …**. Copia el *Bot User OAuth Token* (`xoxb-…`).
 
@@ -99,3 +99,4 @@ Un agente tiene como mucho un flujo activo por hilo; en otro hilo puede tener ot
 - **Apagarlo:** **Desactivar agente**. Su listener se cierra y deja de atender menciones.
 - **Renombrar o cambiar permisos de la app:** pega el manifiesto en la página **App Manifest** de la app y reinstálala cuando Slack lo pida. Los tokens no cambian.
 - **Apps creadas antes de las preguntas con botones (fase 17):** su manifiesto tenía la interactividad apagada. Copia el manifiesto de nuevo desde la pantalla del agente, pégalo en **App Manifest** de la app (`https://api.slack.com/apps` → la app → *App Manifest*) y guarda. Lo único que cambia es `settings.interactivity.is_enabled`, de `false` a `true`. Los permisos no cambian, así que Slack no debería pedir reinstalar; si lo pide, reinstala. Los tokens siguen valiendo y no hay que tocar nada en el panel. Compruébalo en **Interactivity & Shortcuts**: debe decir que está activada. Sin este paso los botones se ven, pero pulsarlos no llega a code-mill (Slack suele mostrar un aviso junto al botón); escribir la opción en el hilo funciona igual.
+- **Apps creadas antes de `users:read` (ajustes tras las pruebas de la 0.1):** con ese permiso el panel muestra el nombre de quien respondió una pregunta, no su identificador `U0…`. Copia el manifiesto de nuevo, pégalo en **App Manifest** y reinstala la app cuando Slack lo pida (cambian los permisos). Los tokens siguen valiendo. Sin este paso todo funciona igual y el panel muestra el identificador.

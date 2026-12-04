@@ -1,10 +1,15 @@
-import type { Engine, RunnerEvent } from '@code-mill/core';
+import { ENGINE_TOOL_NAME_PATTERN, type Engine, type RunnerEvent } from '@code-mill/core';
 
 export interface EngineCommandInput {
   /** Prompt completo. Va como un solo argumento del comando. */
   prompt: string;
   model: string;
   maxTurns: number;
+  /**
+   * Herramientas propias del motor que no puede usar. Vacía: todas. Solo Claude tiene cómo
+   * bloquearlas; Codex la ignora.
+   */
+  disallowedTools: readonly string[];
 }
 
 /** Cómo terminó el motor, según su propia salida y su código de salida. */
@@ -37,6 +42,19 @@ export const DEFAULT_MODEL = 'default';
 
 export function modelArgs(model: string): string[] {
   return model === DEFAULT_MODEL ? [] : ['--model', model];
+}
+
+/**
+ * Nombres de herramientas a bloquear, revisados de nuevo antes de llegar a un comando: vienen ya
+ * validados del plano de control, pero aquí acaban como argumento. Lanza si alguno no sirve.
+ */
+export function checkedToolNames(tools: readonly string[]): string[] {
+  for (const tool of tools) {
+    if (!ENGINE_TOOL_NAME_PATTERN.test(tool)) {
+      throw new Error(`nombre de herramienta inválido: ${JSON.stringify(tool)}`);
+    }
+  }
+  return [...tools];
 }
 
 /** Texto de un valor cualquiera, para mostrarlo en un evento. */

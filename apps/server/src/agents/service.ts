@@ -123,6 +123,7 @@ export async function describeAgentVersion(
     rolePrompt: row.rolePrompt,
     maxDurationSeconds: row.maxDurationSeconds,
     maxTurns: row.maxTurns,
+    disallowedTools: row.disallowedTools,
     skills: assigned,
   };
 }
@@ -132,7 +133,7 @@ function fingerprint(
   data: Pick<
     AgentVersionInput,
     'engine' | 'model' | 'rolePrompt' | 'maxDurationSeconds' | 'maxTurns'
-  > & { skills: { skillId: string; version: number | null }[] },
+  > & { disallowedTools: string[]; skills: { skillId: string; version: number | null }[] },
 ): string {
   return JSON.stringify([
     data.engine,
@@ -140,6 +141,7 @@ function fingerprint(
     data.rolePrompt,
     data.maxDurationSeconds,
     data.maxTurns,
+    [...data.disallowedTools].sort(),
     data.skills
       .map((skill) => [skill.skillId, skill.version])
       .sort(([a = ''], [b = '']) => String(a).localeCompare(String(b))),
@@ -209,6 +211,7 @@ export async function insertAgentVersion(
       rolePrompt: data.rolePrompt,
       maxDurationSeconds: data.maxDurationSeconds,
       maxTurns: data.maxTurns,
+      disallowedTools: data.disallowedTools,
       createdByUserId: userId,
     })
     .returning({ id: agentVersions.id });

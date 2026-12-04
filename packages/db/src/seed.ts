@@ -34,6 +34,9 @@ const projectSeedSchema = z.strictObject({
   forbiddenBranches: z.array(z.string().min(1)).optional(),
   protectedPaths: z.array(z.string().min(1)).optional(),
   forbiddenCommitPrefixes: z.array(z.string().min(1)).optional(),
+  // Si faltan, el autor de los commits es el de la tabla (`code-mill <code-mill@localhost>`).
+  gitAuthorName: z.string().min(1).optional(),
+  gitAuthorEmail: z.string().min(1).optional(),
 });
 
 const agentSeedSchema = z.strictObject({
@@ -43,6 +46,8 @@ const agentSeedSchema = z.strictObject({
   model: z.string().min(1),
   maxDurationSeconds: z.number().int().min(1),
   maxTurns: z.number().int().min(1),
+  /** Herramientas del motor bloqueadas. Si falta, ninguna. */
+  disallowedTools: z.array(z.string().min(1)).default([]),
   /** Nombres de skills; se asignan sin fijar versión ("la última"). */
   skills: z.array(z.string().min(1)).default([]),
 });
@@ -129,6 +134,7 @@ export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult
           rolePrompt,
           maxDurationSeconds: seed.maxDurationSeconds,
           maxTurns: seed.maxTurns,
+          disallowedTools: seed.disallowedTools,
         })
         .returning({ id: agentVersions.id });
       if (!version) throw new Error(`No se pudo crear la versión del agente ${name}`);

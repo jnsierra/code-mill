@@ -804,3 +804,43 @@ describe('recuperación', () => {
     expect(await statusOf(id)).toMatchObject({ status: 'queued', attempt: 0, runnerId: null });
   });
 });
+
+describe('herramientas bloqueadas y autor de los commits en el trabajo', () => {
+  it('el trabajo lleva las herramientas de la versión con que se creó y el autor vigente del proyecto', async () => {
+    const before = await createRun();
+    const saved = await admin.request({
+      method: 'POST',
+      url: `/api/agents/${agentId}/versions`,
+      payload: {
+        engine: 'claude',
+        model: 'sonnet',
+        rolePrompt: 'Eres un agente de prueba.',
+        maxDurationSeconds: 600,
+        maxTurns: 20,
+        skills: [{ skillId, version: null }],
+        disallowedTools: ['WebSearch', 'CronCreate'],
+      },
+    });
+    expect(saved.statusCode, saved.body).toBe(201);
+    const after = await createRun();
+
+    const runner = await createRunner(2);
+    const first = await runner.claim();
+    expect(first?.runId).toBe(before);
+    // Regla 4: la versión del agente se fijó al crear la ejecución.
+    expect(first?.disallowedTools).toEqual([]);
+    expect(first?.project.gitAuthor).toEqual({ name: 'code-mill', email: 'code-mill@localhost' });
+
+    // Como las barreras del push, el autor se lee al reclamar.
+    const edited = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      payload: { gitAuthorName: 'Fábrica', gitAuthorEmail: 'fabrica@example.com' },
+    });
+    expect(edited.statusCode, edited.body).toBe(200);
+    const second = await runner.claim();
+    expect(second?.runId).toBe(after);
+    expect(second?.disallowedTools).toEqual(['CronCreate', 'WebSearch']);
+    expect(second?.project.gitAuthor).toEqual({ name: 'Fábrica', email: 'fabrica@example.com' });
+  });
+});

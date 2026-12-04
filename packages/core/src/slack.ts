@@ -129,6 +129,7 @@ export const SLACK_BOT_SCOPES = [
   'chat:write', // responder
   'files:write', // subir artefactos
   'reactions:write', // confirmar la recepción con una reacción
+  'users:read', // el nombre de quien responde una pregunta, para el panel
 ] as const;
 
 export const SLACK_BOT_EVENTS = ['app_mention', 'message.channels', 'message.groups'] as const;

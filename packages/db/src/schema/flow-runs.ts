@@ -148,6 +148,11 @@ export const flowRunSteps = pgTable(
     slackMessageTs: text('slack_message_ts'),
     /** Pregunta: usuario de Slack que respondió. Vacío si venció o se cerró sin respuesta. */
     answeredBySlackUserId: text('answered_by_slack_user_id'),
+    /**
+     * Pregunta: nombre de quien respondió, como lo dio Slack al responder. Vacío si no se pudo
+     * obtener, o si la respuesta es anterior a esta columna: se muestra el identificador.
+     */
+    answeredBySlackUserName: text('answered_by_slack_user_name'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),

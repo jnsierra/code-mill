@@ -16,6 +16,7 @@ import {
   type SlackBlocksPost,
   type SlackEnvelope,
   type SlackFilesUpload,
+  type SlackFilesUploadResult,
   type SlackMessageUpdate,
   type SlackPost,
 } from './slack/api.js';
@@ -30,6 +31,7 @@ import {
   reportToSlack,
   type NotifierContext,
 } from './slack/notifier.js';
+import type { FilesInThread } from './slack/upload-wait.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
 const {
@@ -127,7 +129,20 @@ class FakeSlack implements SlackApi {
   rejectUploads: string | null = null;
   /** Subidas que fallan por un error pasajero (red). */
   failUploads = 0;
-  async uploadFiles(upload: SlackFilesUpload): Promise<void> {
+  /**
+   * Nombres que da `users.info`. Sin entrada, falla como con las apps sin `users:read`
+   * (`missing_scope`).
+   */
+  userNames = new Map<string, string | null>();
+  userNameLookups: string[] = [];
+  userName(userId: string): Promise<string | null> {
+    this.userNameLookups.push(userId);
+    const name = this.userNames.get(userId);
+    return name === undefined ? Promise.reject(new Error('missing_scope')) : Promise.resolve(name);
+  }
+  /** Si el mensaje de archivos se ve en el hilo antes de seguir. */
+  filesInThread: FilesInThread = 'shown';
+  async uploadFiles(upload: SlackFilesUpload): Promise<SlackFilesUploadResult> {
     if (this.rejectUploads !== null) throw new SlackRejectedError(this.rejectUploads);
     if (this.failUploads > 0) {
       this.failUploads -= 1;
@@ -143,6 +158,7 @@ class FakeSlack implements SlackApi {
       text: upload.text,
       files,
     });
+    return { inThread: this.filesInThread };
   }
 }
 
@@ -1420,6 +1436,27 @@ describe('flujos desde Slack', () => {
       return row;
     };
 
+    it('si Slack no muestra el mensaje de archivos a tiempo, la entrega cuenta y queda un aviso en la bitácora', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n' });
+      slack.filesInThread = 'timeout';
+
+      await reportToSlack(withStore());
+
+      expect(slack.fileUploads).toHaveLength(1);
+      expect((await stepRow(flowRunId, 'entregar')).status).toBe('succeeded');
+      expect((await flowOf(flowRunId)).status).toBe('succeeded');
+      const warnings = await ctx.database.db
+        .select({ payload: flowRunEvents.payload })
+        .from(flowRunEvents)
+        .where(and(eq(flowRunEvents.flowRunId, flowRunId), eq(flowRunEvents.type, 'warning')));
+      expect(warnings.map((event) => event.payload)).toEqual([
+        {
+          step: 'entregar',
+          message: expect.stringMatching(/dentro de la espera.*puede salir antes/) as unknown,
+        },
+      ]);
+    });
+
     it('un agente produce imágenes, otro arma un documento con ellas y el documento se publica en el hilo', async () => {
       const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n', 'portada.png': 'png-3' });
 
@@ -1894,6 +1931,41 @@ describe('flujos desde Slack', () => {
       await reportToSlack(notifier());
       expect(slack.posts).toHaveLength(1);
       expect(slack.posts[0]?.text).toContain('⚙️ Flujo terminado');
+    });
+
+    it('la respuesta guarda el nombre que da Slack de quien respondió, con botón o con texto', async () => {
+      slack.userNames.set(USER, '  Ana\nPérez ');
+      const flowRunId = await ask();
+      await press('si');
+
+      expect(slack.userNameLookups).toEqual([USER]);
+      expect(await stepRow()).toMatchObject({
+        answeredBySlackUserId: USER,
+        answeredBySlackUserName: 'Ana Pérez',
+      });
+      expect((await answerEvents(flowRunId)).at(-1)).toMatchObject({
+        slackUser: USER,
+        slackUserName: 'Ana Pérez',
+      });
+      const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+      expect(
+        detail.json<FlowRunDetailResponse>().steps.find((step) => step.key === 'preguntar'),
+      ).toMatchObject({ answeredBySlackUserId: USER, answeredBySlackUserName: 'Ana Pérez' });
+    });
+
+    it('si Slack no da el nombre, la respuesta vale igual y queda el identificador', async () => {
+      // Sin `users:read`, `users.info` falla: es lo que pasa con las apps instaladas antes.
+      const flowRunId = await ask();
+      const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'sí, sigue' }));
+
+      expect(outcome).toMatchObject({ result: 'answered', flowRunId, answer: 'si' });
+      expect(slack.userNameLookups).toEqual([USER]);
+      expect(await stepRow()).toMatchObject({
+        status: 'succeeded',
+        answeredBySlackUserId: USER,
+        answeredBySlackUserName: null,
+      });
+      expect((await answerEvents(flowRunId)).at(-1)).not.toHaveProperty('slackUserName');
     });
 
     it('un texto en el hilo idéntico a una opción también responde', async () => {

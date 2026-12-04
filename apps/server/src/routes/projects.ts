@@ -30,6 +30,8 @@ const TRACKED = [
   'forbiddenBranches',
   'protectedPaths',
   'forbiddenCommitPrefixes',
+  'gitAuthorName',
+  'gitAuthorEmail',
 ] as const;
 
 function sameValue(a: unknown, b: unknown): boolean {

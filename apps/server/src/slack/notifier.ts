@@ -14,6 +14,7 @@ import { access } from 'node:fs/promises';
 import { finishFileDelivery, stepFailure } from '../flows/service.js';
 import type { ArtifactStore } from '../runs/artifacts.js';
 import { SlackRejectedError, type SlackApi } from './api.js';
+import type { FilesInThread } from './upload-wait.js';
 import { flowRunUrl, runUrl } from './handler.js';
 import {
   openQuestionBlocks,
@@ -364,6 +365,20 @@ const UPLOAD_REJECTIONS: Record<string, string> = {
 };
 
 /**
+ * Aviso para la bitácora cuando Slack aceptó los archivos pero su mensaje no se vio en el hilo
+ * antes de seguir: lo que el flujo publique después (su final) puede salir antes que ellos.
+ */
+export function filesNotSeenWarning(inThread: Exclude<FilesInThread, 'shown'>): string {
+  const why: Record<typeof inThread, string> = {
+    timeout: 'Slack no mostró el mensaje de archivos en el hilo dentro de la espera',
+    unreadable: 'no se pudo leer el hilo para ver el mensaje de archivos',
+    no_ids:
+      'Slack no devolvió los ids de los archivos subidos, así que no se pudo esperar su mensaje',
+  };
+  return `${why[inThread]}: los archivos se entregaron, pero el aviso final puede salir antes que ellos.`;
+}
+
+/**
  * Sube al hilo los archivos de las Entregas de archivos abiertas y cierra cada paso con lo que
  * pasó (`finishFileDelivery`): bien si Slack los recibió, fallido si los rechazó o si alguno ya
  * no está en disco. Van todos en un solo mensaje, con el texto del paso: no queda una entrega a
@@ -422,6 +437,7 @@ export async function reportFileDeliveries(context: NotifierContext): Promise<nu
 
     const where = { flowRunId: step.flowRunId, step: step.stepKey };
     let failure: string | null = null;
+    let inThread: FilesInThread = 'shown';
     try {
       const files: { filename: string; path: string }[] = [];
       for (const file of delivery.data.files) {
@@ -434,7 +450,12 @@ export async function reportFileDeliveries(context: NotifierContext): Promise<nu
         await access(path);
         files.push({ filename: file.name, path });
       }
-      await api.uploadFiles({ channel, threadTs, text: delivery.data.text, files });
+      ({ inThread } = await api.uploadFiles({
+        channel,
+        threadTs,
+        text: delivery.data.text,
+        files,
+      }));
     } catch (error) {
       if (error instanceof SlackRejectedError) {
         const reason = Object.hasOwn(UPLOAD_REJECTIONS, error.reason)
@@ -457,7 +478,9 @@ export async function reportFileDeliveries(context: NotifierContext): Promise<nu
     await finishFileDelivery(
       context.db,
       step.id,
-      failure === null ? { ok: true } : { ok: false, error: failure },
+      failure === null
+        ? { ok: true, ...(inThread === 'shown' ? {} : { warning: filesNotSeenWarning(inThread) }) }
+        : { ok: false, error: failure },
     );
     if (failure === null) reported += 1;
   }

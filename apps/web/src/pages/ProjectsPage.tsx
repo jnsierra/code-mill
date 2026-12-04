@@ -1,4 +1,5 @@
 import {
+  DEFAULT_GIT_AUTHOR,
   DEFAULT_PROTECTED_PATHS,
   ENGINES,
   WORK_BRANCH_PREFIX,
@@ -130,6 +131,8 @@ interface FormValues {
   forbiddenBranches: string;
   protectedPaths: string;
   forbiddenCommitPrefixes: string;
+  gitAuthorName: string;
+  gitAuthorEmail: string;
 }
 
 const EMPTY: FormValues = {
@@ -141,6 +144,8 @@ const EMPTY: FormValues = {
   forbiddenBranches: '',
   protectedPaths: DEFAULT_PROTECTED_PATHS.join('\n'),
   forbiddenCommitPrefixes: '',
+  gitAuthorName: DEFAULT_GIT_AUTHOR.name,
+  gitAuthorEmail: DEFAULT_GIT_AUTHOR.email,
 };
 
 /** Una entrada por línea, sin las vacías. */
@@ -164,6 +169,8 @@ function toRequest(values: FormValues): CreateProjectRequest {
     forbiddenBranches: lines(values.forbiddenBranches),
     protectedPaths: lines(values.protectedPaths),
     forbiddenCommitPrefixes: lines(values.forbiddenCommitPrefixes),
+    gitAuthorName: values.gitAuthorName,
+    gitAuthorEmail: values.gitAuthorEmail,
   };
 }
 
@@ -307,6 +314,34 @@ function ProjectForm(props: {
             Uno por línea. Un push con un commit cuyo asunto empiece así se rechaza.
           </small>
         </label>
+        <h2>Autor de los commits</h2>
+        <p className="muted">
+          Los commits que haga un agente dentro del sandbox salen con este nombre y este correo,
+          como autor y como committer.
+        </p>
+        <div className="grid-2">
+          <label>
+            Nombre del autor
+            <input
+              required
+              value={values.gitAuthorName}
+              onChange={(event) => {
+                set('gitAuthorName')(event.target.value);
+              }}
+            />
+          </label>
+          <label>
+            Correo del autor
+            <input
+              required
+              className="mono"
+              value={values.gitAuthorEmail}
+              onChange={(event) => {
+                set('gitAuthorEmail')(event.target.value);
+              }}
+            />
+          </label>
+        </div>
         {!props.disabled && (
           <div>
             <button type="submit" className="button primary" disabled={props.pending}>
@@ -436,6 +471,8 @@ function ProjectDetail() {
                     forbiddenBranches: project.forbiddenBranches.join('\n'),
                     protectedPaths: project.protectedPaths.join('\n'),
                     forbiddenCommitPrefixes: project.forbiddenCommitPrefixes.join('\n'),
+                    gitAuthorName: project.gitAuthorName,
+                    gitAuthorEmail: project.gitAuthorEmail,
                   }}
                   disabled={!canEdit}
                   pending={update.isPending}

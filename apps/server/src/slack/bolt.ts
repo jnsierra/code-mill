@@ -88,6 +88,11 @@ export function webSlackApi(client: WebClient, botUserId?: string): SlackApi {
             ],
       );
     },
+    async userName(userId) {
+      const { user } = await client.users.info({ user: userId });
+      const candidates = [user?.profile?.display_name, user?.profile?.real_name, user?.real_name];
+      return candidates.map((name) => name?.trim() ?? '').find((name) => name !== '') ?? null;
+    },
     async uploadFile({ channel, threadTs, filename, path }) {
       await client.filesUploadV2({
         channel_id: channel,
@@ -112,12 +117,11 @@ export function webSlackApi(client: WebClient, botUserId?: string): SlackApi {
         });
         // Slack publica el mensaje un momento después de aceptar la subida: sin esta espera,
         // lo que se publique a continuación (el final del flujo) sale antes que los archivos.
-        await waitForFilesInThread((query) => client.conversations.replies(query), {
-          channel,
-          threadTs,
-          fileIds: uploadedFileIds(response),
-          since,
-        });
+        const inThread = await waitForFilesInThread(
+          (query) => client.conversations.replies(query),
+          { channel, threadTs, fileIds: uploadedFileIds(response), since },
+        );
+        return { inThread };
       } catch (error) {
         const { code, data } = error as { code?: unknown; data?: { error?: unknown } };
         if (code === ErrorCode.PlatformError) {

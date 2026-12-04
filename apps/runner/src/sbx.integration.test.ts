@@ -51,6 +51,7 @@ function job(engine: Engine, model: string): RunnerJob {
       forbiddenBranches: [],
       protectedPaths: ['.github/'],
       forbiddenCommitPrefixes: [],
+      gitAuthor: { name: 'code-mill', email: 'code-mill@localhost' },
     },
     repoAccess: 'read',
     workBranch: null,
@@ -65,6 +66,7 @@ function job(engine: Engine, model: string): RunnerJob {
     }),
     maxDurationSeconds: 240,
     maxTurns: 15,
+    disallowedTools: [],
     structuredOutput: false,
     inputFiles: [],
     skills: [
@@ -113,7 +115,8 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
   };
 
   it('Claude responde una pregunta sobre el repo usando la skill, y no queda sandbox', async () => {
-    const target = job('claude', 'sonnet');
+    // Con herramientas bloqueadas, como las que actúan con la cuenta de Claude del host.
+    const target = { ...job('claude', 'sonnet'), disallowedTools: ['WebSearch', 'RemoteTrigger'] };
     const { controlPlane, events } = await run(target);
 
     expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
@@ -125,6 +128,10 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
     // El login de Claude del host no debe traer al sandbox los conectores de esa cuenta.
     const init = events.find((event) => event.type === 'log' && 'mcpServers' in event.payload);
     expect(init?.payload.mcpServers).toEqual([]);
+    // Las bloqueadas no llegan al motor; las demás siguen ahí.
+    expect(init?.payload.tools).toEqual(expect.arrayContaining(['Bash', 'Read']));
+    expect(init?.payload.tools).not.toContain('WebSearch');
+    expect(init?.payload.tools).not.toContain('RemoteTrigger');
     const result = events.find((event) => event.type === 'result');
     expect(String(result?.payload.text)).toMatch(/hello world/i);
     expect(controlPlane.artifacts.map((artifact) => artifact.name)).toContain('respuesta.md');
@@ -199,12 +206,20 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
       return { controlPlane, events };
     };
 
-    const localJob = (repoAccess: 'read' | 'write'): RunnerJob => {
-      const target = job('claude', 'sonnet');
+    const AUTHOR = { name: 'Fábrica de prueba', email: 'fabrica@example.com' };
+
+    const localJob = (repoAccess: 'read' | 'write', engine: Engine = 'claude'): RunnerJob => {
+      const target = job(engine, engine === 'claude' ? 'sonnet' : 'default');
       const workBranch = repoAccess === 'write' ? `code-mill/${target.runId.slice(0, 8)}` : null;
       return {
         ...target,
-        project: { ...target.project, name: 'local', repoUrl: LOCAL_URL, defaultBranch: 'main' },
+        project: {
+          ...target.project,
+          name: 'local',
+          repoUrl: LOCAL_URL,
+          defaultBranch: 'main',
+          gitAuthor: AUTHOR,
+        },
         repoAccess,
         workBranch,
         skills: [],
@@ -223,12 +238,42 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
       const { controlPlane, events } = await runLocal(target);
 
       expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+      // Control de la prueba de herramientas bloqueadas: sin la opción, el motor sí las lista.
+      const init = events.find((event) => event.type === 'log' && 'tools' in event.payload);
+      expect(init?.payload.tools).toEqual(expect.arrayContaining(['WebSearch', 'RemoteTrigger']));
       const push = events.find((event) => event.type === 'push');
       expect(push?.payload).toMatchObject({ status: 'pushed', branch: target.workBranch });
       expect(git(origin, 'show', `refs/heads/${target.workBranch ?? ''}:NOTAS.md`)).toMatch(
         /hola desde el sandbox/,
       );
       expect(git(origin, 'rev-parse', 'refs/heads/main')).toBe(main);
+      // El commit sale con el autor del proyecto, como autor y como committer.
+      expect(
+        git(
+          origin,
+          'log',
+          '-1',
+          '--format=%an <%ae>|%cn <%ce>',
+          `refs/heads/${target.workBranch ?? ''}`,
+        ),
+      ).toBe(`${AUTHOR.name} <${AUTHOR.email}>|${AUTHOR.name} <${AUTHOR.email}>`);
+      expect(await ours()).toEqual([]);
+    }, 300_000);
+
+    it('con Codex, el commit de una ejecución que escribe también sale con el autor del proyecto', async () => {
+      const target = localJob('write', 'codex');
+      const { controlPlane } = await runLocal(target);
+
+      expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+      expect(
+        git(
+          origin,
+          'log',
+          '-1',
+          '--format=%an <%ae>|%cn <%ce>',
+          `refs/heads/${target.workBranch ?? ''}`,
+        ),
+      ).toBe(`${AUTHOR.name} <${AUTHOR.email}>|${AUTHOR.name} <${AUTHOR.email}>`);
       expect(await ours()).toEqual([]);
     }, 300_000);
 

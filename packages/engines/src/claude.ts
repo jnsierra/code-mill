@@ -2,6 +2,7 @@ import type { RunnerEvent } from '@code-mill/core';
 import {
   asNumber,
   asRecord,
+  checkedToolNames,
   modelArgs,
   parseJsonLine,
   toText,
@@ -48,6 +49,8 @@ class ClaudeParser implements EngineOutputParser {
               skills: event.skills,
               // Debe ser una lista vacía: el comando arranca sin servidores MCP.
               mcpServers: mcpServerNames(event.mcp_servers),
+              // Las bloqueadas con `--disallowedTools` no deben estar aquí.
+              tools: Array.isArray(event.tools) ? event.tools.map(toText) : undefined,
             },
           },
         ];
@@ -149,10 +152,20 @@ function describeFailure(event: Record<string, unknown>): string {
   return detail === '' ? `Claude terminó con ${kind}` : `Claude terminó con ${kind}: ${detail}`;
 }
 
+/**
+ * Herramientas que esta versión del agente no puede usar. La opción admite varios valores
+ * seguidos, así que va en un solo argumento con `=` y los nombres separados por comas: nunca se
+ * come el argumento siguiente. Sin herramientas no se pasa.
+ */
+function disallowedToolsArgs(tools: readonly string[]): string[] {
+  const names = checkedToolNames(tools);
+  return names.length === 0 ? [] : [`--disallowedTools=${names.join(',')}`];
+}
+
 export const claudeAdapter: EngineAdapter = {
   engine: 'claude',
   skillsDir: '/home/agent/.claude/skills',
-  buildCommand: ({ prompt, model, maxTurns }) => [
+  buildCommand: ({ prompt, model, maxTurns, disallowedTools }) => [
     'claude',
     '--print',
     '--output-format',
@@ -163,6 +176,7 @@ export const claudeAdapter: EngineAdapter = {
     // cuenta (correo, documentos, Figma) y el motor los usaría con permisos omitidos. Con esta
     // opción y sin `--mcp-config` no se carga ninguno, tampoco los de un `.mcp.json` del repo.
     '--strict-mcp-config',
+    ...disallowedToolsArgs(disallowedTools),
     ...modelArgs(model),
     '--max-turns',
     String(maxTurns),

@@ -143,6 +143,9 @@ export const codexAdapter: EngineAdapter = {
   engine: 'codex',
   skillsDir: '/home/agent/.agents/skills',
   // Codex no tiene un tope de turnos: el límite que aplica es el tiempo máximo de la ejecución.
+  // `disallowedTools` no se usa: `codex exec` (0.172) no tiene una lista de herramientas por
+  // nombre, solo `--enable`/`--disable` de características enteras (`features.<nombre>`), que no
+  // son herramientas. El panel dice que el campo solo aplica a Claude.
   buildCommand: ({ prompt, model }) => [
     'codex',
     'exec',

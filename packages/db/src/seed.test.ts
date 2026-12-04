@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   SKILL_LIMITS,
   createAgentRequestSchema,
+  createProjectRequestSchema,
   parseSkillMd,
   settingsSchema,
   skillFilePathProblem,
@@ -101,6 +102,28 @@ describe('datos iniciales del repo', () => {
       .where(eq(skills.name, 'preparar-node'));
     expect(files.map((file) => file.path)).toEqual(['scripts/instalar-node.sh']);
     expect(files[0]?.content.toString()).toMatch(/^#!\/bin\/sh\n/);
+  });
+
+  it('el proyecto y los agentes quedan con los valores por defecto de lo que no traen', async () => {
+    const { db } = database;
+    const [project] = await db.select().from(projects).where(eq(projects.name, 'ejemplo'));
+    expect(project).toMatchObject({
+      gitAuthorName: 'code-mill',
+      gitAuthorEmail: 'code-mill@localhost',
+    });
+    const versions = await db.select().from(agentVersions);
+    expect(versions.map((version) => version.disallowedTools)).toEqual([[], [], []]);
+  });
+
+  it('cada proyecto cumple las reglas de un proyecto creado desde el panel', async () => {
+    const files = (await readdir(join(REPO_SEEDS, 'projects'))).filter((file) =>
+      file.endsWith('.json'),
+    );
+    for (const file of files) {
+      const seed: unknown = JSON.parse(await readFile(join(REPO_SEEDS, 'projects', file), 'utf8'));
+      const result = createProjectRequestSchema.safeParse(seed);
+      expect(result.error?.issues, file).toBeUndefined();
+    }
   });
 
   it('repetir la carga no duplica nada', async () => {

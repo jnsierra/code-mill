@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { repoAccessSchema } from './branches.js';
+import { DEFAULT_GIT_AUTHOR, repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema, runnerDriverSchema, type RunnerDriver } from './enums.js';
 import { MAX_STEP_OUTPUT_BYTES } from './prompt.js';
 import { runStatusSchema } from './run-status.js';
@@ -102,6 +102,8 @@ export const runnerJobSchema = z.object({
     forbiddenBranches: z.array(z.string()),
     protectedPaths: z.array(z.string()),
     forbiddenCommitPrefixes: z.array(z.string()),
+    /** Autor (y committer) de los commits del agente. El runner lo fija en el sandbox. */
+    gitAuthor: z.object({ name: z.string(), email: z.string() }).default({ ...DEFAULT_GIT_AUTHOR }),
   }),
   /** `write`: al terminar el motor, el runner trae el branch del sandbox y lo sube. */
   repoAccess: repoAccessSchema,
@@ -114,6 +116,8 @@ export const runnerJobSchema = z.object({
   prompt: z.string(),
   maxDurationSeconds: z.number().int(),
   maxTurns: z.number().int(),
+  /** Herramientas que el motor no puede usar (`--disallowedTools` en Claude). Codex la ignora. */
+  disallowedTools: z.array(z.string()).default([]),
   /**
    * `true`: es un paso de un flujo que declara una salida estructurada. Al terminar bien el
    * motor, el runner recoge `SANDBOX_OUTPUT_DIR/SANDBOX_OUTPUT_FILE` y lo envía al cerrar.

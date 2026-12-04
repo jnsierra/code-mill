@@ -55,6 +55,8 @@ export class FakeSandboxDriver implements SandboxDriver {
   readonly kind = 'fake';
   /** Historial de llamadas, en orden: `create cm-1`, `exec cm-1 …`, `remove cm-1`. */
   readonly calls: string[] = [];
+  /** Argumentos de cada `git config` que se pidió, tras `git config`. */
+  readonly gitConfig: (readonly string[])[] = [];
   private readonly sandboxes = new Map<string, FakeSandbox>();
 
   constructor(private readonly options: FakeDriverOptions = {}) {}
@@ -95,8 +97,12 @@ export class FakeSandboxDriver implements SandboxDriver {
     this.calls.push(`exec ${name} ${argv[0] ?? ''}`.trim());
     const sandbox = this.sandboxes.get(name);
     if (!sandbox) return { exitCode: 125 }; // lo mismo que devuelve `sbx exec` si no existe
-    // Preparar carpetas no es trabajo del motor: no pasa por el guion.
+    // Preparar carpetas y fijar el autor de git no es trabajo del motor: no pasa por el guion.
     if (argv[0] === 'mkdir') return { exitCode: 0 };
+    if (argv[0] === 'git' && argv[1] === 'config') {
+      this.gitConfig.push(argv.slice(2));
+      return { exitCode: 0 };
+    }
 
     const { signal } = sandbox.abort;
     const context: FakeExecContext = {

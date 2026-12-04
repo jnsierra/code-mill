@@ -194,6 +194,58 @@ describe('crear y versionar agentes', () => {
     ]);
   });
 
+  it('las herramientas bloqueadas se versionan: por defecto ninguna, cambiarlas crea versión y se restauran', async () => {
+    const { id, payload } = await createAgent();
+    expect((await detail(id)).current.disallowedTools).toEqual([]);
+
+    const saved = await admin.request({
+      method: 'POST',
+      url: `/api/agents/${id}/versions`,
+      payload: versionBody(payload, { disallowedTools: ['WebSearch', 'RemoteTrigger'] }),
+    });
+    expect(saved.statusCode, saved.body).toBe(201);
+    expect((await detail(id)).current.disallowedTools).toEqual(['RemoteTrigger', 'WebSearch']);
+
+    // El mismo conjunto en otro orden no es un cambio.
+    const same = await admin.request({
+      method: 'POST',
+      url: `/api/agents/${id}/versions`,
+      payload: versionBody(payload, { disallowedTools: ['WebSearch', 'RemoteTrigger'].reverse() }),
+    });
+    expect(same.statusCode).toBe(409);
+
+    const bad = await admin.request({
+      method: 'POST',
+      url: `/api/agents/${id}/versions`,
+      payload: versionBody(payload, { disallowedTools: ['--model=opus'] }),
+    });
+    expect(bad.statusCode).toBe(400);
+
+    await admin.request({
+      method: 'POST',
+      url: `/api/agents/${id}/restore`,
+      payload: { version: 1 },
+    });
+    expect((await detail(id)).current).toMatchObject({ version: 3, disallowedTools: [] });
+    await admin.request({
+      method: 'POST',
+      url: `/api/agents/${id}/restore`,
+      payload: { version: 2 },
+    });
+    expect((await detail(id)).current).toMatchObject({
+      version: 4,
+      disallowedTools: ['RemoteTrigger', 'WebSearch'],
+    });
+    expect((await audit(id)).at(1)?.details).toMatchObject({
+      disallowedTools: ['RemoteTrigger', 'WebSearch'],
+    });
+
+    const preview = agentPreviewResponseSchema.parse(
+      (await lector.request({ method: 'GET', url: `/api/agents/${id}/preview` })).json(),
+    );
+    expect(preview.disallowedTools).toEqual(['RemoteTrigger', 'WebSearch']);
+  });
+
   it('dos guardados simultáneos no repiten número de versión', async () => {
     const { id, payload } = await createAgent();
     const results = await Promise.all(

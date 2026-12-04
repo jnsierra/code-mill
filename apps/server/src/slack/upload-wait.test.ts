@@ -38,7 +38,7 @@ describe('waitForFilesInThread', () => {
       return Promise.resolve(answers[queries.length - 1] ?? {});
     };
 
-    await expect(waitForFilesInThread(read, target, { sleep: noSleep })).resolves.toBe(true);
+    await expect(waitForFilesInThread(read, target, { sleep: noSleep })).resolves.toBe('shown');
     expect(queries).toHaveLength(3);
     expect(queries[0]).toMatchObject({ channel: 'C1', ts: '1700000000.000100', limit: 100 });
     // Lee desde un minuto antes de la subida, no el hilo entero.
@@ -54,7 +54,7 @@ describe('waitForFilesInThread', () => {
 
     await expect(
       waitForFilesInThread(read, target, { sleep: noSleep, intervalMs: 500, timeoutMs: 2000 }),
-    ).resolves.toBe(false);
+    ).resolves.toBe('timeout');
     expect(calls).toBe(4);
   });
 
@@ -65,13 +65,15 @@ describe('waitForFilesInThread', () => {
       return Promise.resolve({});
     };
 
-    await expect(waitForFilesInThread(read, { ...target, fileIds: [] })).resolves.toBe(false);
+    await expect(waitForFilesInThread(read, { ...target, fileIds: [] })).resolves.toBe('no_ids');
     expect(calls).toBe(0);
   });
 
   it('si no puede leer el hilo, devuelve sin fallar', async () => {
     const read: ThreadFilesReader = () => Promise.reject(new Error('ratelimited'));
 
-    await expect(waitForFilesInThread(read, target, { sleep: noSleep })).resolves.toBe(false);
+    await expect(waitForFilesInThread(read, target, { sleep: noSleep })).resolves.toBe(
+      'unreadable',
+    );
   });
 });

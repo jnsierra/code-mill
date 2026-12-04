@@ -48,6 +48,14 @@ export const agentVersions = pgTable(
     rolePrompt: text('role_prompt').notNull(),
     maxDurationSeconds: integer('max_duration_seconds').notNull(),
     maxTurns: integer('max_turns').notNull(),
+    /**
+     * Herramientas propias del motor que esta versión no puede usar. Vacía: todas, como antes
+     * de existir la columna. Solo Claude tiene cómo bloquearlas.
+     */
+    disallowedTools: text('disallowed_tools')
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     createdByUserId: uuid('created_by_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),
