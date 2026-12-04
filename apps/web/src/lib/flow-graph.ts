@@ -125,14 +125,19 @@ export const START_ID = 'inicio';
 export const stepNodeId = (index: number): string => `paso-${index}`;
 export const endNodeId = (index: number): string => `fin-${index}`;
 
-/** Tamaño de la caja de un paso. Una Condición es un rombo: necesita más lugar. */
+/**
+ * Tamaño de la caja de un paso. Una Condición es un rombo: necesita más lugar. Agente y Revisión
+ * llevan en una línea el motor y el nombre del agente: son más anchas, para que un nombre de unos
+ * 18 caracteres entre entero (el texto completo sale además al pasar el ratón).
+ */
 export function stepNodeSize(
   type: FlowStepType,
   withStatus = false,
 ): { width: number; height: number } {
   if (type === 'condition')
     return withStatus ? { width: 272, height: 156 } : { width: 248, height: 128 };
-  return withStatus ? { width: 232, height: 108 } : { width: 232, height: 82 };
+  const width = type === 'agent' || type === 'review' ? 256 : 232;
+  return withStatus ? { width, height: 108 } : { width, height: 82 };
 }
 
 const TERMINAL = { width: 96, height: 34 };

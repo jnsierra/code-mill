@@ -35,6 +35,7 @@ import { Tabs } from '../Tabs.js';
 import { FlowForm } from './FlowForm.js';
 import { DraftPreview } from './FlowPreview.js';
 import { Message } from './Message.js';
+import { SaveStatus, saveResultOf, type SaveResult } from '../SaveStatus.js';
 import { DiffBlock } from './SkillsPage.js';
 
 export const FLOWS_KEY = ['flows'] as const;
@@ -334,7 +335,8 @@ export interface FlowEditorProps {
   disabled: boolean;
   pending: boolean;
   submitLabel: string;
-  error: unknown;
+  /** El resultado del último guardado: sale en la barra, junto al botón. */
+  result: SaveResult;
   onSubmit: (definition: FlowDefinition) => void;
   /** Al importar un archivo que trae nombre y descripción. */
   onImport?: (file: { name: string | null; description: string | null }) => void;
@@ -498,11 +500,11 @@ export function FlowEditor(props: FlowEditorProps) {
 
       <div className="savebar">
         {valid ? (
-          <span className="muted" role="status">
+          <span className="muted savebar-grow" role="status">
             {`Definición válida: ${draft.steps.length} ${draft.steps.length === 1 ? 'paso' : 'pasos'}.`}
           </span>
         ) : (
-          <span className="bad-text" role="status">
+          <span className="bad-text savebar-grow" role="status">
             {check.problems.length === 1
               ? 'La definición tiene 1 problema'
               : `La definición tiene ${check.problems.length} problemas`}
@@ -527,6 +529,11 @@ export function FlowEditor(props: FlowEditorProps) {
               Importar JSON
             </button>
             {unchanged && <span className="muted">Sin cambios respecto a la versión vigente.</span>}
+            {/* Con cambios nuevos, «guardada» ya no vale; un error sí, hasta volver a guardar. */}
+            <SaveStatus
+              pending={props.pending}
+              result={props.result?.kind === 'saved' && !unchanged ? null : props.result}
+            />
             <button
               type="button"
               className="button primary"
@@ -543,11 +550,6 @@ export function FlowEditor(props: FlowEditorProps) {
       {importError !== null && (
         <p className="notice error" role="alert">
           {importError}
-        </p>
-      )}
-      {props.error != null && (
-        <p className="notice error" role="alert">
-          {errorMessage(props.error)}
         </p>
       )}
     </form>
@@ -608,7 +610,7 @@ function NewFlow() {
         disabled={false}
         pending={create.isPending}
         submitLabel="Crear flujo"
-        error={create.error}
+        result={saveResultOf(create, 'Flujo creado.')}
         onSubmit={create.mutate}
         onImport={(file) => {
           // Lo que la persona ya escribió manda sobre lo que trae el archivo.
@@ -651,6 +653,12 @@ function FlowDetail() {
         body: { version },
         schema: flowSaveResponseSchema,
       }),
+    onSuccess: reload,
+  });
+  // Los ajustes se vuelven a montar al recargar (llevan `key`): el resultado vive aquí.
+  const update = useMutation({
+    mutationFn: (body: FlowSettingsChange) =>
+      apiRequest(`/api/flows/${id}`, { method: 'PATCH', body, schema: flowResponseSchema }),
     onSuccess: reload,
   });
 
@@ -719,14 +727,12 @@ function FlowDetail() {
                   disabled={!canEdit}
                   pending={save.isPending}
                   submitLabel="Guardar como versión nueva"
-                  error={save.error}
+                  result={saveResultOf(
+                    save,
+                    `Guardada la versión ${String(save.data?.version ?? '')}.`,
+                  )}
                   onSubmit={save.mutate}
                 />
-                {save.isSuccess && (
-                  <p className="notice" role="status">
-                    Guardada la versión {save.data.version}.
-                  </p>
-                )}
               </>
             ),
           },
@@ -739,7 +745,9 @@ function FlowDetail() {
                   key={flow.updatedAt.toISOString()}
                   flow={flow}
                   canEdit={canEdit}
-                  onSaved={reload}
+                  pending={update.isPending}
+                  result={saveResultOf(update, flowSettingsSavedText(update.variables))}
+                  onSave={update.mutate}
                 />
                 <div className="card stack">
                   <h2>Agentes que lo tienen asignado</h2>
@@ -835,15 +843,26 @@ function FlowDetail() {
  * Lo que recibiría el agente de un paso. El servidor lo arma con las mismas funciones que usa
  * la ejecución; aquí solo se muestra.
  */
-function FlowSettings(props: { flow: Flow; canEdit: boolean; onSaved: () => unknown }) {
+/** Lo que cambia «Guardar ajustes» (o el botón de activar) en un flujo. */
+type FlowSettingsChange = Record<string, unknown>;
+
+/** El letrero tras guardar: activar o desactivar también pasa por la misma ruta. */
+export function flowSettingsSavedText(change: FlowSettingsChange | undefined): string {
+  if (change !== undefined && Object.keys(change).length === 1 && 'active' in change)
+    return change.active === true ? 'Flujo activado.' : 'Flujo desactivado.';
+  return 'Ajustes guardados.';
+}
+
+export function FlowSettings(props: {
+  flow: Flow;
+  canEdit: boolean;
+  pending: boolean;
+  result: SaveResult;
+  onSave: (change: FlowSettingsChange) => void;
+}) {
   const { flow } = props;
   const [name, setName] = useState(flow.name);
   const [description, setDescription] = useState(flow.description);
-  const update = useMutation({
-    mutationFn: (body: Record<string, unknown>) =>
-      apiRequest(`/api/flows/${flow.id}`, { method: 'PATCH', body, schema: flowResponseSchema }),
-    onSuccess: props.onSaved,
-  });
 
   return (
     <form
@@ -851,7 +870,7 @@ function FlowSettings(props: { flow: Flow; canEdit: boolean; onSaved: () => unkn
       aria-label="Ajustes del flujo"
       onSubmit={(event) => {
         event.preventDefault();
-        update.mutate({ name, description });
+        props.onSave({ name, description });
       }}
     >
       <h2>Ajustes (sin versión)</h2>
@@ -884,27 +903,23 @@ function FlowSettings(props: { flow: Flow; canEdit: boolean; onSaved: () => unkn
         </p>
         {props.canEdit && (
           <div className="toolbar">
-            <button type="submit" className="button primary" disabled={update.isPending}>
+            <button type="submit" className="button primary" disabled={props.pending}>
               Guardar ajustes
             </button>
             <button
               type="button"
               className="button"
-              disabled={update.isPending}
+              disabled={props.pending}
               onClick={() => {
-                update.mutate({ active: !flow.active });
+                props.onSave({ active: !flow.active });
               }}
             >
               {flow.active ? 'Desactivar flujo' : 'Activar flujo'}
             </button>
+            <SaveStatus pending={props.pending} result={props.result} />
           </div>
         )}
       </fieldset>
-      {update.isError && (
-        <p className="notice error" role="alert">
-          {errorMessage(update.error)}
-        </p>
-      )}
     </form>
   );
 }

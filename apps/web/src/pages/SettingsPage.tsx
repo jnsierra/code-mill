@@ -8,14 +8,27 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
+import { SaveStatus, saveResultOf, type SaveResult } from '../SaveStatus.js';
 
 const SETTINGS_KEY = ['settings'] as const;
 
 export function SettingsPage() {
+  const client = useQueryClient();
   const settings = useQuery({
     queryKey: SETTINGS_KEY,
     queryFn: () => apiRequest('/api/settings', { schema: settingsResponseSchema }),
   });
+  // El formulario se vuelve a montar con los ajustes nuevos (lleva `key`): el resultado del
+  // guardado vive aquí, para que el letrero no se pierda con él.
+  const update = useMutation({
+    mutationFn: (body: UpdateSettingsRequest) =>
+      apiRequest('/api/settings', { method: 'PATCH', body, schema: settingsResponseSchema }),
+    onSuccess: (result) => {
+      client.setQueryData(SETTINGS_KEY, result);
+      return client.invalidateQueries({ queryKey: ['dashboard'] });
+    },
+  });
+  const changed = update.variables;
 
   return (
     <section className="stack">
@@ -33,31 +46,38 @@ export function SettingsPage() {
         <SettingsForm
           key={JSON.stringify(settings.data.settings)}
           settings={settings.data.settings}
+          pending={update.isPending}
+          onSave={update.mutate}
+          pauseResult={
+            changed?.paused === undefined
+              ? null
+              : saveResultOf(update, changed.paused ? 'Fábrica en pausa.' : 'Pausa quitada.')
+          }
+          concurrencyPending={update.isPending && changed?.maxConcurrentRuns !== undefined}
+          concurrencyResult={
+            changed?.maxConcurrentRuns === undefined
+              ? null
+              : saveResultOf(update, 'Concurrencia guardada.')
+          }
         />
       )}
     </section>
   );
 }
 
-function SettingsForm({ settings }: { settings: PanelSettings }) {
-  const client = useQueryClient();
+export function SettingsForm(props: {
+  settings: PanelSettings;
+  pending: boolean;
+  onSave: (change: UpdateSettingsRequest) => void;
+  pauseResult: SaveResult;
+  concurrencyPending: boolean;
+  concurrencyResult: SaveResult;
+}) {
+  const { settings } = props;
   const [max, setMax] = useState(settings.maxConcurrentRuns);
-  const update = useMutation({
-    mutationFn: (body: UpdateSettingsRequest) =>
-      apiRequest('/api/settings', { method: 'PATCH', body, schema: settingsResponseSchema }),
-    onSuccess: (result) => {
-      client.setQueryData(SETTINGS_KEY, result);
-      return client.invalidateQueries({ queryKey: ['dashboard'] });
-    },
-  });
 
   return (
     <>
-      {update.isError && (
-        <p className="notice error" role="alert">
-          {errorMessage(update.error)}
-        </p>
-      )}
       <div className="card stack">
         <h2>Pausa general</h2>
         <p>
@@ -71,17 +91,18 @@ function SettingsForm({ settings }: { settings: PanelSettings }) {
           Con la pausa activa ningún runner toma ejecuciones nuevas: quedan en cola. Las que ya
           están en curso siguen hasta terminar.
         </p>
-        <div>
+        <div className="toolbar">
           <button
             type="button"
             className={settings.paused ? 'button primary' : 'button danger'}
-            disabled={update.isPending}
+            disabled={props.pending}
             onClick={() => {
-              update.mutate({ paused: !settings.paused });
+              props.onSave({ paused: !settings.paused });
             }}
           >
             {settings.paused ? 'Quitar la pausa' : 'Pausar la fábrica'}
           </button>
+          <SaveStatus pending={false} result={props.pauseResult} />
         </div>
       </div>
 
@@ -90,7 +111,7 @@ function SettingsForm({ settings }: { settings: PanelSettings }) {
         aria-label="Concurrencia"
         onSubmit={(event) => {
           event.preventDefault();
-          update.mutate({ maxConcurrentRuns: max });
+          props.onSave({ maxConcurrentRuns: max });
         }}
       >
         <h2>Concurrencia máxima</h2>
@@ -111,14 +132,15 @@ function SettingsForm({ settings }: { settings: PanelSettings }) {
           Cada sandbox reserva memoria en el host del runner. Bajar este número no detiene las que
           ya están en curso.
         </p>
-        <div>
+        <div className="toolbar">
           <button
             type="submit"
             className="button primary"
-            disabled={update.isPending || max === settings.maxConcurrentRuns}
+            disabled={props.pending || max === settings.maxConcurrentRuns}
           >
             Guardar
           </button>
+          <SaveStatus pending={props.concurrencyPending} result={props.concurrencyResult} />
         </div>
       </form>
     </>

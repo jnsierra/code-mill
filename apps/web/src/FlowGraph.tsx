@@ -1,6 +1,6 @@
 import { FLOW_STEP_TYPE_LABELS, type Engine, type FlowStepType } from '@code-mill/core';
 import { useId, type CSSProperties, type ReactNode } from 'react';
-import { EngineMark } from './EngineLogo.js';
+import { ENGINE_LABELS, EngineMark } from './EngineLogo.js';
 import { Icon, type IconName } from './icons.js';
 import type { DraftStep, FlowDraft } from './lib/flow-draft.js';
 import {
@@ -68,7 +68,6 @@ function StepDetail({ step, engine }: { step: DraftStep; engine: Engine | null }
           <span className="mono">
             {step.config.agent === '' ? '(sin agente)' : step.config.agent}
           </span>
-          {step.type === 'agent' && step.config.repoAccess === 'write' && <span>· escribe</span>}
         </>
       );
     case 'condition':
@@ -92,6 +91,50 @@ function StepDetail({ step, engine }: { step: DraftStep; engine: Engine | null }
         </span>
       );
   }
+}
+
+/** La línea de `StepDetail` en texto, para el título de la caja. */
+function stepDetailText(step: DraftStep, engine: Engine | null): string {
+  switch (step.type) {
+    case 'agent':
+    case 'review': {
+      const parts = [step.config.agent === '' ? '(sin agente)' : step.config.agent];
+      if (engine !== null) parts.unshift(ENGINE_LABELS[engine]);
+      if (step.type === 'agent' && step.config.repoAccess === 'write') parts.push('escribe');
+      return parts.join(' · ');
+    }
+    case 'condition':
+      return `${step.config.step}.${step.config.field}`;
+    case 'question':
+      return `${String(step.config.options.length)} opciones`;
+    case 'recording':
+      return step.config.source === 'branch' ? 'del branch' : 'del branch base';
+    case 'delivery':
+      return step.config.kind === 'text'
+        ? 'texto'
+        : step.config.kind === 'branch'
+          ? 'branch'
+          : `archivos de ${step.config.step}`;
+  }
+}
+
+/**
+ * Todo lo que dice una caja, para leerlo entero al pasar el ratón aunque en la caja se corte:
+ * tipo y clave, el nombre del paso, el motor y el agente (o el detalle de su tipo) y la nota de
+ * la ejecución.
+ */
+export function stepNodeTitle(
+  step: DraftStep,
+  engine: Engine | null,
+  note: string | null = null,
+): string {
+  const lines = [
+    `${FLOW_STEP_TYPE_LABELS[step.type]} · ${step.key === '' ? '(sin clave)' : step.key}`,
+  ];
+  if (step.name !== undefined && step.name !== '') lines.push(step.name);
+  lines.push(stepDetailText(step, engine));
+  if (note !== null) lines.push(note);
+  return lines.join('\n');
 }
 
 function box(node: GraphNode): CSSProperties {
@@ -215,12 +258,17 @@ export function FlowGraph(props: FlowGraphProps) {
           if (!step) return null;
           const state = props.stateOf?.(index);
           const problems = props.problemCounts?.[index] ?? 0;
+          const engine = props.engineOf(index);
           const content = (
             <>
               <span className="flow-node-head">
                 <Icon name={STEP_TYPE_ICONS[step.type]} size={14} />
                 <span>{FLOW_STEP_TYPE_LABELS[step.type]}</span>
                 {index === 0 && <span className="muted">· arranca</span>}
+                {/* Aquí y no junto al agente, para que su nombre tenga toda la línea de abajo. */}
+                {step.type === 'agent' && step.config.repoAccess === 'write' && (
+                  <span className="muted">· escribe</span>
+                )}
                 {problems > 0 && (
                   <span className="badge bad" aria-label={`${problems} problemas`}>
                     {problems}
@@ -231,7 +279,7 @@ export function FlowGraph(props: FlowGraphProps) {
                 {step.key === '' ? '(sin clave)' : step.key}
               </span>
               <span className="flow-node-detail">
-                <StepDetail step={step} engine={props.engineOf(index)} />
+                <StepDetail step={step} engine={engine} />
               </span>
               {state && (
                 <span className="flow-node-state">
@@ -248,7 +296,7 @@ export function FlowGraph(props: FlowGraphProps) {
           ]
             .filter(Boolean)
             .join(' ');
-          const title = step.name !== undefined && step.name !== '' ? step.name : undefined;
+          const title = stepNodeTitle(step, engine, state?.note ?? null);
           if (props.onSelect) {
             const onSelect = props.onSelect;
             return (

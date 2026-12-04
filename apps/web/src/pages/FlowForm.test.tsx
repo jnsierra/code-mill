@@ -357,7 +357,7 @@ describe('diseñador por formulario', () => {
         disabled={false}
         pending={false}
         submitLabel="Guardar"
-        error={null}
+        result={null}
         onSubmit={() => undefined}
         initialView="json"
       />,

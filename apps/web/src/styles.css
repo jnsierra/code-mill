@@ -1917,6 +1917,53 @@ details.card > summary {
   color: var(--st-timeout);
 }
 
+/* El texto de la izquierda de una barra ocupa lo que sobra: los botones quedan a la derecha. */
+.savebar > .savebar-grow {
+  flex: 1;
+}
+
+/* Letrero de guardado junto a su botón: icono y texto, con los colores de los estados. */
+.save-status {
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  align-self: center;
+  gap: var(--s-1);
+  border-radius: var(--r-md);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  line-height: var(--lh-small);
+  overflow-wrap: anywhere;
+}
+
+.save-status .icon {
+  flex: none;
+}
+
+.save-status.pending {
+  color: var(--text-2);
+}
+
+.save-status.saved,
+.save-status.error {
+  padding: 3px var(--s-2);
+}
+
+.save-status.saved {
+  background: var(--st-done-bg);
+  color: var(--st-done);
+}
+
+.save-status.error {
+  background: var(--st-failed-bg);
+  color: var(--st-failed);
+}
+
+.save-status.error > span > span {
+  font-weight: 400;
+}
+
 /* ---------- Diseñador de flujos ---------- */
 
 .designer {

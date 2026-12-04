@@ -30,6 +30,7 @@ import { Tabs } from '../Tabs.js';
 import { Loading } from '../Loading.js';
 import { FLOWS_KEY } from './FlowsPage.js';
 import { Message } from './Message.js';
+import { SaveStatus, saveResultOf, type SaveResult } from '../SaveStatus.js';
 import { SECRETS_KEY } from './SecretsPage.js';
 import { DiffBlock } from './SkillsPage.js';
 
@@ -510,6 +511,22 @@ function AgentDetail() {
       }),
     onSuccess: reload,
   });
+  // Guardar recarga el agente y vuelve a montar los formularios (llevan `key`): el resultado del
+  // guardado vive aquí, para que el letrero no se pierda con ellos.
+  const saveVersion = useMutation({
+    mutationFn: (input: AgentVersionInput) =>
+      apiRequest(`/api/agents/${id}/versions`, {
+        method: 'POST',
+        body: input,
+        schema: agentSaveResponseSchema,
+      }),
+    onSuccess: reload,
+  });
+  const update = useMutation({
+    mutationFn: (body: AgentSettingsChange) =>
+      apiRequest(`/api/agents/${id}`, { method: 'PATCH', body, schema: agentResponseSchema }),
+    onSuccess: reload,
+  });
 
   if (detail.isPending) return <Loading label="Cargando agente…" rows={4} />;
   if (detail.isError) {
@@ -545,10 +562,14 @@ function AgentDetail() {
               <>
                 <VersionEditor
                   key={current.id}
-                  agentId={id}
                   current={current}
                   canEdit={canEdit}
-                  onSaved={reload}
+                  pending={saveVersion.isPending}
+                  result={saveResultOf(
+                    saveVersion,
+                    `Guardada la versión v${String(saveVersion.data?.version ?? '')}.`,
+                  )}
+                  onSave={saveVersion.mutate}
                 />
               </>
             ),
@@ -562,7 +583,9 @@ function AgentDetail() {
                   key={agent.updatedAt.toISOString()}
                   agent={agent}
                   canEdit={canEdit}
-                  onSaved={reload}
+                  pending={update.isPending}
+                  result={saveResultOf(update, settingsSavedText(update.variables))}
+                  onSave={update.mutate}
                 />
                 {canEdit && <SlackAssistant agentName={agent.name} />}
               </>
@@ -630,22 +653,14 @@ function AgentDetail() {
   );
 }
 
-function VersionEditor(props: {
-  agentId: string;
+export function VersionEditor(props: {
   current: AgentVersionContent;
   canEdit: boolean;
-  onSaved: () => unknown;
+  pending: boolean;
+  result: SaveResult;
+  onSave: (input: AgentVersionInput) => void;
 }) {
   const [form, setForm] = useState(() => fromContent(props.current));
-  const save = useMutation({
-    mutationFn: () =>
-      apiRequest(`/api/agents/${props.agentId}/versions`, {
-        method: 'POST',
-        body: toInput(form),
-        schema: agentSaveResponseSchema,
-      }),
-    onSuccess: props.onSaved,
-  });
   const dirty = fingerprint(form) !== fingerprint(fromContent(props.current));
 
   return (
@@ -654,39 +669,44 @@ function VersionEditor(props: {
       aria-label="Configuración del agente"
       onSubmit={(event) => {
         event.preventDefault();
-        save.mutate();
+        props.onSave(toInput(form));
       }}
     >
       <div className="card stack">
         <h2>Configuración (versionada)</h2>
         <VersionFields form={form} disabled={!props.canEdit} onChange={setForm} />
       </div>
-      {save.isError && (
-        <p className="notice error" role="alert">
-          {errorMessage(save.error)}
-        </p>
-      )}
       {props.canEdit && dirty && (
-        <div className="savebar" role="status">
+        <div className="savebar">
           <span className="dot" />
           <span>
             <strong>Cambios sin guardar.</strong> Guardar crea la versión{' '}
             <span className="mono">v{props.current.version + 1}</span>; las ejecuciones en curso
             siguen con v{props.current.version}.
           </span>
+          {/* Con cambios nuevos, «guardada» ya no vale; un error sí, hasta volver a guardar. */}
+          <SaveStatus
+            pending={props.pending}
+            result={props.result?.kind === 'error' ? props.result : null}
+          />
           <button
             type="button"
             className="button"
-            disabled={save.isPending}
+            disabled={props.pending}
             onClick={() => {
               setForm(fromContent(props.current));
             }}
           >
             Descartar
           </button>
-          <button type="submit" className="button primary" disabled={save.isPending}>
-            {save.isPending ? 'Guardando…' : 'Guardar'}
+          <button type="submit" className="button primary" disabled={props.pending}>
+            {props.pending ? 'Guardando…' : 'Guardar'}
           </button>
+        </div>
+      )}
+      {props.canEdit && !dirty && props.result !== null && (
+        <div className="savebar">
+          <SaveStatus pending={false} result={props.result} />
         </div>
       )}
     </form>
@@ -695,7 +715,23 @@ function VersionEditor(props: {
 
 const agentResponseSchema = z.object({ agent: z.object({ id: z.string() }) });
 
-function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () => unknown }) {
+/** Lo que cambia «Guardar ajustes» (o el botón de activar) en un agente. */
+type AgentSettingsChange = Record<string, unknown>;
+
+/** El letrero tras guardar: activar o desactivar también pasa por la misma ruta. */
+export function settingsSavedText(change: AgentSettingsChange | undefined): string {
+  if (change !== undefined && Object.keys(change).length === 1 && 'active' in change)
+    return change.active === true ? 'Agente activado.' : 'Agente desactivado.';
+  return 'Ajustes guardados.';
+}
+
+export function AgentSettings(props: {
+  agent: AgentInfo;
+  canEdit: boolean;
+  pending: boolean;
+  result: SaveResult;
+  onSave: (change: AgentSettingsChange) => void;
+}) {
   const { agent } = props;
   const [description, setDescription] = useState(agent.description);
   const [bot, setBot] = useState(agent.slackBotTokenSecret?.id ?? '');
@@ -714,11 +750,6 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
     queryKey: SECRETS_KEY,
     queryFn: () => apiRequest('/api/secrets', { schema: secretListResponseSchema }),
     enabled: props.canEdit,
-  });
-  const update = useMutation({
-    mutationFn: (body: Record<string, unknown>) =>
-      apiRequest(`/api/agents/${agent.id}`, { method: 'PATCH', body, schema: agentResponseSchema }),
-    onSuccess: props.onSaved,
   });
   const secretSelect = (
     label: string,
@@ -750,7 +781,7 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
       aria-label="Ajustes del agente"
       onSubmit={(event) => {
         event.preventDefault();
-        update.mutate({
+        props.onSave({
           description,
           slackBotTokenSecretId: bot === '' ? null : bot,
           slackAppTokenSecretId: appToken === '' ? null : appToken,
@@ -801,27 +832,23 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
         <SlackStatus agentId={agent.id} />
         {props.canEdit && (
           <div className="toolbar">
-            <button type="submit" className="button primary" disabled={update.isPending}>
+            <button type="submit" className="button primary" disabled={props.pending}>
               Guardar ajustes
             </button>
             <button
               type="button"
               className="button"
-              disabled={update.isPending}
+              disabled={props.pending}
               onClick={() => {
-                update.mutate({ active: !agent.active });
+                props.onSave({ active: !agent.active });
               }}
             >
               {agent.active ? 'Desactivar agente' : 'Activar agente'}
             </button>
+            <SaveStatus pending={props.pending} result={props.result} />
           </div>
         )}
       </fieldset>
-      {update.isError && (
-        <p className="notice error" role="alert">
-          {errorMessage(update.error)}
-        </p>
-      )}
     </form>
   );
 }
