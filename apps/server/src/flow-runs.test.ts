@@ -1501,6 +1501,102 @@ describe('vista previa de un paso', () => {
     expect(preview.skills).toEqual([{ name: 'clasificar', version: expect.any(Number) as number }]);
   });
 
+  it('la del borrador del diseñador, sin guardar, es la misma que la de la versión guardada', async () => {
+    const face = await faceAgentWith(threeSteps());
+    const saved = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/arreglar/preview`,
+    });
+    const draft = await admin.request({
+      method: 'POST',
+      url: '/api/flows/preview',
+      payload: { definition: threeSteps(), step: 'arreglar' },
+    });
+    expect(draft.statusCode, draft.body).toBe(200);
+    expect(flowStepPreviewResponseSchema.parse(draft.json())).toEqual(
+      flowStepPreviewResponseSchema.parse(saved.json()),
+    );
+
+    // Un borrador con problemas se ve igual, con sus problemas al lado.
+    const defined = threeSteps();
+    const withLoose = {
+      steps: [
+        ...defined.steps,
+        { key: 'suelto', type: 'agent', config: { agent: 'clasificador' } },
+      ],
+    };
+    const loose = await admin.request({
+      method: 'POST',
+      url: '/api/flows/preview',
+      payload: { definition: withLoose, step: 'arreglar' },
+    });
+    expect(loose.statusCode, loose.body).toBe(200);
+    expect(flowStepPreviewResponseSchema.parse(loose.json()).problems).toMatchObject([
+      { code: 'unreachable', step: 'suelto' },
+    ]);
+
+    // Sin la forma esperada no hay vista previa; tampoco de un paso que no corre un agente.
+    for (const payload of [
+      { definition: { steps: [{ key: 'X', type: 'agent' }] }, step: 'arreglar' },
+      { definition: threeSteps(), step: 'decidir' },
+    ]) {
+      const response = await admin.request({ method: 'POST', url: '/api/flows/preview', payload });
+      expect(response.statusCode, response.body).toBe(400);
+    }
+    const missing = await admin.request({
+      method: 'POST',
+      url: '/api/flows/preview',
+      payload: { definition: threeSteps(), step: 'no-existe' },
+    });
+    expect(missing.statusCode).toBe(404);
+    // Solo quien edita borradores: los demás ven la de la versión guardada.
+    const reader = await lector.request({
+      method: 'POST',
+      url: '/api/flows/preview',
+      payload: { definition: threeSteps(), step: 'arreglar' },
+    });
+    expect(reader.statusCode).toBe(403);
+  });
+
+  it('la de una Revisión es el prompt de su primera vuelta, el mismo que recibe el runner', async () => {
+    const definition = {
+      steps: [
+        {
+          key: 'hacer',
+          type: 'agent',
+          config: { agent: 'constructor', repoAccess: 'write' },
+          next: ['revisar'],
+        },
+        {
+          key: 'revisar',
+          type: 'review',
+          config: { agent: 'clasificador', reviews: 'hacer', maxRounds: 2 },
+        },
+      ],
+    };
+    const response = await admin.request({
+      method: 'POST',
+      url: '/api/flows/preview',
+      payload: { definition, step: 'revisar' },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const preview = flowStepPreviewResponseSchema.parse(response.json());
+    expect(preview).toMatchObject({ agentName: 'clasificador', repoAccess: 'read' });
+    expect(preview.prompt).toContain('Revisas el trabajo del paso "hacer"');
+    expect(preview.prompt).toContain('"veredicto"');
+
+    const face = await faceAgentWith(definition);
+    expect((await launchRaw(face.agentId, 'PEDIDO')).statusCode).toBe(201);
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    const job = await runner.claim();
+    expect(job?.agentName).toBe('clasificador');
+    expect(job?.prompt).toBe(
+      preview.prompt.replace('(aquí va el pedido de quien lanza el flujo)', 'PEDIDO'),
+    );
+  });
+
   it('solo existe para pasos Agente que el flujo tiene', async () => {
     const face = await faceAgentWith(threeSteps());
     const condition = await lector.request({

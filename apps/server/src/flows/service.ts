@@ -10,6 +10,8 @@ import {
   REVIEW_QUESTION_ANSWERS,
   REVIEW_QUESTION_TIMEOUT_SECONDS,
   assertFlowRunTransition,
+  buildFlowDeliveryText,
+  buildFlowQuestionText,
   buildFlowStepInstruction,
   conditionStepOutputSchema,
   escapeSlackText,
@@ -26,7 +28,6 @@ import {
   recordingStepInputSchema,
   recordingStepOutputSchema,
   recordingTestNameProblem,
-  renderFlowText,
   reviewStepOutputSchema,
   selectFlowStepInputs,
   shortIdOf,
@@ -51,6 +52,7 @@ import {
   type RepoAccess,
   type RunOrigin,
   type RunStatus,
+  FLOW_QUESTION_MAX_CHARS,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, gt, inArray, ne, sql } from 'drizzle-orm';
@@ -705,9 +707,6 @@ async function runCondition(
   await closeStep(tx, row, 'succeeded', { output });
 }
 
-/** Tope del mensaje de una Entrega. Slack corta los textos mucho más arriba. */
-const MAX_DELIVERY_CHARS = 11_000;
-
 /**
  * Un paso Entrega: deja armado el mensaje para el hilo. No usa runner ni habla con Slack: quien
  * publica los avisos (`slack/notifier.ts`) lo lleva al hilo por sondeo. Los campos de salidas
@@ -725,14 +724,7 @@ async function runDelivery(
   rows: StepRow[],
   now: Date,
 ): Promise<void> {
-  const rendered =
-    step.config.text === undefined
-      ? ''
-      : renderFlowText(step.config.text, outputs, escapeSlackText);
-  const parts =
-    step.config.kind === 'branch' ? [rendered, `Branch: \`${flowRun.branchName}\``] : [rendered];
-  let text = parts.filter((part) => part.trim() !== '').join('\n\n');
-  if (text.length > MAX_DELIVERY_CHARS) text = `${text.slice(0, MAX_DELIVERY_CHARS)}…`;
+  const text = buildFlowDeliveryText(step.config, outputs, flowRun.branchName);
 
   if (step.config.kind !== 'files') {
     const [row] = await tx
@@ -864,7 +856,7 @@ export async function finishFileDelivery(
 }
 
 /** Tope del texto de una Pregunta: el de un bloque de texto de Slack. */
-const MAX_QUESTION_CHARS = 2900;
+const MAX_QUESTION_CHARS = FLOW_QUESTION_MAX_CHARS;
 
 /**
  * Un paso Pregunta: deja la pregunta abierta, con su texto ya armado y hasta cuándo espera. No
@@ -878,8 +870,7 @@ async function startQuestion(
   outputs: ReadonlyMap<string, FlowOutputValue>,
   now: Date,
 ): Promise<void> {
-  let text = renderFlowText(step.config.text, outputs, escapeSlackText);
-  if (text.length > MAX_QUESTION_CHARS) text = `${text.slice(0, MAX_QUESTION_CHARS)}…`;
+  const text = buildFlowQuestionText(step.config.text, outputs);
   const input: QuestionStepInput = {
     text,
     options: step.config.options.map((option) => ({ value: option.value, label: option.label })),

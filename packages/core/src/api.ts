@@ -19,7 +19,7 @@ import {
   gitAuthorNameSchema,
 } from './branches.js';
 import { engineSchema, userRoleSchema } from './enums.js';
-import { flowDefinitionSchema, flowProblemSchema } from './flows.js';
+import { FLOW_STEP_KEY_PATTERN, flowDefinitionSchema, flowProblemSchema } from './flows.js';
 
 /*
  * Cuerpos de petición y respuesta de la API del panel. Los usan el servidor para validar lo que
@@ -540,6 +540,16 @@ export const updateFlowRequestSchema = z
 export type UpdateFlowRequest = z.infer<typeof updateFlowRequestSchema>;
 
 export const restoreFlowRequestSchema = z.object({ version: z.number().int().min(1) });
+
+/**
+ * Vista previa de un paso de una definición todavía sin guardar (el borrador del diseñador). La
+ * definición tiene que tener la forma esperada; sus demás problemas vuelven con la respuesta.
+ */
+export const previewFlowStepRequestSchema = z.object({
+  definition: z.unknown(),
+  step: z.string().regex(FLOW_STEP_KEY_PATTERN),
+});
+export type PreviewFlowStepRequest = z.input<typeof previewFlowStepRequestSchema>;
 
 export const flowSummarySchema = flowSchema.extend({
   latestVersion: z.number().int(),

@@ -321,39 +321,49 @@ describe('App', () => {
       expect(html).not.toContain('Importar JSON');
     });
 
-    it('el administrador crea un flujo con el editor JSON y puede importar un archivo', () => {
+    it('el administrador crea un flujo con el formulario y puede importar un archivo', () => {
       expect(render('/flujos', session('admin'), undefined, seed())).toContain('Nuevo flujo');
 
       const html = render('/flujos/nuevo', session('admin'), undefined, seed());
-      expect(html).toContain('Definición (JSON)');
+      // Abre en el formulario; el JSON es la vista avanzada.
+      expect(html).toMatch(/aria-selected="true"[^>]*>Formulario</);
+      expect(html).toContain('JSON (avanzado)');
+      expect(html).toContain('Vista previa');
+      expect(html).not.toContain('Definición (JSON)');
+      expect(html).toContain('aria-label="Pasos del flujo"');
+      expect(html).toContain('Agregar paso');
+      expect(html).toContain('value="responder"');
       expect(html).toContain('Crear flujo');
       expect(html).toContain('Importar JSON');
-      expect(html).toContain('Formato de la definición');
       // La plantilla usa un agente que existe: se puede guardar tal cual.
       expect(html).toContain('Definición válida: 2 pasos');
     });
 
-    it('el editor muestra los problemas del validador con el paso y el campo, y no deja guardar', () => {
-      // Sin el agente que cita la plantilla, el validador lo dice.
+    it('el editor muestra cada problema del validador junto a su campo, y no deja guardar', () => {
+      // Sin el agente que cita la plantilla, el validador lo dice junto al selector del agente.
       const html = render('/flujos/nuevo', session('admin'), undefined, [
         [['agents'], { agents: [] }],
       ]);
 
-      expect(html).toContain('La definición tiene 1 problema.');
-      expect(html).toContain('>responder</span>');
-      expect(html).toContain('config.agent');
-      expect(html).toContain('El agente &quot;agente-question&quot; no existe.');
-      expect(html).toMatch(/<button type="submit" class="button primary" disabled="">Crear flujo/);
+      expect(html).toContain('La definición tiene 1 problema');
+      expect(html).toMatch(
+        /<select class="mono" aria-invalid="true">.*agente-question<!-- --> \(no existe\).*<\/select><ul class="field-problems" role="alert"><li>El agente &quot;agente-question&quot; no existe.<\/li>/,
+      );
+      // En la lista de pasos, el paso con problemas lo cuenta.
+      expect(html).toContain('aria-label="1 problemas"');
+      // Guarda solo el botón: Enter en un campo no crea una versión.
+      expect(html).toMatch(/<button type="button" class="button primary" disabled="">Crear flujo/);
+      expect(html).not.toContain('type="submit"');
     });
 
-    it('el detalle muestra la definición, el resumen de pasos, el historial y los agentes', () => {
+    it('el detalle muestra el formulario de la versión vigente, el historial y los agentes', () => {
       const html = render(`/flujos/${flowId}`, session('admin'), undefined, seed());
 
       expect(html).toContain('flujo-de-ayuda');
-      expect(html).toContain('&quot;key&quot;: &quot;responder&quot;');
-      expect(html).toContain('Pasos del flujo');
+      expect(html).toContain('aria-label="Pasos del flujo"');
+      expect(html).toContain('value="responder"');
       expect(html).toContain('Entrega');
-      expect(html).toContain('escribe');
+      expect(html).toMatch(/<option value="write" selected="">Escribe en el branch/);
       // Lo que hay en el editor es la versión vigente: guardar no crearía nada.
       expect(html).toContain('Sin cambios respecto a la versión vigente.');
       expect(html).toContain('Restaurar');

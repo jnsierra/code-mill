@@ -5,7 +5,12 @@ import {
   FLOW_TEXT_MAX_VALUE_CHARS,
   FLOW_TEXT_MISSING_VALUE,
   REVIEW_OUTPUT_SCHEMA,
+  FLOW_DELIVERY_MAX_CHARS,
+  FLOW_QUESTION_MAX_CHARS,
+  buildFlowDeliveryText,
+  buildFlowQuestionText,
   buildFlowStepInstruction,
+  exampleFlowOutputs,
   describeFlowProblem,
   exampleFlowOutput,
   flowExecutionProblems,
@@ -1222,6 +1227,63 @@ describe('salida fija de una Revisión', () => {
         false,
       );
     }
+  });
+});
+
+describe('mensajes de una Pregunta y una Entrega', () => {
+  const outputs = new Map([['clasificar', { resumen: '<@U1> hola', tipo: 'bug' }]]);
+
+  it('citan los campos como dato, escapados para Slack, y la de branch nombra el branch', () => {
+    expect(buildFlowQuestionText('¿Seguimos con {{clasificar.resumen}}?', outputs)).toBe(
+      '¿Seguimos con &lt;@U1&gt; hola?',
+    );
+    expect(
+      buildFlowDeliveryText({ kind: 'text', text: 'Tipo: {{clasificar.tipo}}' }, outputs, 'b'),
+    ).toBe('Tipo: bug');
+    expect(buildFlowDeliveryText({ kind: 'branch', text: 'Listo.' }, outputs, 'code-mill/x')).toBe(
+      'Listo.\n\nBranch: `code-mill/x`',
+    );
+    expect(buildFlowDeliveryText({ kind: 'branch' }, outputs, 'code-mill/x')).toBe(
+      'Branch: `code-mill/x`',
+    );
+    expect(buildFlowDeliveryText({ kind: 'files', step: 'x' }, outputs, 'code-mill/x')).toBe('');
+  });
+
+  it('se recortan a su tope', () => {
+    const long = 'a'.repeat(FLOW_DELIVERY_MAX_CHARS + 10);
+    expect(buildFlowQuestionText(long.slice(0, 2999), outputs)).toHaveLength(
+      FLOW_QUESTION_MAX_CHARS + 1,
+    );
+    const many = new Map([['p', { t: long }]]);
+    expect(
+      buildFlowDeliveryText({ kind: 'text', text: '{{p.t}}{{p.t}}{{p.t}}{{p.t}}' }, many, 'b'),
+    ).toHaveLength(FLOW_DELIVERY_MAX_CHARS + 1);
+  });
+
+  it('las salidas de ejemplo cubren cada paso que declara salida', () => {
+    const definition = validateFlowDefinition(
+      {
+        steps: [
+          {
+            key: 'preguntar',
+            type: 'question',
+            config: {
+              text: '¿Sí?',
+              options: [
+                { value: 'si', label: 'Sí' },
+                { value: 'no', label: 'No' },
+              ],
+              timeoutSeconds: 60,
+            },
+            next: ['fin'],
+          },
+          { key: 'fin', type: 'delivery', config: { kind: 'branch' } },
+        ],
+      },
+      context,
+    ).definition;
+    if (definition === null) throw new Error('la definición no es válida');
+    expect([...exampleFlowOutputs(definition)]).toEqual([['preguntar', { respuesta: 'si' }]]);
   });
 });
 

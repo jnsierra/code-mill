@@ -1,19 +1,12 @@
 import {
   FLOW_STEP_KEY_PATTERN,
-  WORK_BRANCH_PREFIX,
-  buildFlowStepInstruction,
-  buildRunPrompt,
   createFlowRequestSchema,
-  exampleFlowOutput,
   flowDefinitionSchema,
-  flowExecutionProblems,
-  flowStepOutputFields,
-  selectFlowStepInputs,
+  previewFlowStepRequestSchema,
   restoreFlowRequestSchema,
   saveFlowVersionRequestSchema,
   updateFlowRequestSchema,
   type FlowDetailResponse,
-  type FlowOutputValue,
   type FlowStepPreviewResponse,
   type FlowSummary,
   type FlowVersionContent,
@@ -23,7 +16,6 @@ import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
-import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { requireAuth } from '../auth/access-control.js';
 import {
   checkFlowDefinition,
@@ -31,6 +23,7 @@ import {
   latestFlowVersion,
   saveFlow,
 } from '../flows/definitions.js';
+import { previewFlowStep } from '../flows/preview.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { idParamsSchema } from './params.js';
@@ -40,8 +33,6 @@ const { agents, flowVersions, flows, users } = schema;
 const versionParamsSchema = z.object({ id: z.uuid(), version: z.coerce.number().int().min(1) });
 const exportQuerySchema = z.object({ version: z.coerce.number().int().min(1).optional() });
 const stepParamsSchema = z.object({ id: z.uuid(), key: z.string().regex(FLOW_STEP_KEY_PATTERN) });
-
-const PREVIEW_REQUEST = '(aquí va el pedido de quien lanza el flujo)';
 
 /** Flujos: cualquier sesión los consulta y exporta; solo `admin` los cambia. */
 export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
@@ -144,9 +135,8 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
     },
   );
 
-  // Lo que recibiría el agente de un paso. Arma el pedido y el prompt con las mismas funciones
-  // que el motor (`selectFlowStepInputs`, `buildFlowStepInstruction`, `buildRunPrompt`); en el
-  // lugar del pedido y de las salidas anteriores van unos de ejemplo.
+  // Lo que recibiría el agente de un paso Agente o Revisión de una versión guardada (la vigente
+  // si no se pide otra). Ver `previewFlowStep`.
   app.get(
     '/api/flows/:id/steps/:key/preview',
     { config: { access: 'lector' } },
@@ -159,59 +149,29 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
           ? await latestFlowVersion(db, id)
           : await findFlowVersion(db, id, query.version);
       if (!row) throw new Error(`el flujo ${id} no tiene versiones`);
-      const definition = flowDefinitionSchema.parse(row.definition);
-      const step = definition.steps.find((candidate) => candidate.key === key);
-      if (!step) throw new HttpError(404, 'not_found', `El flujo no tiene el paso "${key}"`);
-      if (step.type !== 'agent') {
+      return previewFlowStep(db, flowDefinitionSchema.parse(row.definition), key);
+    },
+  );
+
+  // Lo mismo para el borrador del diseñador, que todavía no es una versión. Va por `POST` porque
+  // lleva la definición entera, y por eso es de `admin` (ninguna ruta que no sea `GET` queda al
+  // alcance de un lector): es quien edita borradores; los demás ven la de la versión guardada.
+  // No cambia nada, así que no se audita. La definición tiene que tener la forma esperada; sus
+  // demás problemas vuelven en la respuesta.
+  app.post(
+    '/api/flows/preview',
+    { config: { access: 'admin' } },
+    async (request): Promise<FlowStepPreviewResponse> => {
+      const body = previewFlowStepRequestSchema.parse(request.body);
+      const parsed = flowDefinitionSchema.safeParse(body.definition);
+      if (!parsed.success) {
         throw new HttpError(
           400,
           'invalid_request',
-          'Solo los pasos Agente tienen vista previa del prompt',
+          'La definición no tiene la forma esperada: corrígela para ver la vista previa',
         );
       }
-      const [agent] = await db.select().from(agents).where(eq(agents.name, step.config.agent));
-      const version = agent ? await latestAgentVersion(db, agent.id) : undefined;
-      if (!agent || !version) {
-        throw new HttpError(409, 'conflict', `El agente "${step.config.agent}" no existe`);
-      }
-
-      const examples = new Map<string, FlowOutputValue>();
-      for (const other of definition.steps) {
-        const fields = flowStepOutputFields(other);
-        if (fields !== null) examples.set(other.key, exampleFlowOutput(fields));
-      }
-      const checked = await checkFlowDefinition(db, definition);
-      const skills = await resolveAgentSkills(db, version.id);
-      return {
-        step: step.key,
-        agentName: agent.name,
-        agentVersion: version.version,
-        engine: version.engine,
-        model: version.model,
-        repoAccess: step.config.repoAccess,
-        prompt: buildRunPrompt({
-          rolePrompt: version.rolePrompt,
-          instruction: buildFlowStepInstruction({
-            ...selectFlowStepInputs(step.inputs, PREVIEW_REQUEST, examples),
-            // Un archivo de ejemplo por cada paso del que recibe archivos.
-            files: [...new Set(step.inputs.files.map((input) => input.step))].map((source) => ({
-              step: source,
-              files: [
-                {
-                  artifactId: '00000000-0000-4000-8000-000000000000',
-                  name: 'archivo-de-ejemplo.png',
-                  sizeBytes: 48_000,
-                },
-              ],
-            })),
-          }),
-          writeBranch: step.config.repoAccess === 'write' ? `${WORK_BRANCH_PREFIX}<id>` : null,
-          outputSchema: step.config.output ?? null,
-          bundle: step.config.repoAccess === 'write' && step.config.bundle === true,
-        }),
-        skills: skills.map((skill) => ({ name: skill.name, version: skill.version })),
-        problems: [...checked.problems, ...flowExecutionProblems(definition)],
-      };
+      return previewFlowStep(db, parsed.data, body.step);
     },
   );
 

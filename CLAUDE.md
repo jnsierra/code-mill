@@ -226,6 +226,8 @@ Un flujo no se borra, se desactiva. Asignarlo a un agente es `PATCH /api/agents/
 
 Importar un archivo es cosa del panel: lo lee con `parseFlowFile`, lo pone en el editor y se guarda por las rutas de siempre. No hay ruta de importación.
 
+El diseñador del panel (`apps/web/src/pages/FlowForm.tsx`) edita un borrador con la forma de entrada del esquema (`z.input`), que puede estar a medio llenar; lo que hacen sus botones (agregar, duplicar, renombrar con sus referencias, quitar, editar la salida) vive en `apps/web/src/lib/flow-draft.ts`, sin React, y se prueba ahí. Los problemas del validador se reparten por paso (`routeProblems`) y por campo (`stepAnchors` y `fieldProblems`): al agregar un campo al formulario, dale su lugar en `stepAnchors` o su problema saldrá arriba del paso. Un campo opcional vacío no se escribe (`without`): si quedara `false` o `""`, guardar sin tocar nada crearía una versión. La vista previa de un borrador con cambios va por `POST /api/flows/preview` (de `admin`: ninguna ruta que no sea `GET` es de un lector), y la de la versión guardada, por la ruta `GET` de siempre; las dos usan `previewFlowStep` (`flows/preview.ts`). El texto de una Pregunta y de una Entrega lo arman `buildFlowQuestionText` y `buildFlowDeliveryText` (`core`), en el motor y en la vista previa.
+
 ### Motor de flujos
 
 Todo cambio de `flow_runs.status` y de `flow_run_steps` pasa por `apps/server/src/flows/service.ts` (`createFlowRun`, `requestFlowCancel`, `advanceFlowRun`), que valida la transición (`assertFlowRunTransition`, en `packages/core/src/flow-run-status.ts`) y deja el evento en `flow_run_events`. No actualices esas tablas por otro camino. Quien lance flujos desde otro origen (Slack) debe llamar a `createFlowRun`.

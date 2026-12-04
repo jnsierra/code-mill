@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
 import { SANDBOX_INPUTS_DIR } from './prompt.js';
+import { escapeSlackText } from './slack.js';
 
 /*
  * Definición de un flujo: la lista de pasos que encadena agentes. La comparten el servidor (que
@@ -115,14 +116,25 @@ export const RECORDING_OUTPUT_FIELDS = { video: 'video', nativeChanges: 'cambios
 export const NATIVE_BUILD_ANSWERS = { build: 'compilar', skip: 'sin-video' } as const;
 export const NATIVE_BUILD_QUESTION_TIMEOUT_SECONDS = 24 * 60 * 60;
 
+// Vacío es lo que deja el diseñador cuando falta elegir algo: se dice eso, y nada más.
 const stepKey = z
   .string()
+  .min(1, { error: 'Falta la clave del paso', abort: true })
+  .regex(
+    FLOW_STEP_KEY_PATTERN,
+    'La clave de un paso solo admite minúsculas, números y guiones, y empieza por letra (máximo 40)',
+  );
+/** Un paso citado desde otro (destinos, insumos, condiciones…): misma forma que una clave. */
+const stepRef = z
+  .string()
+  .min(1, { error: 'Falta elegir el paso', abort: true })
   .regex(
     FLOW_STEP_KEY_PATTERN,
     'La clave de un paso solo admite minúsculas, números y guiones, y empieza por letra (máximo 40)',
   );
 const fieldName = z
   .string()
+  .min(1, { error: 'Falta el campo', abort: true })
   .regex(
     FLOW_FIELD_NAME_PATTERN,
     'El nombre de un campo empieza por minúscula y solo admite letras sin acento, números y guion bajo (máximo 40)',
@@ -130,12 +142,13 @@ const fieldName = z
 /** Igual que el nombre de un agente al crearlo. */
 const agentName = z
   .string()
+  .min(1, { error: 'Falta elegir el agente', abort: true })
   .regex(
     /^[a-z0-9][a-z0-9-]{0,63}$/,
     'El nombre de un agente solo admite minúsculas, números y guiones',
   );
 const stepName = z.string().trim().max(80).default('');
-const nextSchema = z.array(stepKey).max(FLOW_LIMITS.maxNext).default([]);
+const nextSchema = z.array(stepRef).max(FLOW_LIMITS.maxNext).default([]);
 const text = z.string().min(1, 'El texto no puede estar vacío').max(FLOW_LIMITS.maxTextLength);
 
 // ---------- Salida estructurada ----------
@@ -193,7 +206,7 @@ const inputsSchema = z
     outputs: z
       .array(
         z.strictObject({
-          step: stepKey,
+          step: stepRef,
           fields: z.array(fieldName).min(1).max(FLOW_LIMITS.maxOutputFields).optional(),
         }),
       )
@@ -201,14 +214,14 @@ const inputsSchema = z
       .default([]),
     /** Archivos que dejaron pasos anteriores. */
     files: z
-      .array(z.strictObject({ step: stepKey }))
+      .array(z.strictObject({ step: stepRef }))
       .max(20)
       .default([]),
   })
   .default({ request: true, outputs: [], files: [] });
 export type FlowStepInputs = z.infer<typeof inputsSchema>;
 
-const fieldRefSchema = z.strictObject({ step: stepKey, field: fieldName });
+const fieldRefSchema = z.strictObject({ step: stepRef, field: fieldName });
 
 // ---------- Los seis tipos de paso ----------
 
@@ -238,7 +251,7 @@ const conditionStepSchema = z.strictObject({
   type: z.literal('condition'),
   config: z.strictObject({
     /** Paso anterior y campo de su salida que se compara. */
-    step: stepKey,
+    step: stepRef,
     field: fieldName,
     /** Se toma la primera rama que tenga el valor. */
     branches: z
@@ -275,7 +288,7 @@ const questionStepSchema = z.strictObject({
       .min(2, 'Una pregunta necesita al menos dos opciones')
       .max(FLOW_LIMITS.maxOptions),
     timeoutSeconds: z
-      .number()
+      .number({ error: 'Falta cuánto espera la pregunta, en segundos' })
       .int()
       .min(FLOW_LIMITS.minWaitSeconds)
       .max(FLOW_LIMITS.maxWaitSeconds),
@@ -293,7 +306,7 @@ const reviewStepSchema = z.strictObject({
     /** Agente revisor. Siempre de solo lectura. */
     agent: agentName,
     /** Paso Agente cuyo trabajo se revisa y al que se vuelve con las observaciones. */
-    reviews: stepKey,
+    reviews: stepRef,
     maxRounds: z
       .number({ error: 'Una Revisión necesita su máximo de vueltas (maxRounds)' })
       .int()
@@ -313,6 +326,7 @@ const recordingStepSchema = z.strictObject({
     test: z.union([
       z
         .string()
+        .min(1, { error: 'Falta el nombre de la prueba', abort: true })
         .regex(FLOW_TEST_NAME_PATTERN, 'Nombre de prueba inválido')
         .refine((value) => !value.split('/').includes('..'), {
           error: 'El nombre de la prueba no puede contener ".."',
@@ -338,7 +352,7 @@ const deliveryStepSchema = z.strictObject({
     /** El nombre del branch del requerimiento. */
     z.strictObject({ kind: z.literal('branch'), text: text.optional() }),
     /** Los archivos que dejó un paso anterior. */
-    z.strictObject({ kind: z.literal('files'), step: stepKey, text: text.optional() }),
+    z.strictObject({ kind: z.literal('files'), step: stepRef, text: text.optional() }),
   ]),
   next: nextSchema,
 });
@@ -633,6 +647,40 @@ export function renderFlowText(
   });
 }
 
+/** Tope del texto de una Pregunta: el de una sección de un mensaje de Slack, con margen. */
+export const FLOW_QUESTION_MAX_CHARS = 2900;
+/** Tope del mensaje de una Entrega. Slack corta los textos mucho más arriba. */
+export const FLOW_DELIVERY_MAX_CHARS = 11_000;
+
+const clip = (value: string, max: number): string =>
+  value.length > max ? `${value.slice(0, max)}…` : value;
+
+/**
+ * Texto de una Pregunta, ya con los campos citados: lo que se publica en el hilo encima de los
+ * botones. Lo usan el motor al abrirla y la vista previa del diseñador.
+ */
+export function buildFlowQuestionText(
+  text: string,
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+): string {
+  return clip(renderFlowText(text, outputs, escapeSlackText), FLOW_QUESTION_MAX_CHARS);
+}
+
+/**
+ * Mensaje de una Entrega, ya con los campos citados: el texto y, en la de branch, el nombre del
+ * branch. Lo usan el motor y la vista previa del diseñador.
+ */
+export function buildFlowDeliveryText(
+  config: Extract<FlowStep, { type: 'delivery' }>['config'],
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+  branchName: string,
+): string {
+  const rendered =
+    config.text === undefined ? '' : renderFlowText(config.text, outputs, escapeSlackText);
+  const parts = config.kind === 'branch' ? [rendered, `Branch: \`${branchName}\``] : [rendered];
+  return clip(parts.filter((part) => part.trim() !== '').join('\n\n'), FLOW_DELIVERY_MAX_CHARS);
+}
+
 // ---------- Salida estructurada de un paso ----------
 
 export type FlowOutputValue = Record<string, unknown>;
@@ -738,6 +786,18 @@ export function exampleFlowOutput(fields: Record<string, FlowOutputField>): Flow
       field.type === 'array' ? [exampleScalar(field.items)] : exampleScalar(field),
     ]),
   );
+}
+
+/** Una salida de ejemplo por cada paso que declara salida: los datos de la vista previa. */
+export function exampleFlowOutputs(definition: FlowDefinition): Map<string, FlowOutputValue> {
+  const examples = new Map<string, FlowOutputValue>();
+  for (const step of definition.steps) {
+    const fields = flowStepOutputFields(step);
+    if (fields !== null && !examples.has(step.key)) {
+      examples.set(step.key, exampleFlowOutput(fields));
+    }
+  }
+  return examples;
 }
 
 // ---------- Insumos de un paso ----------

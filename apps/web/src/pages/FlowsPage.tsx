@@ -1,13 +1,11 @@
 import {
-  FLOW_STEP_TYPE_LABELS,
   agentListResponseSchema,
+  flowDefinitionSchema,
   flowExecutionProblems,
-  flowStepPreviewResponseSchema,
   flowDetailResponseSchema,
   flowListResponseSchema,
   flowSaveResponseSchema,
   flowSchema,
-  flowStepTargets,
   flowVersionContentSchema,
   parseFlowFile,
   sameFlowDefinition,
@@ -22,11 +20,20 @@ import { useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
+import { CopyButton } from '../CopyButton.js';
+import {
+  compareFlowDefinitions,
+  hasFlowChanges,
+  type FlowComparison,
+} from '../lib/flow-compare.js';
+import type { FlowDraft } from '../lib/flow-draft.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
 import { formatDate } from '../lib/files.js';
 import { Loading } from '../Loading.js';
 import { useCanAdminister } from '../session.js';
 import { Tabs } from '../Tabs.js';
+import { FlowForm } from './FlowForm.js';
+import { DraftPreview } from './FlowPreview.js';
 import { Message } from './Message.js';
 import { DiffBlock } from './SkillsPage.js';
 
@@ -35,7 +42,7 @@ export const FLOWS_KEY = ['flows'] as const;
 const flowResponseSchema = z.object({ flow: flowSchema });
 
 /** Punto de partida de un flujo nuevo: un agente y la entrega de un texto. */
-const TEMPLATE = {
+const TEMPLATE: FlowDraft = {
   steps: [
     {
       key: 'responder',
@@ -82,7 +89,15 @@ export function checkDraft(
       ],
     };
   }
-  const result = validateFlowDefinition(data, { agents: agents ?? [] });
+  return checkDefinition(data, agents);
+}
+
+/** Revisa el borrador del formulario, igual que `checkDraft` revisa el texto del JSON. */
+export function checkDefinition(
+  value: unknown,
+  agents: readonly { name: string; active: boolean }[] | undefined,
+): DraftCheck {
+  const result = validateFlowDefinition(value, { agents: agents ?? [] });
   if (agents !== undefined) return result;
   return {
     definition: result.definition,
@@ -128,8 +143,7 @@ function FlowList() {
       </div>
       <p className="notice info block" role="note">
         Un flujo corre cuando se lanza un agente que lo tiene asignado, desde "Nueva ejecución" o
-        mencionándolo en Slack. Hoy se ejecutan los pasos Agente, Condición y Entrega (de texto y de
-        branch).
+        mencionándolo en Slack.
       </p>
       {list.isPending && <Loading label="Cargando flujos…" />}
       {list.isError && (
@@ -175,8 +189,7 @@ function FlowList() {
     </section>
   );
 }
-
-// ---------- Editor provisional: la definición como JSON ----------
+// ---------- Editor: formulario, vista previa y JSON ----------
 
 export function ProblemList({ problems }: { problems: FlowProblem[] }) {
   return (
@@ -198,47 +211,6 @@ export function ProblemList({ problems }: { problems: FlowProblem[] }) {
         ))}
       </ul>
     </div>
-  );
-}
-
-function describeNext(step: FlowDefinition['steps'][number]): string {
-  const keys = [...new Set(flowStepTargets(step).flatMap((group) => group.keys))];
-  return keys.length === 0 ? 'fin' : keys.join(', ');
-}
-
-/** Resumen de una definición válida, para leerla sin recorrer el JSON. */
-export function StepSummary({ definition }: { definition: FlowDefinition }) {
-  return (
-    <table aria-label="Pasos del flujo">
-      <thead>
-        <tr>
-          <th>Paso</th>
-          <th>Tipo</th>
-          <th>Agente</th>
-          <th>Sigue hacia</th>
-        </tr>
-      </thead>
-      <tbody>
-        {definition.steps.map((step) => (
-          <tr key={step.key}>
-            <td>
-              <span className="mono">{step.key}</span>
-              {step.name !== '' && <span className="muted"> · {step.name}</span>}
-            </td>
-            <td>
-              {FLOW_STEP_TYPE_LABELS[step.type]}
-              {step.type === 'agent' && step.config.repoAccess === 'write' && (
-                <span className="muted"> · escribe</span>
-              )}
-            </td>
-            <td className="mono">
-              {step.type === 'agent' || step.type === 'review' ? step.config.agent : '—'}
-            </td>
-            <td className="mono">{describeNext(step)}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
   );
 }
 
@@ -334,10 +306,31 @@ function FormatHelp() {
   );
 }
 
-function FlowEditor(props: {
-  initialText: string;
+/** Lee el texto del JSON avanzado como borrador del formulario, si tiene la forma esperada. */
+export function readJsonDraft(text: string): FlowDraft | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = flowDefinitionSchema.safeParse(data);
+  return parsed.success ? parsed.data : null;
+}
+
+type EditorView = 'form' | 'preview' | 'json';
+const EDITOR_VIEWS: { id: EditorView; label: string }[] = [
+  { id: 'form', label: 'Formulario' },
+  { id: 'preview', label: 'Vista previa' },
+  { id: 'json', label: 'JSON (avanzado)' },
+];
+
+export interface FlowEditorProps {
+  initial: FlowDraft;
   /** Definición vigente: guardar algo igual no crea versión, así que no se ofrece. */
   current?: FlowDefinition;
+  /** El flujo guardado, para la vista previa de su versión vigente. */
+  flowId?: string;
   disabled: boolean;
   pending: boolean;
   submitLabel: string;
@@ -345,8 +338,21 @@ function FlowEditor(props: {
   onSubmit: (definition: FlowDefinition) => void;
   /** Al importar un archivo que trae nombre y descripción. */
   onImport?: (file: { name: string | null; description: string | null }) => void;
-}) {
-  const [text, setText] = useState(props.initialText);
+  /** Vista con la que abre; las pruebas la fijan. */
+  initialView?: EditorView;
+}
+
+/**
+ * El editor de un flujo: el formulario, la vista previa de cada paso y el JSON como vista
+ * avanzada (para importar, exportar o pegar). Las tres miran el mismo borrador. Un cambio en el
+ * JSON pasa al formulario en cuanto tiene la forma esperada; mientras no la tenga, el formulario
+ * lo dice y no se puede guardar.
+ */
+export function FlowEditor(props: FlowEditorProps) {
+  const [draft, setDraft] = useState<FlowDraft>(props.initial);
+  const [jsonText, setJsonText] = useState<string | null>(null);
+  const [view, setView] = useState<EditorView>(props.initialView ?? 'form');
+  const [selected, setSelected] = useState(0);
   const [importError, setImportError] = useState<string | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   // La misma lista que la pantalla Agentes: el validador necesita saber cuáles existen.
@@ -354,12 +360,31 @@ function FlowEditor(props: {
     queryKey: ['agents'],
     queryFn: () => apiRequest('/api/agents', { schema: agentListResponseSchema }),
   });
-  const check = checkDraft(text, agents.data?.agents);
+  // Un JSON sin la forma esperada no llega al borrador: se revisa el texto.
+  const jsonPending = jsonText !== null && readJsonDraft(jsonText) === null;
+  const check =
+    jsonText !== null && jsonPending
+      ? checkDraft(jsonText, agents.data?.agents)
+      : checkDefinition(draft, agents.data?.agents);
   const valid = check.definition !== null && check.problems.length === 0;
   const unchanged =
     props.current !== undefined &&
     check.definition !== null &&
     sameFlowDefinition(check.definition, props.current);
+
+  const changeDraft = (next: FlowDraft, nextSelected?: number) => {
+    setDraft(next);
+    setJsonText(null);
+    if (nextSelected !== undefined) setSelected(nextSelected);
+  };
+  const changeJson = (text: string) => {
+    setJsonText(text);
+    const read = readJsonDraft(text);
+    if (read !== null) {
+      setDraft(read);
+      setSelected((current) => Math.min(current, read.steps.length - 1));
+    }
+  };
 
   async function importFile(file: File) {
     const parsed = parseFlowFile(await file.text());
@@ -368,55 +393,124 @@ function FlowEditor(props: {
       return;
     }
     setImportError(null);
-    setText(formatDefinition(parsed.definition));
+    const text = formatDefinition(parsed.definition);
+    changeJson(text);
+    if (readJsonDraft(text) === null) setView('json');
     props.onImport?.({ name: parsed.name, description: parsed.description });
   }
 
   return (
     <form
-      className="card stack"
+      className="stack"
       aria-label="Editor del flujo"
       onSubmit={(event) => {
+        // Con tantos campos de una línea, Enter no guarda: guardar crea una versión y es a
+        // propósito, con el botón.
         event.preventDefault();
-        if (check.definition !== null && valid) props.onSubmit(check.definition);
       }}
     >
-      <fieldset disabled={props.disabled} className="stack">
-        <label>
-          <span className="field-head">
-            Definición (JSON)
-            <span className="mono">editor provisional</span>
-          </span>
-          <textarea
-            className="mono editor"
-            rows={24}
-            spellCheck={false}
-            value={text}
-            onChange={(event) => {
-              setText(event.target.value);
+      <div className="segmented" role="tablist" aria-label="Vista del editor">
+        {EDITOR_VIEWS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            role="tab"
+            aria-selected={view === item.id}
+            aria-pressed={view === item.id}
+            onClick={() => {
+              setView(item.id);
             }}
-          />
-        </label>
-        <FormatHelp />
-        {valid && check.definition !== null ? (
-          <>
-            <p className="muted" role="status">
-              {`Definición válida: ${check.definition.steps.length} ${check.definition.steps.length === 1 ? 'paso' : 'pasos'}.`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {view === 'form' &&
+        (jsonPending ? (
+          <div className="card stack">
+            <p className="notice warn" role="status">
+              El JSON tiene cambios que el formulario no puede mostrar porque no tiene la forma
+              esperada. Corrígelos en la vista JSON o descártalos.
             </p>
-            <StepSummary definition={check.definition} />
-          </>
+            <ProblemList problems={check.problems} />
+            <div className="toolbar">
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setJsonText(null);
+                }}
+              >
+                Descartar los cambios del JSON
+              </button>
+            </div>
+          </div>
         ) : (
-          <ProblemList problems={check.problems} />
+          <FlowForm
+            draft={draft}
+            problems={check.problems}
+            agents={agents.data?.agents}
+            selected={selected}
+            onSelect={setSelected}
+            onChange={changeDraft}
+            disabled={props.disabled}
+          />
+        ))}
+
+      {view === 'preview' && (
+        <div className="card stack">
+          <DraftPreview
+            definition={jsonPending ? null : (flowDefinitionSchema.safeParse(draft).data ?? null)}
+            {...(unchanged && props.flowId !== undefined ? { savedFlowId: props.flowId } : {})}
+            selected={selected}
+            onSelect={setSelected}
+          />
+        </div>
+      )}
+
+      {view === 'json' && (
+        <div className="card stack">
+          <fieldset disabled={props.disabled} className="stack">
+            <label>
+              <span className="field-head">
+                Definición (JSON)
+                <span className="mono">vista avanzada</span>
+              </span>
+              <textarea
+                className="mono editor"
+                rows={24}
+                spellCheck={false}
+                value={jsonText ?? formatDefinition(draft)}
+                onChange={(event) => {
+                  changeJson(event.target.value);
+                }}
+              />
+            </label>
+          </fieldset>
+          <div className="toolbar">
+            <CopyButton text={jsonText ?? formatDefinition(draft)} label="Copiar JSON" />
+          </div>
+          <FormatHelp />
+          {check.problems.length > 0 && <ProblemList problems={check.problems} />}
+        </div>
+      )}
+
+      <div className="savebar">
+        {valid ? (
+          <span className="muted" role="status">
+            {`Definición válida: ${draft.steps.length} ${draft.steps.length === 1 ? 'paso' : 'pasos'}.`}
+          </span>
+        ) : (
+          <span className="bad-text" role="status">
+            {check.problems.length === 1
+              ? 'La definición tiene 1 problema'
+              : `La definición tiene ${check.problems.length} problemas`}
+            {view === 'form' && !jsonPending && ': cada uno está junto a su campo.'}
+          </span>
         )}
         {!props.disabled && (
-          <div className="toolbar">
-            <button
-              type="submit"
-              className="button primary"
-              disabled={props.pending || !valid || unchanged}
-            >
-              {props.pending ? 'Guardando…' : props.submitLabel}
-            </button>
+          <>
             <input
               ref={picker}
               type="file"
@@ -433,9 +527,19 @@ function FlowEditor(props: {
               Importar JSON
             </button>
             {unchanged && <span className="muted">Sin cambios respecto a la versión vigente.</span>}
-          </div>
+            <button
+              type="button"
+              className="button primary"
+              disabled={props.pending || !valid || unchanged}
+              onClick={() => {
+                if (check.definition !== null && valid) props.onSubmit(check.definition);
+              }}
+            >
+              {props.pending ? 'Guardando…' : props.submitLabel}
+            </button>
+          </>
         )}
-      </fieldset>
+      </div>
       {importError !== null && (
         <p className="notice error" role="alert">
           {importError}
@@ -500,7 +604,7 @@ function NewFlow() {
         </label>
       </div>
       <FlowEditor
-        initialText={formatDefinition(TEMPLATE)}
+        initial={TEMPLATE}
         disabled={false}
         pending={create.isPending}
         submitLabel="Crear flujo"
@@ -609,8 +713,9 @@ function FlowDetail() {
               <>
                 <FlowEditor
                   key={current.id}
-                  initialText={formatDefinition(current.definition)}
+                  initial={current.definition}
                   current={current.definition}
+                  flowId={id}
                   disabled={!canEdit}
                   pending={save.isPending}
                   submitLabel="Guardar como versión nueva"
@@ -624,11 +729,6 @@ function FlowDetail() {
                 )}
               </>
             ),
-          },
-          {
-            id: 'vista-previa',
-            label: 'Vista previa',
-            content: <StepPreview flowId={id} definition={current.definition} />,
           },
           {
             id: 'ajustes',
@@ -735,73 +835,6 @@ function FlowDetail() {
  * Lo que recibiría el agente de un paso. El servidor lo arma con las mismas funciones que usa
  * la ejecución; aquí solo se muestra.
  */
-export function StepPreview(props: { flowId: string; definition: FlowDefinition }) {
-  const agentSteps = props.definition.steps.filter((step) => step.type === 'agent');
-  const [selected, setSelected] = useState('');
-  const key = selected || (agentSteps[0]?.key ?? '');
-  const preview = useQuery({
-    queryKey: [...FLOWS_KEY, props.flowId, 'preview', key],
-    queryFn: () =>
-      apiRequest(`/api/flows/${props.flowId}/steps/${key}/preview`, {
-        schema: flowStepPreviewResponseSchema,
-      }),
-    enabled: key !== '',
-  });
-
-  if (agentSteps.length === 0) {
-    return (
-      <div className="card stack">
-        <h2>Vista previa de un paso</h2>
-        <p className="muted">Este flujo no tiene pasos Agente.</p>
-      </div>
-    );
-  }
-  return (
-    <div className="card stack">
-      <h2>Vista previa de un paso</h2>
-      <p className="muted">
-        El prompt que recibiría el agente del paso si el flujo se lanzara ahora, con la versión
-        vigente de ese agente. En el lugar del pedido y de las salidas de otros pasos van unos de
-        ejemplo.
-      </p>
-      <label>
-        Paso
-        <select
-          value={key}
-          onChange={(event) => {
-            setSelected(event.target.value);
-          }}
-        >
-          {agentSteps.map((step) => (
-            <option key={step.key} value={step.key}>
-              {step.key}
-              {step.name !== '' && ` · ${step.name}`}
-            </option>
-          ))}
-        </select>
-      </label>
-      {preview.isPending && <Loading label="Armando la vista previa…" rows={3} />}
-      {preview.isError && (
-        <p className="notice error" role="alert">
-          {errorMessage(preview.error)}
-        </p>
-      )}
-      {preview.data && (
-        <>
-          <p className="muted">
-            Agente <span className="mono">{preview.data.agentName}</span> v
-            {preview.data.agentVersion} · {preview.data.engine} · {preview.data.model} ·{' '}
-            {preview.data.repoAccess === 'write' ? 'escribe en el branch' : 'solo lee'}
-            {preview.data.skills.length > 0 &&
-              ` · skills: ${preview.data.skills.map((skill) => `${skill.name} v${skill.version}`).join(', ')}`}
-          </p>
-          <pre className="instruction">{preview.data.prompt}</pre>
-        </>
-      )}
-    </div>
-  );
-}
-
 function FlowSettings(props: { flow: Flow; canEdit: boolean; onSaved: () => unknown }) {
   const { flow } = props;
   const [name, setName] = useState(flow.name);
@@ -911,6 +944,10 @@ function FlowCompare(props: { flowId: string; versions: FlowDetailResponse['vers
     before.data && after.data
       ? diffLines(formatDefinition(before.data.definition), formatDefinition(after.data.definition))
       : null;
+  const comparison =
+    before.data && after.data
+      ? compareFlowDefinitions(before.data.definition, after.data.definition)
+      : null;
 
   return (
     <div className="stack">
@@ -925,9 +962,75 @@ function FlowCompare(props: { flowId: string; versions: FlowDetailResponse['vers
         </p>
       )}
       {from === to && <p className="muted">Elige dos versiones distintas.</p>}
-      {from !== to &&
-        lines !== null &&
-        (hasChanges(lines) ? <DiffBlock lines={lines} /> : <p className="muted">Sin cambios.</p>)}
+      {from !== to && comparison !== null && lines !== null && (
+        <>
+          <ComparisonSummary comparison={comparison} />
+          {hasChanges(lines) && (
+            <details>
+              <summary>Diferencias en el JSON</summary>
+              <DiffBlock lines={lines} />
+            </details>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
+const shown = (value: string | undefined): string => value ?? '(no estaba)';
+
+function ChangeList({ fields }: { fields: FlowComparison['flow'] }) {
+  return (
+    <ul className="plain-list">
+      {fields.map((change) => (
+        <li key={change.path}>
+          <span>
+            <span className="mono">{change.path}</span>:{' '}
+            <span className="mono diff-removed">{shown(change.before)}</span> →{' '}
+            <span className="mono diff-added">{change.after ?? '(se quitó)'}</span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Lo que cambió entre dos versiones, paso por paso, para leerlo sin recorrer el JSON. */
+export function ComparisonSummary({ comparison }: { comparison: FlowComparison }) {
+  if (!hasFlowChanges(comparison)) return <p className="muted">Sin cambios.</p>;
+  return (
+    <div className="stack-tight" aria-label="Cambios por paso">
+      {comparison.added.length > 0 && (
+        <p>
+          <strong>Pasos agregados:</strong>{' '}
+          <span className="mono">{comparison.added.join(', ')}</span>
+        </p>
+      )}
+      {comparison.removed.length > 0 && (
+        <p>
+          <strong>Pasos quitados:</strong>{' '}
+          <span className="mono">{comparison.removed.join(', ')}</span>
+        </p>
+      )}
+      {comparison.reordered && (
+        <p>
+          <strong>Cambió el orden de los pasos</strong> (el primero es el que arranca el flujo).
+        </p>
+      )}
+      {comparison.flow.length > 0 && (
+        <div className="stack-tight">
+          <strong>Ajustes del flujo</strong>
+          <ChangeList fields={comparison.flow} />
+        </div>
+      )}
+      {comparison.changed.map((step) => (
+        <div key={step.key} className="stack-tight">
+          <strong>
+            Paso <span className="mono">{step.key}</span>
+          </strong>
+          <ChangeList fields={step.fields} />
+        </div>
+      ))}
     </div>
   );
 }
