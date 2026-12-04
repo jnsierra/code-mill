@@ -151,3 +151,11 @@ Hace falta: el Slack de pruebas con `agente-fabric` conectado, el canal de prueb
 12. Al final: devuelve a `revisor-prueba` su rol del paso 2 o desactívalo, y quita el flujo a `agente-fabric` si no lo quieres dejar.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Probado con motores reales: la Revisión corre en solo lectura y no deja nada en el branch; con observaciones repite solo el autor, que las atiende en otro commit del mismo branch; la segunda vuelta aprueba y el veredicto llega a la Entrega. El panel muestra cada vuelta con su veredicto y sus observaciones.
+
+**Sin probar a mano:** la pregunta del máximo de vueltas (Seguir y Cancelar) y el flujo con Revisión lanzado desde el panel.
+
+Una lección para los flujos reales: un flujo terminó "aprobado" sin hacer lo pedido, porque el revisor de prueba solo comprobaba que existiera `NOTAS.md`. El rol del revisor debe comprobar el pedido.

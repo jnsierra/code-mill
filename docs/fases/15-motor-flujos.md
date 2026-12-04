@@ -237,3 +237,9 @@ Hace falta el panel con el código nuevo, un runner real y un repo propio al que
 Para recorrer las pantallas sin gastar tokens: `RUNNER_DRIVER=fake` en `.env.runner`. El motor simulado deja una salida de ejemplo con el primer valor de cada enumerado, así que con el flujo de arriba siempre toma la rama "pregunta"; con ese driver no hay push.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Probado con runner falso y con motores reales: pasos Agente y Condición, la rama que no corre queda "No corrió", salida estructurada usada por el paso siguiente, costo total, dos commits sucesivos en el mismo branch, cancelar mientras el sandbox se prepara y reiniciar `app` a mitad de un paso (el flujo siguió solo). La vista del flujo en el panel mostró pasos, vueltas, salidas, archivos y bitácora.
+
+**Sin probar a mano:** el vencimiento del flujo, el tope de costo, el paralelismo y la salida estructurada con Codex.

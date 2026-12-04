@@ -201,3 +201,9 @@ Hace falta: el Slack de pruebas con los dos agentes de cara conectados (`agente-
 16. Al final: quita el flujo a los agentes si no lo quieres dejar.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Probado con el Slack real, tras pegar el manifiesto nuevo en las dos apps: la pregunta llega con sus botones y con la salida del paso anterior; al pulsar, el mensaje pierde los botones y dice quién respondió; la respuesta alimenta una Condición; el panel muestra pregunta, opciones y respuesta.
+
+**Sin probar a mano:** responder con texto, usuario no permitido, doble pulsación, vencimiento con y sin opción por defecto, cancelar y reiniciar `app` con la pregunta abierta.

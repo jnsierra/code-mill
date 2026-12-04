@@ -168,3 +168,9 @@ Hace falta: el Slack de pruebas con `agente-question` conectado, el canal de pru
 14. Al final: quita el flujo a `agente-question` si no lo quieres dejar, y devuelve `.env.runner` a como estaba.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Probado con el Slack real y el runner falso (`RUNNER_FAKE_ARTIFACTS=1`): un paso recibe los archivos de otro; la Entrega publica un solo mensaje en el hilo con el texto y los dos archivos; el panel muestra los archivos con vista previa y descarga. Se encontró y corrigió el defecto de orden descrito arriba, y se volvió a probar.
+
+**Sin probar a mano:** agentes reales que producen archivos, el archivo de más de 50 MiB, el video y una entrega lanzada desde el panel.

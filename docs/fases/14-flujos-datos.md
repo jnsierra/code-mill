@@ -118,3 +118,7 @@ Hace falta el panel con el código nuevo y una sesión de `admin`.
 12. Opcional: lanzar una ejecución con el agente que tiene flujo asignado y comprobar que sigue siendo una ejecución suelta normal.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Los flujos de las pruebas se crearon y asignaron por la API, y el validador no les encontró problemas. **Sigue pendiente** recorrer en el panel el editor, cada error del validador, el historial con restaurar y comparar, y exportar e importar.

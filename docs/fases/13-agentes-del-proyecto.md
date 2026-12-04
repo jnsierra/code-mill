@@ -120,3 +120,7 @@ Hace falta el panel con el código nuevo, un runner real y decidir antes el punt
 9. Al final, `sbx ls` no debe mostrar sandboxes `cm-`.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Solo se comprobó el cierre de MCP: las ejecuciones reales de las pruebas registran `mcpServers: []`. **Sigue pendiente** todo lo demás de la prueba manual: los agentes padre sobre el proyecto de referencia, que depende de decidir qué hacer con sus workflows.

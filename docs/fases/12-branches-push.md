@@ -99,3 +99,9 @@ Hace falta un repo propio en GitHub al que el host del runner pueda hacer `git p
 10. Al final, `sbx ls` no debe mostrar sandboxes `cm-`.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Probado con un repo propio de GitHub por SSH y el runner real: una ejecución que escribe dejó `code-mill/<id>` en el remoto, con commits sucesivos en el mismo branch; las ejecuciones de solo lectura no subieron nada; un commit con asunto `WIP` (prefijo prohibido) se rechazó, el flujo falló con el motivo y el remoto no recibió el branch; cancelar mientras el sandbox se preparaba dejó la ejecución cancelada y `sbx ls` vacío; reiniciar `app` con el motor corriendo no perdió el push ni los eventos.
+
+**Sin probar a mano:** el rechazo por ruta protegida (el agente se negó a tocar `.github/` porque un archivo de esa carpeta decía que no lo hiciera, así que la barrera no llegó a actuar) y la barrera 2 con `git push` directo. Los dos siguen cubiertos por las pruebas automáticas con `git` real.

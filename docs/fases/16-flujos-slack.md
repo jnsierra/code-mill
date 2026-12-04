@@ -161,3 +161,9 @@ Hace falta: el Slack de pruebas con los dos agentes de cara ya conectados (`agen
 12. Al final: quita el flujo a los agentes si no lo quieres dejar, y con `sbx`, `sbx ls` sin sandboxes `cm-`.
 
 Si todo pasa, cambiar el estado de la fase a "Terminada" en `docs/fases/README.md`.
+
+### Prueba manual del 4 dic 2026
+
+Probado con el Slack real: una mención crea un solo flujo; inicio con enlace, entregas y final en orden; `cancelar` en el hilo cancela el flujo; el aviso de paso fallido llega con su motivo; Entrega de texto y Entrega de branch con push real.
+
+**Sin probar a mano:** dos agentes de cara en un mismo hilo, un flujo inactivo, y la respuesta sin mención con el flujo ya terminado (decisión 1).
