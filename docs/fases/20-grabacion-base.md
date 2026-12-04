@@ -110,3 +110,13 @@ Hace falta: el Mac con el simulador encendido y la app de depuración, Maestro, 
 9. Al final, devuelve `.env.runner` a como estaba si no quieres dejar la grabación activa.
 
 Si todo pasa, cambiar el estado de la fase a «Terminada» en `docs/fases/README.md`.
+
+### Decisiones del usuario para la prueba manual (4 dic 2026)
+
+- **Acepta el desvío del video:** lo graba el script de soporte del proyecto y el runner descarta el del ingreso. Queda aceptado el riesgo de que una prueba que muestre el perfil deje ver el correo del usuario de pruebas en el video. La fase 21 no debe revertirlo.
+- **Acepta un proyecto aparte para la prueba**, con la URL del proyecto de referencia y `feature/mvp-v1` como branch base. Solo lee. El proyecto de referencia no cambia.
+- **Canal:** uno nuevo que crea el usuario e invita a `agente-question`. Pendiente.
+- **App:** Banco B, ambiente `dev`. El borrador de receta del informe decía `bancoA` y `banco-a.dev.env`, así que al armar la receta real hay que poner la marca y el `ENVFILE` de Banco B y comprobar el bundle id con `xcrun simctl listapps <UDID>` (solo lectura).
+- **Simulador:** iPhone 18 Pro (`CBAEB5A3-EBAF-4048-905B-E1DC2E522998`). El usuario apaga el otro antes de grabar y la receta usa `yarn app:run` tal cual.
+- **Credenciales:** `/Users/jesussierra/.config/banca-digital-e2e/.env`. Nadie lo ha abierto.
+- El usuario autorizó construir las fases 21 a 23 antes de esta prueba. Si la prueba encuentra defectos, la 21 puede necesitar retoques.
