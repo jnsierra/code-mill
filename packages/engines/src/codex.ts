@@ -148,6 +148,10 @@ export const codexAdapter: EngineAdapter = {
     'exec',
     '--json',
     '--dangerously-bypass-approvals-and-sandbox', // solo dentro del sandbox
+    // Sin servidores MCP: `sbx` configura en el sandbox una pasarela MCP del host
+    // (`mcp-gateway`) con la que el motor podría buscar y agregar servidores.
+    '-c',
+    'mcp_servers.mcp-gateway.enabled=false',
     ...modelArgs(model),
     '--',
     prompt,

@@ -8,6 +8,8 @@ Armar desde el panel los flujos de Ayuda y de Desarrollo sobre el proyecto de re
 
 Fases 12 a 23. **Requiere al usuario** durante toda la fase: su Mac con el simulador, Slack y el repo real.
 
+De la fase 13 (leer `docs/proyectos-con-agentes.md`): los agentes padre usan Claude, porque Codex no conoce los agentes ni las skills del proyecto. Ya hay dos de ejemplo en `seeds/agents/`: `padre-desarrollo` (delega en los agentes del proyecto) y `padre-orquestador-web` (lanza `/web-orquestador`; para la app móvil hace falta otro igual con `/movil-orquestador`, que además espera una tarea de Jira que en el sandbox no se puede leer). El proyecto de referencia necesita en su lista de red `nodejs.org`, `repo.yarnpkg.com` y `registry.yarnpkg.com`, y el runner `RUNNER_SANDBOX_MEMORY=8g` para correr las pruebas de la app móvil.
+
 ## Tareas
 
 - [ ] Agentes de fondo para Ayuda: validador (¿existe lo pedido y qué prueba lo recorre?, a partir de las especificaciones vigentes del proyecto) y redactor del manual (pasos numerados con imagen).

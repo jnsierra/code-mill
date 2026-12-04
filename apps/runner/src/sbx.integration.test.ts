@@ -112,6 +112,9 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
       (event) => event.type === 'tool_use' && event.payload.name === 'Skill',
     );
     expect(skillUse?.payload.input).toMatchObject({ skill: 'explorar-repo' });
+    // El login de Claude del host no debe traer al sandbox los conectores de esa cuenta.
+    const init = events.find((event) => event.type === 'log' && 'mcpServers' in event.payload);
+    expect(init?.payload.mcpServers).toEqual([]);
     const result = events.find((event) => event.type === 'result');
     expect(String(result?.payload.text)).toMatch(/hello world/i);
     expect(controlPlane.artifacts.map((artifact) => artifact.name)).toContain('respuesta.md');

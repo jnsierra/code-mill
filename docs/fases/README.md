@@ -17,7 +17,7 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | Fase | Archivo | Entrega | Estado |
 |---|---|---|---|
 | 12 | [12-branches-push.md](12-branches-push.md) | Branch por requerimiento y push del runner con sus dos barreras | Terminada, falta prueba manual |
-| 13 | [13-agentes-del-proyecto.md](13-agentes-del-proyecto.md) | Agente padre que invoca agentes y skills del proyecto | Pendiente |
+| 13 | [13-agentes-del-proyecto.md](13-agentes-del-proyecto.md) | Agente padre que invoca agentes y skills del proyecto | Terminada, falta prueba manual |
 | 14 | [14-flujos-datos.md](14-flujos-datos.md) | Flujos versionados, validación y editor JSON provisional | Pendiente |
 | 15 | [15-motor-flujos.md](15-motor-flujos.md) | Motor con pasos Agente y Condición, salida estructurada y vista en el panel | Pendiente |
 | 16 | [16-flujos-slack.md](16-flujos-slack.md) | Flujos desde Slack y Entrega de texto y de branch | Pendiente |

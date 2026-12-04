@@ -1,0 +1,9 @@
+{
+  "name": "padre-desarrollo",
+  "description": "Agente padre: atiende un pedido de desarrollo delegando en los agentes y skills que trae el proyecto. Pensado para ejecuciones que escriben en un branch.",
+  "engine": "claude",
+  "model": "sonnet",
+  "maxDurationSeconds": 3600,
+  "maxTurns": 150,
+  "skills": ["preparar-node"]
+}

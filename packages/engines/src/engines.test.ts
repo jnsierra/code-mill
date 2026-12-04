@@ -31,6 +31,7 @@ describe('adaptador de Claude', () => {
       'stream-json',
       '--verbose',
       '--dangerously-skip-permissions',
+      '--strict-mcp-config',
       '--model',
       'sonnet',
       '--max-turns',
@@ -38,6 +39,35 @@ describe('adaptador de Claude', () => {
       '--',
       prompt,
     ]);
+  });
+
+  it('no carga servidores MCP: ni los de la cuenta de Claude del host ni los del repo', () => {
+    const command = claudeAdapter.buildCommand({ prompt: 'hola', model: 'default', maxTurns: 5 });
+    expect(command).toContain('--strict-mcp-config');
+    // Sin una configuración que acompañe a la opción, "estricto" significa "ninguno".
+    expect(command).not.toContain('--mcp-config');
+    expect(command.indexOf('--strict-mcp-config')).toBeLessThan(command.indexOf('--'));
+  });
+
+  it('deja en el primer evento los servidores MCP con los que arrancó el motor', () => {
+    const init = (servers: unknown) =>
+      claudeAdapter.createParser().push(
+        JSON.stringify({
+          type: 'system',
+          subtype: 'init',
+          model: 'claude-sonnet',
+          claude_code_version: '2.1.335',
+          skills: [],
+          mcp_servers: servers,
+        }),
+      )[0]?.payload;
+
+    expect(init([])?.mcpServers).toEqual([]);
+    expect(init([{ name: 'claude.ai Gmail', status: 'connected' }])?.mcpServers).toEqual([
+      'claude.ai Gmail',
+    ]);
+    // Una versión del motor que no los anuncie no se confunde con "ninguno".
+    expect(init(undefined)?.mcpServers).toBeUndefined();
   });
 
   it('convierte una ejecución real grabada en eventos comunes', () => {
@@ -162,6 +192,8 @@ describe('adaptador de Codex', () => {
       'exec',
       '--json',
       '--dangerously-bypass-approvals-and-sandbox',
+      '-c',
+      'mcp_servers.mcp-gateway.enabled=false',
       '--model',
       'gpt-5.5',
       '--',

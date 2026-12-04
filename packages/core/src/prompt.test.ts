@@ -26,6 +26,21 @@ describe('buildRunPrompt', () => {
     expect(write.endsWith('<pedido>\nCambia el README\n</pedido>')).toBe(true);
   });
 
+  it('una skill con la barra solo la invoca el prompt de rol, nunca el pedido', () => {
+    // Claude Code expande `/skill` únicamente si es lo primero del prompt.
+    const role = buildRunPrompt({
+      rolePrompt: '\n/web-orquestador Encargo automático.\n',
+      instruction: 'Agrega un botón',
+    });
+    expect(role.startsWith('/web-orquestador Encargo automático.')).toBe(true);
+
+    for (const rolePrompt of ['Eres un agente.', ' ']) {
+      const prompt = buildRunPrompt({ rolePrompt, instruction: '/subir-testflight ahora' });
+      expect(prompt.startsWith('/')).toBe(false);
+      expect(prompt.indexOf('<pedido>')).toBeLessThan(prompt.indexOf('/subir-testflight'));
+    }
+  });
+
   it('el pedido no puede cerrar su propia marca', () => {
     const prompt = buildRunPrompt({
       rolePrompt: 'Rol.',

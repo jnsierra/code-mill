@@ -8,6 +8,8 @@ Grabar la app con el código que escribió un agente, corriendo en el host lo m�
 
 Fases 17 y 20. Leer la regla 10 y "Riesgos conocidos".
 
+De la fase 13: el sandbox no trae Node. Para generar el bundle dentro del sandbox el agente necesita la skill `preparar-node` y el proyecto, `nodejs.org`, `repo.yarnpkg.com` y `registry.yarnpkg.com` en su lista de red. Instalar las dependencias de la app móvil del proyecto de referencia tarda unos 30 s y cabe en 4 GB; sus pruebas unitarias no (necesitan 8 GB). No se midió cuánta memoria pide generar el bundle.
+
 ## Tareas
 
 - [ ] **Primero, una prueba de viabilidad:** generar el bundle de JavaScript dentro del sandbox y servirlo desde el host a la app de depuración con un servidor de archivos mínimo. Si la app no lo acepta, detener la fase y consultar al usuario antes de usar el servidor de desarrollo del host con código del agente.

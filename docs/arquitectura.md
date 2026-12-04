@@ -142,6 +142,8 @@ El login queda en el host como secreto global. El proxy de `sbx` inyecta las cre
 
 Versiones probadas: `sbx` v0.55.0, Claude Code 2.1.335, Codex 0.173.0. Dentro del sandbox el usuario es `agent` y su carpeta `/home/agent`.
 
+**Lo que trae la imagen** (las dos): `git`, `bash`, `python3`, `jq`, `curl`, `rg`, `gh`, `make`, `tar`, `unzip` y `sudo` sin contraseña. No trae Node, npm, Java, Maven, Ruby ni compilador de C. `~/.local/bin` está en el `PATH` y es del usuario: lo que una ejecución instale ahí lo encuentran el motor y sus subagentes. Nada de lo instalado pasa a la ejecución siguiente.
+
 ### Driver `sbx`
 
 `SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`. Cada operación es un proceso lanzado sin shell, con los argumentos en lista y la entrada estándar cerrada.
@@ -181,7 +183,7 @@ La carpeta de trabajo del espejo no recibe nada directamente del sandbox. Sí pu
 
 | | Claude | Codex |
 |---|---|---|
-| Comando | `claude --print --output-format stream-json --verbose --dangerously-skip-permissions --model <m> --max-turns <n> -- <prompt>` | `codex exec --json --dangerously-bypass-approvals-and-sandbox --model <m> -- <prompt>` |
+| Comando | `claude --print --output-format stream-json --verbose --dangerously-skip-permissions --strict-mcp-config --model <m> --max-turns <n> -- <prompt>` | `codex exec --json --dangerously-bypass-approvals-and-sandbox -c mcp_servers.mcp-gateway.enabled=false --model <m> -- <prompt>` |
 | Skills | `/home/agent/.claude/skills/<skill>` | `/home/agent/.agents/skills/<skill>` |
 | Resultado | evento `result` del motor | el último mensaje del agente, al llegar `turn.completed` |
 | Fallo | `result` con error (incluye máximo de turnos), sin `result`, o código de salida ≠ 0 | `turn.failed`, turno sin completar, o código de salida ≠ 0; un evento `error` suelto ("Reconnecting…") no es fallo |
@@ -190,6 +192,13 @@ La carpeta de trabajo del espejo no recibe nada directamente del sandbox. Sí pu
 | Se ve la skill | `tool_use` de `Skill` con el nombre | `tool_use` de `shell` que lee su `SKILL.md` |
 
 `--verbose` es obligatorio con `stream-json`. Los dos motores aceptan `--` antes del prompt, así un pedido que empiece con guion no se lee como opción. Con el modelo `default` no se pasa `--model`.
+
+**Motores sin MCP.** Sin esas opciones el sandbox no queda aislado de las cuentas del host, y esto se comprobó en la fase 13:
+
+- El login de Claude del host le da a Claude Code, dentro del sandbox, los conectores de esa cuenta de claude.ai. En el equipo de pruebas eran conectores de correo, documentos, calendario y diseño: 94 herramientas `mcp__…`, que el motor podía llamar con permisos omitidos. Pasan por `api.anthropic.com`, así que la lista de red no las frena. `--strict-mcp-config` sin `--mcp-config` deja cero servidores; también ignora un `.mcp.json` del repo.
+- `sbx` configura en los dos motores una pasarela MCP del host (`mcp-gateway`), con herramientas para buscar y agregar servidores. En Claude la quita la misma opción; en Codex, `-c mcp_servers.mcp-gateway.enabled=false`. Codex no recibe conectores de la cuenta.
+
+No se quitó nada más. Claude Code conserva dentro del sandbox herramientas propias que actúan con la cuenta del host o salen por el proveedor (`WebSearch`, `RemoteTrigger`, `CronCreate`, `Workflow`, `PushNotification`, `DesignSync`): ver [Riesgos conocidos](#riesgos-conocidos).
 
 ### Capacidad medida (Mac de 32 GB, 10 núcleos)
 
@@ -321,16 +330,21 @@ Límite: las dos barreras corren en el mismo host. Protegen de un error del agen
 
 ### Agentes y skills del proyecto
 
-Los agentes configurados en code-mill son los "padres". El proyecto trae sus propios agentes y skills de Claude Code (`.claude/agents`, `.claude/skills`, hooks). El agente padre solo arma el prompt e invoca a los del proyecto.
+Los agentes configurados en code-mill son los "padres". El proyecto trae sus propios agentes y skills de Claude Code (`.claude/agents`, `.claude/skills`, hooks), que llegan al sandbox con el clon. El agente padre solo arma el prompt e invoca a los del proyecto. Lo que sigue se comprobó en la fase 13 con ejecuciones reales; el detalle, las medidas y cómo escribir un padre están en [`proyectos-con-agentes.md`](proyectos-con-agentes.md).
 
-- Una skill con `disable-model-invocation: true` no la puede lanzar el modelo; solo se invoca con la barra al inicio del prompt.
-- Una skill o agente que pregunte a la persona (`AskUserQuestion`) no tiene a quién preguntar en modo headless.
-- Los hooks del proyecto corren dentro del sandbox, con lo que haya instalado ahí.
-- Instalar dependencias dentro del sandbox exige el registro de paquetes en la lista de red del proyecto.
+- **Un padre que dependa de los agentes del proyecto usa Claude.** Claude delega con la herramienta `Agent` (`subagent_type` con el nombre del agente) y usa las skills con `Skill`. Codex no conoce ni unos ni otras: los lee como documentos, sin nombres, sin herramientas restringidas y sin hooks.
+- Una skill con `disable-model-invocation: true` no la puede lanzar el modelo: `Skill` devuelve un error que además le prohíbe imitarla. Solo se invoca con la barra, y solo si `/skill` es lo primero del prompt. Como el prompt de una ejecución empieza por el prompt de rol (`buildRunPrompt`), **la barra va al comienzo del prompt de rol**: un agente padre por skill orquestadora. El pedido nunca queda al comienzo, así que quien escribe en Slack no puede lanzar una skill.
+- En modo headless la herramienta `AskUserQuestion` no existe. Un modelo al que se le pide preguntar termina con la pregunta en su respuesta. El prompt del padre debe decir que no hay nadie, que decida y que lo anote en `DECISIONES.md`, en la carpeta de artefactos; y que se lo repita a cada subagente.
+- Las skills orquestadoras de un proyecto crean worktrees y ramas propias y prohíben los commits. El padre debe anular las tres cosas: el trabajo solo sale por el branch `code-mill/…` activo y en commits.
+- Los hooks del proyecto corren dentro del sandbox, también en los subagentes, con lo que trae la imagen. Un hook que use un programa que falta falla sin bloquear y sin avisar.
+- La imagen no trae Node. La skill `preparar-node` (en `seeds/`) lo instala; el proyecto necesita en su lista de red `nodejs.org` y su registro de paquetes.
+- Los motores arrancan sin servidores MCP (ver [Adaptadores de motores](#adaptadores-de-motores)). Un agente del proyecto que declare herramientas MCP arranca sin ellas y lo informa; no falla.
 
-**Registrar un proyecto equivale a confiar en su contenido.** Sus agentes, skills, hooks y scripts corren con permisos omitidos dentro del sandbox, y sus pruebas de Maestro corren en el host durante una grabación.
+Hay dos agentes padre de ejemplo en `seeds/agents/`: `padre-desarrollo`, que delega en los agentes del proyecto, y `padre-orquestador-web`, que lanza una skill con la barra.
 
-**MCP (Figma, Jira) queda fuera de la 0.1.** Necesita tokens y ningún secreto entra al sandbox. Para después hay dos caminos: un proxy en el host que inyecte el token, como hace `sbx` con los motores (el preferido, porque mantiene la regla 5), o permitir secretos por proyecto dentro del sandbox, que obliga a cambiar esa regla.
+**Registrar un proyecto equivale a confiar en su contenido.** Sus agentes, skills, hooks y scripts corren con permisos omitidos dentro del sandbox, y sus pruebas de Maestro corren en el host durante una grabación. La pantalla Proyectos lo avisa.
+
+**MCP (Figma, Jira) queda fuera de la 0.1.** Necesita tokens y ningún secreto entra al sandbox. Para después hay tres caminos. Un proxy en el host que inyecte el token, como hace `sbx` con los motores: es el preferido, porque mantiene la regla 5. Permitir secretos por proyecto dentro del sandbox, que obliga a cambiar esa regla. Y los conectores de la cuenta de Claude del host, que llegan solos al sandbox si no se apagan: sirven para Figma sin tocar la regla 5, pero son todos o ninguno salvo que se filtren por herramienta, y son de una persona, no del proyecto.
 
 ### Grabación en el host
 
@@ -363,6 +377,7 @@ Maestro, Metro y el simulador corren en el Mac del runner, no en el sandbox.
 - El bundle del agente corre en la app con la sesión del usuario de pruebas: puede llamar al ambiente de desarrollo con esa sesión. Se reduce con un usuario de pruebas sin datos reales y con pruebas contra respuestas simuladas cuando existan.
 - Compilar lo nativo de un branch del agente ejecuta sus scripts de instalación y de build en el host. Por eso exige una respuesta afirmativa en Slack.
 - Las barreras del push están en el mismo host que el runner.
+- Dentro del sandbox, Claude Code actúa con la cuenta de Claude del host. Los conectores MCP de esa cuenta están apagados, pero quedan herramientas propias del motor que no pasan por la lista de red o que crean cosas en la cuenta: `WebSearch` (búsqueda hecha por el proveedor), `RemoteTrigger`, `CronCreate` y `Workflow` (tareas en la nube), `PushNotification` y `DesignSync`. No se comprobó cuáles funcionan en modo headless. Se reduce con una cuenta de Claude dedicada a la fábrica, sin conectores, o cerrándolas con `--disallowedTools`.
 - Un video largo puede no caber en Slack.
 
 ## Tecnologías
@@ -420,7 +435,9 @@ Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que 
 - Si un runner muere después del push y antes de informar, la ejecución vuelve a la cola y el nuevo intento sigue sobre el branch ya subido.
 - La ruta del espejo aparece en los eventos, porque dentro del sandbox el repo queda en la misma ruta que en el host. Conviene un `RUNNER_WORK_DIR` neutro.
 - El espejo no se borra cuando un proyecto se desactiva o cambia de URL.
-- La imagen de Codex no trae Node.
+- Ninguna de las dos imágenes trae Node, Java ni compiladores. Node lo instala cada ejecución con la skill `preparar-node`; nada se conserva de una ejecución a otra.
+- La memoria del sandbox es una sola por runner (`RUNNER_SANDBOX_MEMORY`). Las pruebas de la app móvil del proyecto de referencia no caben en 4 GB; con 8 GB pasan.
+- Un proyecto no puede traer sus propios servidores MCP: el motor ignora `.mcp.json`.
 - El costo solo lo informa Claude. Sin confirmar: si con dos eventos `result` el costo guardado es el acumulado o el del último tramo.
 - No hay tope de costo por ejecución.
 - La lista de ejecuciones muestra las 100 más recientes, sin paginación.
@@ -434,7 +451,7 @@ Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que 
 
 - `docker compose up` deja el panel accesible e iniciar sesión funciona con la base recién migrada.
 - Unitarias (Vitest): estados de ejecución, reclamo concurrente sin duplicados, parseo de eventos de cada motor, con un `SandboxDriver` falso. El espejo y el push se prueban con `git` real sobre repos locales: un caso por cada rechazo de la barrera 1 (con un hook que lo deja pasar todo) y de la barrera 2 (con `git push` directo y el hook fijado).
-- Integración: `pnpm test:sbx` completa una ejecución con cada motor, sube el branch de una que escribe a un remoto local, comprueba que una de solo lectura no sube nada, y al final `sbx ls` no muestra sandboxes `cm-`.
+- Integración: `pnpm test:sbx` completa una ejecución con cada motor, comprueba que Claude arranca sin servidores MCP, sube el branch de una que escribe a un remoto local, comprueba que una de solo lectura no sube nada, y al final `sbx ls` no muestra sandboxes `cm-`.
 
 Recorrido manual de punta a punta, con un runner real:
 

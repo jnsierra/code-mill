@@ -1,0 +1,9 @@
+{
+  "name": "padre-orquestador-web",
+  "description": "Agente padre de ejemplo que lanza con la barra una skill orquestadora del proyecto (/web-orquestador). Cambia la primera línea del prompt de rol por la skill de tu proyecto. Solo funciona con Claude.",
+  "engine": "claude",
+  "model": "sonnet",
+  "maxDurationSeconds": 5400,
+  "maxTurns": 200,
+  "skills": ["preparar-node"]
+}

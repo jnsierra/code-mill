@@ -23,6 +23,12 @@ function resultText(content: unknown): string {
   return toText(content);
 }
 
+/** Nombres de los servidores MCP que anuncia el motor al arrancar, si los anuncia. */
+function mcpServerNames(servers: unknown): string[] | undefined {
+  if (!Array.isArray(servers)) return undefined;
+  return servers.map((server) => toText(asRecord(server).name));
+}
+
 class ClaudeParser implements EngineOutputParser {
   private outcome: EngineOutcome | null = null;
 
@@ -40,6 +46,8 @@ class ClaudeParser implements EngineOutputParser {
               text: `Claude Code ${toText(event.claude_code_version)} con el modelo ${toText(event.model)}`,
               model: event.model,
               skills: event.skills,
+              // Debe ser una lista vacía: el comando arranca sin servidores MCP.
+              mcpServers: mcpServerNames(event.mcp_servers),
             },
           },
         ];
@@ -151,6 +159,10 @@ export const claudeAdapter: EngineAdapter = {
     'stream-json',
     '--verbose', // obligatorio con stream-json
     '--dangerously-skip-permissions', // solo dentro del sandbox
+    // Sin servidores MCP: el login de Claude del host trae al sandbox los conectores de esa
+    // cuenta (correo, documentos, Figma) y el motor los usaría con permisos omitidos. Con esta
+    // opción y sin `--mcp-config` no se carga ninguno, tampoco los de un `.mcp.json` del repo.
+    '--strict-mcp-config',
     ...modelArgs(model),
     '--max-turns',
     String(maxTurns),

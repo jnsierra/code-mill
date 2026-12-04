@@ -13,6 +13,7 @@ import { useState, type SyntheticEvent } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
+import { Icon } from '../icons.js';
 import { useCanAdminister } from '../session.js';
 import { Tabs } from '../Tabs.js';
 import { Loading } from '../Loading.js';
@@ -20,6 +21,26 @@ import { Message } from './Message.js';
 
 const PROJECTS_KEY = ['projects'] as const;
 const createdSchema = z.object({ project: z.object({ id: z.string() }) });
+
+/**
+ * Aviso de la regla 12. Va en la lista y en el alta: quien registra un repo debe saber que su
+ * contenido se ejecuta, no solo se lee.
+ */
+function TrustNotice() {
+  return (
+    <p className="notice warn with-icon block" role="note">
+      <Icon name="alert" />
+      <span>
+        Registrar un proyecto es confiar en su contenido.{' '}
+        <span className="muted">
+          Los agentes, skills, hooks y scripts que traiga el repo se ejecutan con permisos omitidos
+          dentro del sandbox, con la red que aquí se permita. Registra solo repos cuyo contenido
+          controlas.
+        </span>
+      </span>
+    </p>
+  );
+}
 
 export function ProjectsPage() {
   return (
@@ -52,6 +73,7 @@ function ProjectList() {
           </Link>
         )}
       </div>
+      <TrustNotice />
       {list.isPending && <Loading label="Cargando proyectos…" />}
       {list.isError && (
         <p className="notice error" role="alert">
@@ -326,6 +348,7 @@ function NewProject() {
         <Link to="..">← Proyectos</Link>
       </p>
       <h1>Nuevo proyecto</h1>
+      <TrustNotice />
       <ProjectForm
         initial={EMPTY}
         disabled={false}

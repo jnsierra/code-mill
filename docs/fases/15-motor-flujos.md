@@ -8,6 +8,8 @@ Que un flujo con pasos Agente y Condición corra de principio a fin lanzado desd
 
 Fase 14. Leer "Estados de una ejecución de flujo", "Tipos de paso" y "Tiempos, costo y concurrencia".
 
+De la fase 13: el prompt de una ejecución debe seguir empezando por el prompt de rol, y los insumos y la nota de la salida estructurada deben ir después. Un agente padre que lanza una skill del proyecto con la barra (`/skill` al comienzo de su prompt de rol) depende de eso; lo vigila una prueba de `packages/core/src/prompt.test.ts`.
+
 ## Tareas
 
 - [ ] Tablas `flow_runs`, `flow_run_steps` y `flow_run_events`; columnas `runs.flow_run_step_id` y `runs.output`. Estados y transiciones del flujo en `core`, con su función que las valida.

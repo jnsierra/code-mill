@@ -166,6 +166,14 @@ En el panel, cada sección define sus subrutas con `<Routes>` dentro de su pági
 
 De un agente se versiona motor, modelo, prompt de rol, límites y skills; toda versión nueva nace en `addVersion` (`apps/server/src/routes/agents.ts`). El prompt que recibe el motor lo arma `buildRunPrompt` (`packages/core/src/prompt.ts`) y las skills a copiar las resuelve `resolveAgentSkills` (`apps/server/src/agents/service.ts`): la vista previa y las ejecuciones deben usar las dos, para que lo que se ve sea lo que se ejecuta.
 
+## Agentes padre y proyectos con agentes propios
+
+Un proyecto puede traer agentes, skills y hooks de Claude Code; llegan al sandbox con el clon y no se registran en code-mill. El agente del panel que los hace trabajar es un "padre". Qué se puede invocar, cómo escribir un padre y lo medido están en `docs/proyectos-con-agentes.md`; los ejemplos, en `seeds/agents/padre-*`.
+
+`buildRunPrompt` pone el prompt de rol al comienzo y el pedido al final, y eso no debe cambiar: una skill del proyecto se lanza con la barra solo si `/skill` es lo primero del prompt, así que la lanza quien escribió el prompt de rol y nunca quien escribió el pedido.
+
+Los datos de `seeds/` entran a la base sin pasar por la API: `packages/db/src/seed.test.ts` les exige las mismas reglas que la API (nombre y frontmatter de cada skill, rutas de adjuntos, límites del agente). Al agregar un seed, actualiza ahí la lista de lo que se crea.
+
 ## Runner y cola
 
 El protocolo entre runner y plano de control está en `packages/core/src/runner-protocol.ts` y sus rutas en `apps/server/src/routes/runner-protocol.ts`, con `config: { access: 'runner' }`: se entra con el token del runner (`Authorization: Bearer`), no con sesión. En ellas se usa `requireRunner(request)`, no `requireAuth`.
@@ -181,6 +189,10 @@ Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env
 `SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`, y `RepoMirror` (`apps/runner/src/repo-mirror.ts`) el único que invoca `git` y el único que hace push. Los dos usan `spawnProcess`: sin shell y con argumentos en lista. Si agregas un argumento que venga de un proyecto, un agente o una ejecución, valídalo ahí mismo y ponlo después de `--` cuando el programa lo admita.
 
 Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta de skills y conversión de su salida a los eventos comunes). Sus pruebas reproducen salidas reales grabadas en `src/fixtures/`; si un motor cambia de formato, graba una salida nueva en vez de editar la existente. Un evento `error` suelto de Codex ("Reconnecting…") no es un fallo: solo lo son `turn.failed` o un código de salida distinto de cero. El modelo `default` significa "no pasar `--model`".
+
+Los motores arrancan sin servidores MCP (`--strict-mcp-config` en Claude, `mcp_servers.mcp-gateway.enabled=false` en Codex). No quites esas opciones: sin ellas el login de Claude del host mete en el sandbox los conectores de esa cuenta (correo, documentos), y el motor los usaría con permisos omitidos. El primer evento de una ejecución de Claude lleva `mcpServers`, y `pnpm test:sbx` exige que venga vacío.
+
+La imagen del sandbox no trae Node ni Java. Lo que un agente necesite instalar lo instala cada ejecución, desde una skill (`seeds/skills/preparar-node`) y con los hosts que el proyecto tenga en su lista de red.
 
 `pnpm test:sbx` no corre con `pnpm test`: crea sandboxes y usa las credenciales de los motores del host. Después de tocar el driver, los adaptadores o `job.ts`, córrela y comprueba con `sbx ls` que no quede ningún sandbox `cm-`. El runner compilado (`apps/runner/dist`) no se actualiza solo: `pnpm build` antes de probarlo con `node`.
 

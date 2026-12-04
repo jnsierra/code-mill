@@ -206,6 +206,13 @@ describe('App', () => {
       expect(render('/skills/nueva', session('admin'))).toContain('Frontmatter válido');
     });
 
+    it('la lista y el alta de proyectos avisan de que registrar es confiar en el contenido', () => {
+      const notice = 'Registrar un proyecto es confiar en su contenido.';
+      expect(render('/proyectos', session('lector'), undefined, seed)).toContain(notice);
+      expect(render('/proyectos', session('admin'), undefined, seed)).toContain(notice);
+      expect(render('/proyectos/nuevo', session('admin'))).toContain(notice);
+    });
+
     it('el proyecto presenta su branch base y las barreras del push', () => {
       expect(render('/proyectos', session('lector'), undefined, seed)).toContain(
         '<th>Branch base</th>',

@@ -745,6 +745,11 @@ label.check {
   flex: 1;
 }
 
+/* Aviso suelto entre el encabezado de una página y su contenido. */
+.notice.block {
+  margin-block: var(--s-4);
+}
+
 .notice .muted {
   font-weight: 400;
 }

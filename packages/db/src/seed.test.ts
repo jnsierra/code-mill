@@ -1,9 +1,15 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { settingsSchema } from '@code-mill/core';
-import { eq } from 'drizzle-orm';
+import {
+  SKILL_LIMITS,
+  createAgentRequestSchema,
+  parseSkillMd,
+  settingsSchema,
+  skillFilePathProblem,
+} from '@code-mill/core';
+import { and, eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   agentVersionSkills,
@@ -36,13 +42,13 @@ describe('datos iniciales del repo', () => {
     await database.destroy();
   });
 
-  it('en una base vacía crea el proyecto, la skill y el agente', async () => {
+  it('en una base vacía crea el proyecto, las skills y los agentes', async () => {
     const result = await seedDatabaseIfEmpty(database.db, REPO_SEEDS);
 
     expect(result?.created).toEqual({
       projects: ['ejemplo'],
-      skills: ['explorar-repo'],
-      agents: ['agente-question'],
+      skills: ['explorar-repo', 'preparar-node'],
+      agents: ['agente-question', 'padre-desarrollo', 'padre-orquestador-web'],
     });
   });
 
@@ -61,12 +67,40 @@ describe('datos iniciales del repo', () => {
     const assigned = await db
       .select({ name: skills.name, pinned: agentVersionSkills.skillVersionId })
       .from(agentVersionSkills)
-      .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId));
+      .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId))
+      .where(eq(agentVersionSkills.agentVersionId, versions[0]?.id ?? ''));
     expect(assigned).toEqual([{ name: 'explorar-repo', pinned: null }]);
 
-    const [skillVersion] = await db.select().from(skillVersions);
+    const [skillVersion] = await db
+      .select({ version: skillVersions.version, skillMd: skillVersions.skillMd })
+      .from(skillVersions)
+      .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+      .where(eq(skills.name, 'explorar-repo'));
     expect(skillVersion?.version).toBe(1);
     expect(skillVersion?.skillMd).toContain('name: explorar-repo');
+  });
+
+  it('los agentes padre quedan con la skill que prepara Node y su script adjunto', async () => {
+    const { db } = database;
+    for (const name of ['padre-desarrollo', 'padre-orquestador-web']) {
+      const assigned = await db
+        .select({ skill: skills.name })
+        .from(agents)
+        .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
+        .innerJoin(agentVersionSkills, eq(agentVersionSkills.agentVersionId, agentVersions.id))
+        .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId))
+        .where(and(eq(agents.name, name), eq(agentVersions.version, 1)));
+      expect(assigned).toEqual([{ skill: 'preparar-node' }]);
+    }
+
+    const files = await db
+      .select({ path: skillFiles.path, content: skillFiles.content })
+      .from(skillFiles)
+      .innerJoin(skillVersions, eq(skillVersions.id, skillFiles.skillVersionId))
+      .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+      .where(eq(skills.name, 'preparar-node'));
+    expect(files.map((file) => file.path)).toEqual(['scripts/instalar-node.sh']);
+    expect(files[0]?.content.toString()).toMatch(/^#!\/bin\/sh\n/);
   });
 
   it('repetir la carga no duplica nada', async () => {
@@ -74,7 +108,7 @@ describe('datos iniciales del repo', () => {
 
     expect(again.created).toEqual({ projects: [], skills: [], agents: [] });
     expect(await database.db.select().from(projects)).toHaveLength(1);
-    expect(await database.db.select().from(agentVersions)).toHaveLength(1);
+    expect(await database.db.select().from(agentVersions)).toHaveLength(3);
   });
 
   it('al arrancar no recrea lo que un administrador borró', async () => {
@@ -95,6 +129,58 @@ describe('datos iniciales del repo', () => {
     const rows = await database.db.select().from(settings);
     const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
     expect(settingsSchema.parse(values)).toEqual({ max_concurrent_runs: 2, paused: false });
+  });
+});
+
+/*
+ * Los datos iniciales entran a la base sin pasar por la API. Estas pruebas les exigen lo mismo
+ * que la API le exige al panel, para que después se puedan editar desde él.
+ */
+describe('los datos iniciales cumplen las reglas del panel', () => {
+  const names = async (kind: 'skills' | 'agents') =>
+    (await readdir(join(REPO_SEEDS, kind), { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name);
+
+  it('cada skill tiene un SKILL.md válido y adjuntos dentro de los límites', async () => {
+    for (const name of await names('skills')) {
+      const dir = join(REPO_SEEDS, 'skills', name);
+      const parsed = parseSkillMd(await readFile(join(dir, 'SKILL.md'), 'utf8'));
+      expect(parsed, name).toMatchObject({ ok: true, name });
+
+      const entries = await readdir(dir, { withFileTypes: true, recursive: true });
+      const files = entries.filter((entry) => entry.isFile() && entry.name !== 'SKILL.md');
+      expect(files.length, name).toBeLessThanOrEqual(SKILL_LIMITS.maxFiles);
+      for (const file of files) {
+        const full = join(file.parentPath, file.name);
+        const path = relative(dir, full).split(sep).join('/');
+        expect(skillFilePathProblem(path), `${name}/${path}`).toBeNull();
+        expect((await readFile(full)).length).toBeLessThanOrEqual(SKILL_LIMITS.maxFileBytes);
+      }
+    }
+  });
+
+  it('cada agente cabe en los límites de un agente creado desde el panel', async () => {
+    const skillNames = await names('skills');
+    for (const name of await names('agents')) {
+      const dir = join(REPO_SEEDS, 'agents', name);
+      const seed = JSON.parse(await readFile(join(dir, 'agent.json'), 'utf8')) as {
+        skills?: string[];
+      };
+      const rolePrompt = await readFile(join(dir, 'ROLE.md'), 'utf8');
+      const result = createAgentRequestSchema.safeParse({ ...seed, rolePrompt, skills: [] });
+      expect(result.error?.issues, name).toBeUndefined();
+      for (const skill of seed.skills ?? []) expect(skillNames, name).toContain(skill);
+    }
+  });
+
+  it('el padre que lanza una skill con la barra la tiene al comienzo del prompt de rol', async () => {
+    // Claude Code solo expande `/skill` si es lo primero del prompt, y el prompt de una
+    // ejecución empieza por el prompt de rol.
+    const role = await readFile(join(REPO_SEEDS, 'agents/padre-orquestador-web/ROLE.md'), 'utf8');
+    expect(role).toMatch(/^\/[a-z0-9-]+ \S/);
+    const other = await readFile(join(REPO_SEEDS, 'agents/padre-desarrollo/ROLE.md'), 'utf8');
+    expect(other.startsWith('/')).toBe(false);
   });
 });
 
