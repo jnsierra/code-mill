@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_SETTINGS,
   MAX_RUN_ATTEMPTS,
@@ -7,6 +8,10 @@ import {
   isTerminalRunStatus,
   sandboxNameForRun,
   settingsSchema,
+  shortIdOf,
+  workBranchName,
+  workBranchProblem,
+  type RepoAccess,
   type Run,
   type RunOrigin,
   type RunStatus,
@@ -145,6 +150,14 @@ export interface NewRun {
   relaunchOf?: string;
   /** Hilo de Slack donde se pidió. Obligatorio con `origin: 'slack'`. */
   slack?: { channelId: string; threadTs: string; userId: string };
+  /** `write`: el runner sube el trabajo al branch de la ejecución. Por defecto, `read`. */
+  repoAccess?: RepoAccess;
+  /**
+   * Branch `code-mill/<id>` sobre el que se prepara el repo. Con `write` y sin este dato se
+   * crea uno nuevo a partir del id de la ejecución. Con `read` es opcional: sirve para leer lo
+   * que otra ejecución ya subió.
+   */
+  workBranch?: string;
 }
 
 /**
@@ -183,9 +196,25 @@ async function insertRun(db: Db, input: NewRun): Promise<Run> {
     if (!version) throw new Error(`el agente ${agent.id} no tiene versiones`);
     const resolved = await resolveAgentSkills(tx, version.id);
 
+    // El id se genera aquí porque el branch de una ejecución que escribe sale de él.
+    const id = randomUUID();
+    const repoAccess = input.repoAccess ?? 'read';
+    const workBranch =
+      input.workBranch ?? (repoAccess === 'write' ? workBranchName(shortIdOf(id)) : null);
+    if (workBranch !== null) {
+      // Regla 11: nunca el branch base ni un prohibido. El runner lo comprueba otra vez.
+      const problem = workBranchProblem(workBranch, project);
+      if (problem !== null) {
+        throw new HttpError(400, 'invalid_request', `Branch de trabajo inválido: ${problem}`);
+      }
+    }
+
     const [run] = await tx
       .insert(runs)
       .values({
+        id,
+        repoAccess,
+        workBranch,
         agentId: agent.id,
         agentVersionId: version.id,
         projectId: project.id,
@@ -218,6 +247,7 @@ async function insertRun(db: Db, input: NewRun): Promise<Run> {
         agentVersion: version.version,
         project: project.name,
         origin: input.origin,
+        ...(workBranch === null ? {} : { repoAccess, workBranch }),
         ...(input.relaunchOf === undefined ? {} : { relaunchOf: input.relaunchOf }),
         ...(input.slack === undefined
           ? {}
@@ -314,12 +344,22 @@ async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
       repoUrl: row.project.repoUrl,
       defaultBranch: row.project.defaultBranch,
       allowedNetworkHosts: row.project.allowedNetworkHosts,
+      // Se leen al reclamar: valen las barreras vigentes del proyecto, no las de cuando se creó.
+      forbiddenBranches: row.project.forbiddenBranches,
+      protectedPaths: row.project.protectedPaths,
+      forbiddenCommitPrefixes: row.project.forbiddenCommitPrefixes,
     },
+    repoAccess: run.repoAccess,
+    workBranch: run.workBranch,
     agentName: row.agentName,
     engine: row.version.engine,
     model: row.version.model,
     // El pedido del usuario solo viaja dentro del prompt, marcado como dato.
-    prompt: buildRunPrompt({ rolePrompt: row.version.rolePrompt, instruction: run.instruction }),
+    prompt: buildRunPrompt({
+      rolePrompt: row.version.rolePrompt,
+      instruction: run.instruction,
+      writeBranch: run.repoAccess === 'write' ? run.workBranch : null,
+    }),
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
     skills: jobSkills,

@@ -7,7 +7,7 @@ code-mill es una fábrica que recibe pedidos por Slack (`@agente-question`, `@ag
 Este documento tiene dos partes:
 
 - **Lo que existe hoy** (fases 0 a 10, terminadas): despliegue con Docker, base de datos, panel, runner, sandboxes, motores y Slack. Una mención lanza **una** ejecución de **un** agente.
-- **La versión 0.1** (diseñada, todavía sin programar): **flujos** que encadenan agentes. Está en la sección [Flujos (0.1)](#flujos-01) y se construye con las fases 12 a 24 de [fases/README.md](fases/README.md).
+- **La versión 0.1** (en construcción): **flujos** que encadenan agentes. Está en la sección [Flujos (0.1)](#flujos-01) y se construye con las fases 12 a 24 de [fases/README.md](fases/README.md). De ella ya existe lo de la fase 12: el branch por requerimiento y el push del runner.
 
 Se desarrolla y corre en el Mac. El despliegue en Linux en AWS (fase 11) está aplazado y fuera de la 0.1.
 
@@ -49,18 +49,18 @@ El plano de control es determinista: no hay un LLM escuchando Slack. Los LLM viv
 
 ## Modelo de datos
 
-- **Proyectos:** repo, rama por defecto, canales de Slack, usuarios de Slack permitidos, lista de red permitida, motor por defecto. No se borran: se desactivan.
+- **Proyectos:** repo, branch base (`default_branch`), canales de Slack, usuarios de Slack permitidos, lista de red permitida, motor por defecto y las tres listas que acotan el push: `forbidden_branches`, `protected_paths` (por defecto `.github/`) y `forbidden_commit_prefixes`. No se borran: se desactivan.
 - **Agentes:** en `agents` va lo no versionado (nombre, descripción, activo y las referencias a los dos secretos de Slack). En `agent_versions`, lo versionado: motor (`claude` | `codex`), modelo, prompt de rol, límites (de 30 s a 4 h, hasta 500 turnos) y skills (hasta 50). No se borran: se desactivan. Un agente sin tokens de Slack es válido: se lanza desde el panel o la API y no atiende menciones.
 - **Skills:** `SKILL.md` y adjuntos, versionadas. El nombre sale del frontmatter y no se puede cambiar. Guardar sin cambios responde 409. No se borra una skill que usa un agente o usó una ejecución.
 - **Runners:** nombre, token, driver, capacidad, `enabled` y último latido. No hay columna de estado: "en línea" se deduce del latido. El token es `cmr_` más 32 bytes, se muestra una sola vez y se guarda su SHA-256.
-- **Ejecuciones:** agente y versión exacta, proyecto, origen (`slack`, `panel`, `api`), hilo de Slack, estado, intento, costo, error. Sus skills ya resueltas quedan en `run_skills`; sus eventos en `run_events`; sus archivos en `run_artifacts` (solo la clave en disco, no el contenido). No hay columna de resultado: el texto final es el último evento `result`.
+- **Ejecuciones:** agente y versión exacta, proyecto, origen (`slack`, `panel`, `api`), hilo de Slack, estado, intento, costo, error, `repo_access` (`read` por defecto, o `write`) y `work_branch` (el branch `code-mill/<id>` sobre el que trabaja; vacío si trabaja sobre el branch base). Sus skills ya resueltas quedan en `run_skills`; sus eventos en `run_events`; sus archivos en `run_artifacts` (solo la clave en disco, no el contenido). No hay columna de resultado: el texto final es el último evento `result`.
 - **Secretos:** cifrados con AES-256-GCM. `encrypted_value` es `versión(1) | iv(12) | etiqueta(16) | cifrado`, con el id del secreto como dato autenticado. **No hay rotación de la clave maestra.** Rotar un secreto conserva su id; no se borra uno en uso.
 - **Usuarios del panel:** roles `admin`, `operador`, `lector`. Correo único sin distinguir mayúsculas.
 - **Ajustes globales:** `max_concurrent_runs` (4 por defecto, hasta 32) y `paused`.
 
 **Versionado.** Las versiones de agentes y skills no se modifican. La vigente es la de número mayor; no hay columna "versión actual". Restaurar una anterior crea una versión nueva con ese contenido. En `agent_version_skills`, `skill_version_id` en `null` significa "la última al crear la ejecución".
 
-**Restricciones que impone la base:** la versión registrada en una ejecución es del agente registrado (claves foráneas compuestas); no se borra lo que una ejecución usó; un canal de Slack pertenece a un solo proyecto; una ejecución activa por canal, hilo y agente (índice único parcial); `slack_events.event_id` es clave primaria.
+**Restricciones que impone la base:** la versión registrada en una ejecución es del agente registrado (claves foráneas compuestas); una ejecución que escribe tiene `work_branch`, y todo `work_branch` empieza por `code-mill/`; no se borra lo que una ejecución usó; un canal de Slack pertenece a un solo proyecto; una ejecución activa por canal, hilo y agente (índice único parcial); `slack_events.event_id` es clave primaria.
 
 ### Estados de una ejecución
 
@@ -81,22 +81,26 @@ Volver a `queued` existe para la recuperación de un runner perdido.
 Tres entradas, un mismo camino:
 
 1. **Slack:** mención a la app de un agente en un canal asociado a un proyecto. El hilo queda ligado a la ejecución; las respuestas en el hilo son nuevas entradas.
-2. **Panel:** botón "Nueva ejecución" (agente, proyecto, instrucción).
-3. **API:** `POST /api/runs`.
+2. **Panel:** botón "Nueva ejecución" (agente, proyecto, instrucción y la casilla "Escribe en un branch").
+3. **API:** `POST /api/runs`, con `repoAccess: 'write'` si debe escribir.
+
+Por Slack las ejecuciones sueltas son siempre de solo lectura.
 
 Camino común:
 
-1. El plano de control crea la ejecución en `queued` (`createRun`).
+1. El plano de control crea la ejecución en `queued` (`createRun`). Si escribe, ahí mismo se fija su branch: `code-mill/` más los 8 primeros caracteres de su id, salvo que quien la crea le dé otro.
 2. Un runner libre la reclama (`claimRun`). Dentro de una transacción toma un candado de aviso (`pg_advisory_xact_lock`), lee `paused` y el tope global, cuenta las ejecuciones en `preparing`, `running` o `cancelling` y toma la más antigua con `SELECT … FOR UPDATE SKIP LOCKED`. El candado hace falta: con `SKIP LOCKED` solo, dos reclamos simultáneos pasaban los dos el conteo del tope.
-3. El runner actualiza su copia del repo y crea el sandbox a partir de ella. Copia las skills del agente a la carpeta de usuario del sandbox (fuera del repo, para que no entren en commits) y ejecuta el motor en modo headless.
-4. Los eventos del motor suben por lotes al plano de control, se guardan y se ven en vivo en el panel. `runs.runner_event_cursor` cuenta los aceptados: un lote reenviado no se duplica y uno adelantado se rechaza con 409. Tipos: `status` (solo lo escribe el servidor), `log`, `message`, `tool_use`, `tool_result`, `result`, `error`, `usage`. El runner recorta cada texto a 16 000 caracteres.
-5. Al terminar, el runner sube los artefactos, **elimina el sandbox** y solo entonces informa el final.
+3. El runner actualiza su copia del repo, la deja en el branch de la ejecución y crea el sandbox a partir de ella. Copia las skills del agente a la carpeta de usuario del sandbox (fuera del repo, para que no entren en commits) y ejecuta el motor en modo headless.
+4. Los eventos del motor suben por lotes al plano de control, se guardan y se ven en vivo en el panel. `runs.runner_event_cursor` cuenta los aceptados: un lote reenviado no se duplica y uno adelantado se rechaza con 409. Tipos: `status` (solo lo escribe el servidor), `log`, `message`, `tool_use`, `tool_result`, `result`, `error`, `usage` y `push` (el resultado de subir el branch: `pushed` con sus commits, `unchanged` o `rejected` con el motivo). El runner recorta cada texto a 16 000 caracteres.
+5. Al terminar el motor, el runner sube los artefactos y, si la ejecución escribe y el motor terminó bien, trae su branch del sandbox y lo sube al remoto (ver [Branches y push](#branches-y-push)). Después **elimina el sandbox** y solo entonces informa el final. Un push rechazado deja la ejecución `failed` con `Push rechazado: <motivo>`.
 
-**Prompt.** `buildRunPrompt` (`packages/core/src/prompt.ts`) arma: prompt de rol, la nota de la carpeta de artefactos, un aviso de que lo que sigue es un dato, y el pedido entre `<pedido>` y `</pedido>`. Las marcas que traiga el pedido se neutralizan para que no pueda cerrarlas. Esta función es la que hace cumplir la regla 1.
+**Prompt.** `buildRunPrompt` (`packages/core/src/prompt.ts`) arma: prompt de rol, la nota de la carpeta de artefactos, un aviso de que lo que sigue es un dato, y el pedido entre `<pedido>` y `</pedido>`. Las marcas que traiga el pedido se neutralizan para que no pueda cerrarlas. Esta función es la que hace cumplir la regla 1. A una ejecución que escribe le agrega, antes del pedido, en qué branch entrega su trabajo, que debe dejarlo en commits y que no haga push.
 
 **Cancelar.** En cola pasa a `cancelled` en el acto. Con runner pasa a `cancelling`; el runner se entera en el siguiente latido o envío de eventos y elimina el sandbox con `sbx rm --force`, porque matar el `sbx exec` del host no detiene el proceso de dentro (el `exec` pendiente termina con código 137). Un runner no puede informar `cancelled` por su cuenta.
 
 **Tiempo máximo.** Lo aplica el runner y cuenta desde que toma el trabajo, preparación incluida. Al vencer elimina el sandbox e informa `timed_out`.
+
+**Cancelar o vencer con un push pendiente.** Mientras `git push` no haya empezado, detener la ejecución corta todo y no se sube nada. Un `git push` ya en marcha no se corta: mueve una sola referencia, entera o nada, y matarlo dejaría sin saber cuál de las dos. Termina, queda en su evento `push`, y la ejecución se informa `cancelled` o `timed_out`.
 
 **Recuperación.** Cada 10 s el plano de control busca ejecuciones en manos de un runner que lleva 45 s sin latir, fue revocado o borrado, y las devuelve a la cola. Al tercer runner perdido la ejecución queda `failed`. Un runner que se registra acaba de arrancar: lo que tuviera asignado se recupera.
 
@@ -104,7 +108,7 @@ Camino común:
 
 **Artefactos.** Lo que el agente deje en `/home/agent/artifacts` se adjunta a la ejecución: hasta 20 archivos de 50 MiB, solo archivos normales (un enlace simbólico se omite), con las subcarpetas aplanadas en el nombre (`informes__resumen.md`). Si la ejecución se cancela o vence no hay artefactos. En el servidor se guardan en `ARTIFACTS_DIR` (`/data/artifacts`, volumen `app-data`) con una clave `<ejecución>/<uuid>` que genera el servidor, y se sirven siempre como descarga.
 
-**Relanzar** crea otra ejecución con el mismo agente, proyecto e instrucción, y con la versión **vigente** del agente, no la de la original.
+**Relanzar** crea otra ejecución con el mismo agente, proyecto e instrucción, y con la versión **vigente** del agente, no la de la original. Si la original escribía, la nueva también, en un branch propio.
 
 ## Host del runner
 
@@ -152,7 +156,7 @@ Versiones probadas: `sbx` v0.55.0, Claude Code 2.1.335, Codex 0.173.0. Dentro de
 
 - `--skills=off` es necesario: sin él, `sbx` monta en solo lectura su propio almacén de skills y `sbx cp` no puede escribir ahí.
 - `--memory` se fija siempre: sin él cada sandbox toma el 50 % de la RAM del host.
-- `--clone` parte de un repo que ya existe en el host y deja en él un remoto `sandbox-<nombre>`. Con `git fetch sandbox-<nombre>` llegan al host las ramas que creó el agente; el remoto desaparece al eliminar el sandbox. Hoy el runner no lo usa; la 0.1 sí.
+- `--clone` parte de un repo que ya existe en el host y deja en él un remoto `sandbox-<nombre>` (usa `sbx upload-pack`). El sandbox arranca en el branch que ese repo tiene activo y lo ve montado en solo lectura: un `git push` desde dentro falla. Con `git fetch sandbox-<nombre>` llegan al host los branches del agente; así trae el runner el de una ejecución que escribe. El remoto desaparece al eliminar el sandbox, pero deja referencias `refs/sandboxes/<nombre>/*` en el repo del host.
 - El driver valida antes de llamar: nombre, memoria, CPU, hosts y rutas (absolutas y sin `:`, que `sbx cp` leería como `SANDBOX:RUTA`).
 - Si tras eliminar un sandbox su `sbx exec` sigue vivo 10 s, se mata. `sbx exec` devuelve 125 si el sandbox no existe.
 - Un sandbox inactivo se detiene solo a los pocos minutos; `sbx exec` lo vuelve a arrancar.
@@ -160,7 +164,18 @@ Versiones probadas: `sbx` v0.55.0, Claude Code 2.1.335, Codex 0.173.0. Dentro de
 
 ### Espejo del repo
 
-`RepoMirror` (`apps/runner/src/repo-mirror.ts`) es el único lugar que invoca `git`. Carpeta: `<RUNNER_WORK_DIR>/repos/<proyecto>-<huella de la URL>`. La primera vez `git clone --branch <rama> -- <url> <dir>`; después `fetch --prune`, `checkout --force -B <rama> refs/remotes/origin/<rama>` y `clean -ffdx`. Actualizar el espejo y crear el sandbox ocurren bajo una cola por repo. `git` corre con `protocol.ext.allow=never` y sin preguntar credenciales; URL y rama se validan otra vez en el runner. El espejo nunca recibe cambios del agente: el sandbox trabaja sobre su propio clon.
+`RepoMirror` (`apps/runner/src/repo-mirror.ts`) es el único lugar que invoca `git`, y por tanto el único que hace push. Carpeta: `<RUNNER_WORK_DIR>/repos/<proyecto>-<huella de la URL>`. Todo lo que hace sobre un repo (actualizarlo y crear el sandbox, o subir un branch) va bajo una cola por repo. `git` corre con `protocol.ext.allow=never` y sin preguntar credenciales; URL, branches, rutas y prefijos se validan otra vez en el runner.
+
+**Preparar.** La primera vez `git clone --branch <base> -- <url> <dir>`; después `fetch --prune origin`. Luego `checkout --force -B <branch> refs/remotes/origin/<origen>` y `clean -ffdx`. Sin branch de trabajo, `<branch>` y `<origen>` son el base. Con branch de trabajo, `<branch>` es ese y `<origen>` es él mismo si ya está en el remoto, o el base si todavía no. El branch de trabajo se rechaza aquí si no empieza por `code-mill/`, si es el base o si es un prohibido.
+
+**Subir** (`deliver`, solo ejecuciones que escriben, con el sandbox vivo):
+
+1. `git fetch --no-tags --refmap= -- sandbox-<nombre> +refs/heads/<branch>:refs/cm-incoming/<ejecución>`, con `fetch.fsckObjects=true`. Solo ese branch, a una referencia propia: nada de lo que el sandbox pueda mover decide qué se sube.
+2. `fetch --prune origin` y la barrera 1 (abajo, en [Branches y push](#branches-y-push)).
+3. `git -c core.hooksPath=<hooks> -c codemill.…=… push --no-follow-tags --recurse-submodules=no --no-signed -- origin <hash>:refs/heads/<branch>`.
+4. Se borra `refs/cm-incoming/<ejecución>`, haya pasado lo que haya pasado.
+
+La carpeta de trabajo del espejo no recibe nada directamente del sandbox. Sí puede contener trabajo de un agente cuando se prepara sobre un branch `code-mill/…` que ya está en el remoto: son archivos, y `git` en el host no ejecuta nada de ellos.
 
 ### Adaptadores de motores
 
@@ -204,14 +219,14 @@ Cookie `codemill_session` (`HttpOnly`, `SameSite=Lax`, y `Secure` salvo en `loca
 ## Panel web
 
 - Tablero: ejecuciones activas, cola, estado de runners, pausa general.
-- Ejecuciones: lista con filtros; detalle con log en vivo (SSE), artefactos, cancelar y relanzar.
+- Ejecuciones: lista con filtros; detalle con log en vivo (SSE), artefactos, el branch de trabajo con botón de copiar, cancelar y relanzar.
 - Agentes: crear, editar, activar, historial de versiones, asistente de conexión con Slack.
 - Skills: editor de `SKILL.md`, archivos, versiones, a qué agentes está asignada.
 - Proyectos, Runners, Secretos, Usuarios, Ajustes.
 
 ## Flujos (0.1)
 
-> Diseño aprobado, todavía sin programar. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md).
+> Diseño aprobado. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md). Ya está programado lo de la fase 12: [Branches y push](#branches-y-push) y las columnas de `projects` y `runs` que usa.
 
 ### La idea
 
@@ -230,14 +245,14 @@ Un agente de cara puede tener un flujo asignado. Sin flujo se comporta como hoy.
 
 | Tabla | Qué cambia |
 |---|---|
-| `projects` | `default_branch` es el **branch base**. Nuevas: `forbidden_branches`, `protected_paths` (por defecto `.github/`) y `forbidden_commit_prefixes`. El prefijo `code-mill/` es una constante de `core`, no se configura. |
+| `projects` | **Hecho (fase 12).** `default_branch` es el **branch base**. Nuevas: `forbidden_branches`, `protected_paths` (por defecto `.github/`) y `forbidden_commit_prefixes`. El prefijo `code-mill/` es una constante de `core` (`WORK_BRANCH_PREFIX`), no se configura. |
 | `flows` | `name` único, `description`, `active`. |
 | `flow_versions` | `flow_id`, `version`, `definition` (JSON), autor. Inmutables. Toda versión nace en una sola función, `saveFlow`. |
 | `agents` | `flow_id`, nulo o un flujo. No versionado, auditado. |
 | `flow_runs` | Flujo y versión, agente de cara, proyecto, origen, pedido, columnas de Slack, `status`, `branch_name`, `resolved` (versión exacta de cada agente y skill, resuelta al crear), `cost_usd`, `max_cost_usd`, `deadline_at`, `error`, `slack_reported_at`. Índice único parcial: un flujo activo por canal, hilo y agente de cara. |
 | `flow_run_steps` | `flow_run_id`, `step_key`, `iteration`, `type`, `status`, `run_id` (nulo si el paso no usa runner), `input`, `output`, `waiting_until` y los datos de la pregunta (mensaje de Slack, respuesta, quién respondió). |
 | `flow_run_events` | Bitácora del flujo: cambios de estado, respuestas de Slack, push. |
-| `runs` | `kind` (`agent` \| `recording`), `flow_run_step_id`, `repo_access` (`read` \| `write`), `work_branch`, `output` (JSON). Una grabación no tiene agente. Las ejecuciones de un flujo no llevan columnas de Slack: quien publica es el flujo. |
+| `runs` | `repo_access` (`read` \| `write`) y `work_branch` ya existen (fase 12). Faltan `kind` (`agent` \| `recording`), `flow_run_step_id` y `output` (JSON). Una grabación no tiene agente. Las ejecuciones de un flujo no llevan columnas de Slack: quien publica es el flujo. |
 | `runners` | `recording_capacity` (0 o 1): ese host tiene el simulador. |
 
 Un agente de fondo no necesita nada nuevo: es un agente sin tokens de Slack.
@@ -277,21 +292,28 @@ Todo cambio pasa por `apps/server/src/flows/service.ts`, igual que los de una ej
 
 ### Branches y push
 
+Programado en la fase 12 para ejecuciones sueltas; los flujos lo usarán tal cual.
+
 - Solo repos de git; nada de carpetas del host.
-- Un requerimiento es un branch nuevo, `code-mill/<id corto>`, creado desde el branch base y fijado al crear la ejecución de flujo.
-- Paso que escribe: el espejo se prepara en ese branch (desde el remoto si ya existe; si no, desde el base). Al terminar el motor, el runner trae el branch con `git fetch sandbox-<nombre>` **antes** de eliminar el sandbox, y hace push. El siguiente paso parte de ahí.
-- Paso que lee: no se trae nada del sandbox. Lo que cambie muere con él.
+- Un requerimiento es un branch nuevo, `code-mill/<id corto>`, creado desde el branch base. El nombre lo arma y valida `workBranchName` (`packages/core/src/branches.ts`): el prefijo más minúsculas, números y guiones. En una ejecución suelta el id corto son los 8 primeros caracteres de su id; en un flujo se fijará al crear la ejecución de flujo y se pasará a `createRun`.
+- Ejecución que escribe (`repo_access = write`): el espejo se prepara en ese branch (desde el remoto si ya existe; si no, desde el base). Al terminar el motor, el runner trae el branch con `git fetch sandbox-<nombre>` **antes** de eliminar el sandbox, y hace push. La siguiente parte de ahí.
+- Ejecución que lee: no se trae nada del sandbox. Lo que cambie muere con él, aunque haya hecho commits. Puede llevar `work_branch` para leer lo que otra ya subió.
 - El sandbox sigue sin credenciales y sin red hacia el servidor de git. El push usa las credenciales de git del host.
+- Solo se sube si el motor terminó bien. Sin commits nuevos no hay push y la ejecución termina bien (evento `push` con `unchanged`).
+- Lo que el agente deje sin commit, o en otro branch, no sale del sandbox.
 - Al final la persona recibe solo el nombre del branch.
+
+"Commits nuevos" son, en las dos barreras, los que no están en ningún branch de `origin` (`<commit> --not --remotes=origin`). Mezclar el base en el branch de trabajo no los vuelve nuevos.
 
 **Barrera 1, en el runner** (`RepoMirror`):
 
-- refspec explícito del branch del requerimiento hacia sí mismo, nunca un push general;
+- refspec explícito, por hash, hacia el branch del requerimiento; nunca un push general;
 - sin `--force`, y solo si es avance rápido sobre lo que hay en el remoto;
-- rechaza el branch base y los prohibidos;
-- rechaza si los commits nuevos tocan `protected_paths` o si el asunto de alguno empieza con un prefijo de `forbidden_commit_prefixes`.
+- rechaza el branch base, los prohibidos y todo lo que no sea `code-mill/<id>`;
+- rechaza si algún commit nuevo toca `protected_paths` (commit por commit, sin detección de renombres y sin distinguir mayúsculas) o si el asunto de alguno empieza con un prefijo de `forbidden_commit_prefixes` (sin distinguir mayúsculas);
+- rechaza más de 500 commits nuevos, y falla antes que decidir con una salida de `git` incompleta.
 
-**Barrera 2, hook `pre-push`:** vive en una carpeta del runner y se fija con `-c core.hooksPath=…` en el propio comando, de modo que el repo no puede cambiarla. Rechaza todo lo que no sea el prefijo, los borrados y lo que no sea avance rápido.
+**Barrera 2, hook `pre-push`** (`apps/runner/hooks/pre-push`, en `sh`): vive en una carpeta del runner y se fija con `-c core.hooksPath=…` en el propio comando, de modo que el repo no puede cambiarla. Rechaza todo destino que no sea `refs/heads/code-mill/<algo>`, los borrados y lo que no sea avance rápido (también con `--force`). Además recibe en el mismo comando, como `-c codemill.forbiddenbranch=…`, `-c codemill.protectedpath=…` y `-c codemill.forbiddenprefix=…`, el branch base con los prohibidos, las rutas protegidas y los prefijos, y rechaza por su cuenta lo mismo que la barrera 1. No comparte código con ella. Si el hook falta o no es ejecutable, el runner no hace push (git se lo saltaría en silencio) y, con el driver `sbx`, no arranca.
 
 Límite: las dos barreras corren en el mismo host. Protegen de un error del agente o del runner, no de un runner comprometido. Sin permisos de administrador en el servidor de git no hay protección de branches allí.
 
@@ -375,7 +397,7 @@ docker-compose.yml, Dockerfile, CLAUDE.md, AGENTS.md
 
 ## Reglas
 
-Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa.
+Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa. Ya rigen, desde la fase 12, la regla 11 y lo que la regla 5 dice de las credenciales de git.
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox. **(0.1)** Tampoco elige comandos: un paso Grabación recibe solo el nombre de una prueba que existe en el repo, y el runner lo valida.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
@@ -392,7 +414,10 @@ Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que 
 
 ## Límites conocidos
 
-- Repos privados: el espejo usa las credenciales de `git` del host; no hay credenciales por proyecto.
+- Repos privados: el espejo usa las credenciales de `git` del host, también para el push; no hay credenciales por proyecto.
+- Los commits de un agente salen con el autor que pone el sandbox (`agent <agent@<sandbox>.docker.internal>`).
+- El espejo acumula branches locales `code-mill/*` y referencias `refs/sandboxes/*`; los branches `code-mill/*` viejos del remoto tampoco se borran.
+- Si un runner muere después del push y antes de informar, la ejecución vuelve a la cola y el nuevo intento sigue sobre el branch ya subido.
 - La ruta del espejo aparece en los eventos, porque dentro del sandbox el repo queda en la misma ruta que en el host. Conviene un `RUNNER_WORK_DIR` neutro.
 - El espejo no se borra cuando un proyecto se desactiva o cambia de URL.
 - La imagen de Codex no trae Node.
@@ -408,12 +433,12 @@ Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que 
 ## Verificación
 
 - `docker compose up` deja el panel accesible e iniciar sesión funciona con la base recién migrada.
-- Unitarias (Vitest): estados de ejecución, reclamo concurrente sin duplicados, parseo de eventos de cada motor, con un `SandboxDriver` falso.
-- Integración: `pnpm test:sbx` completa una ejecución con cada motor y al final `sbx ls` no muestra sandboxes `cm-`.
+- Unitarias (Vitest): estados de ejecución, reclamo concurrente sin duplicados, parseo de eventos de cada motor, con un `SandboxDriver` falso. El espejo y el push se prueban con `git` real sobre repos locales: un caso por cada rechazo de la barrera 1 (con un hook que lo deja pasar todo) y de la barrera 2 (con `git push` directo y el hook fijado).
+- Integración: `pnpm test:sbx` completa una ejecución con cada motor, sube el branch de una que escribe a un remoto local, comprueba que una de solo lectura no sube nada, y al final `sbx ls` no muestra sandboxes `cm-`.
 
 Recorrido manual de punta a punta, con un runner real:
 
-- **Panel:** lanzar una ejecución y ver crecer el log; recargar la página a mitad; reiniciar `app` a mitad y comprobar que el log se reanuda sin huecos; cancelar en curso y **mientras el sandbox se prepara**; pausa general; relanzar.
+- **Panel:** lanzar una ejecución y ver crecer el log; lanzar una que escribe y ver su branch en el remoto; recargar la página a mitad; reiniciar `app` a mitad y comprobar que el log se reanuda sin huecos; cancelar en curso y **mientras el sandbox se prepara**; pausa general; relanzar.
 - **Slack:** mención en el canal del proyecto → reacción, "Recibido" y respuesta en el hilo; respuesta sin mención → ejecución con el contexto del hilo; `cancelar` → cancelada; usuario quitado del proyecto → ignorado; desactivar y activar el agente → el listener se cierra y se reabre sin reiniciar `app`.
 - **Dos agentes:** mencionar a los dos en un mensaje crea dos ejecuciones a la vez en el mismo hilo, cada una con sus skills.
 - **Versiones:** editar el agente y confirmar que la ejecución anterior conserva su versión.

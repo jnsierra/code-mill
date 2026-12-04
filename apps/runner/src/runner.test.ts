@@ -6,7 +6,7 @@ import { FakeSandboxDriver, type FakeExecScript } from '@code-mill/sandbox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fakeEngineScript } from './fake-engine.js';
 import { runJob } from './job.js';
-import { NoRepo } from './repo-mirror.js';
+import { NoRepo, type PushOutcome, type RepoJob, type RepoSource } from './repo-mirror.js';
 import { Runner } from './runner.js';
 import { FakeControlPlane } from './testing.js';
 
@@ -23,7 +23,12 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
       repoUrl: 'https://github.com/example/demo.git',
       defaultBranch: 'main',
       allowedNetworkHosts: [],
+      forbiddenBranches: [],
+      protectedPaths: ['.github/'],
+      forbiddenCommitPrefixes: [],
     },
+    repoAccess: 'read',
+    workBranch: null,
     agentName: 'agente',
     engine: 'claude',
     model: 'sonnet',
@@ -94,6 +99,195 @@ const env = (driver: FakeSandboxDriver) => ({
   repos: new NoRepo('/srv/repos'),
   sandbox: { memory: '4g', cpus: 2 },
   log: () => undefined,
+});
+
+/** Fuente de repos de mentira: anota cuándo se le pide subir y responde lo que se le diga. */
+class FakeRepos implements RepoSource {
+  delivered: { job: RepoJob; sandboxAlive: boolean }[] = [];
+  constructor(
+    private readonly driver: FakeSandboxDriver,
+    private readonly onDeliver: (signal: AbortSignal) => Promise<PushOutcome>,
+  ) {}
+
+  use<T>(job: RepoJob, fn: (repoDir: string) => Promise<T>): Promise<T> {
+    return fn(`/srv/repos/${job.project.name}`);
+  }
+  async deliver(job: RepoJob, signal: AbortSignal): Promise<PushOutcome> {
+    const alive = (await this.driver.list()).some((sandbox) => sandbox.name === job.sandboxName);
+    this.delivered.push({ job, sandboxAlive: alive });
+    this.driver.calls.push(`deliver ${job.sandboxName}`);
+    return this.onDeliver(signal);
+  }
+}
+
+const PUSHED: PushOutcome = {
+  status: 'pushed',
+  branch: 'code-mill/abc12345',
+  from: null,
+  to: 'a'.repeat(40),
+  commitCount: 1,
+  commits: [{ sha: 'a'.repeat(40), subject: 'cambio' }],
+};
+const writeJob = (overrides: Partial<RunnerJob> = {}) =>
+  makeJob({ repoAccess: 'write', workBranch: 'code-mill/abc12345', ...overrides });
+/** Espera a que la ejecución se detenga, como hace el espejo mientras no empezó el push. */
+const untilAborted = (signal: AbortSignal) =>
+  new Promise<PushOutcome>((resolve) => {
+    signal.addEventListener('abort', () => {
+      resolve({ status: 'aborted' });
+    });
+  });
+
+describe('una ejecución que escribe', () => {
+  it('sube el branch después del motor y antes de eliminar el sandbox, y lo deja en un evento', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = writeJob();
+    await runJob(job, { ...env(driver), repos }).done;
+
+    expect(driver.calls.slice(-4)).toEqual([
+      `exec ${job.sandboxName} claude`,
+      `copyOut ${job.sandboxName} /home/agent/artifacts`,
+      `deliver ${job.sandboxName}`,
+      `remove ${job.sandboxName}`,
+    ]);
+    expect(repos.delivered).toHaveLength(1);
+    expect(repos.delivered[0]?.sandboxAlive).toBe(true);
+    expect(repos.delivered[0]?.job).toMatchObject({
+      runId: job.runId,
+      workBranch: 'code-mill/abc12345',
+    });
+    expect(controlPlane.events.get(job.runId)?.at(-1)).toEqual({ type: 'push', payload: PUSHED });
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0.25 });
+  });
+
+  it('una ejecución de solo lectura no trae nada del sandbox', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    // Aunque tenga branch: leer el branch de otro no es escribirlo.
+    const job = makeJob({ workBranch: 'code-mill/abc12345' });
+    await runJob(job, { ...env(driver), repos }).done;
+
+    expect(repos.delivered).toEqual([]);
+    expect(controlPlane.kinds(job.runId)).not.toContain('push');
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0.25 });
+  });
+
+  it('un push rechazado deja la ejecución fallida con el motivo, y el sandbox se elimina', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const rejected: PushOutcome = {
+      status: 'rejected',
+      branch: 'code-mill/abc12345',
+      reason: 'el commit 0123456789 toca la ruta protegida .github/workflows/ci.yml',
+    };
+    const job = writeJob();
+    await runJob(job, {
+      ...env(driver),
+      repos: new FakeRepos(driver, () => Promise.resolve(rejected)),
+    }).done;
+
+    expect(controlPlane.finished.get(job.runId)).toEqual({
+      status: 'failed',
+      error: 'Push rechazado: el commit 0123456789 toca la ruta protegida .github/workflows/ci.yml',
+      costUsd: 0.25,
+    });
+    expect(controlPlane.events.get(job.runId)?.at(-1)).toEqual({ type: 'push', payload: rejected });
+    expect(driver.calls.at(-1)).toBe(`remove ${job.sandboxName}`);
+    expect(await driver.list()).toEqual([]);
+  });
+
+  it('sin commits nuevos termina bien y lo dice', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const unchanged: PushOutcome = { status: 'unchanged', branch: 'code-mill/abc12345' };
+    const job = writeJob();
+    await runJob(job, {
+      ...env(driver),
+      repos: new FakeRepos(driver, () => Promise.resolve(unchanged)),
+    }).done;
+    expect(controlPlane.events.get(job.runId)?.at(-1)).toEqual({
+      type: 'push',
+      payload: unchanged,
+    });
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+  });
+
+  it('si git falla al subir, la ejecución falla con ese error y conserva el costo', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = writeJob();
+    await runJob(job, {
+      ...env(driver),
+      repos: new FakeRepos(driver, () => Promise.reject(new Error('git fetch falló (código 128)'))),
+    }).done;
+    expect(controlPlane.finished.get(job.runId)).toEqual({
+      status: 'failed',
+      error: 'No se pudo subir el branch code-mill/abc12345: git fetch falló (código 128)',
+      costUsd: 0.25,
+    });
+    expect(controlPlane.kinds(job.runId)).not.toContain('push');
+    expect(await driver.list()).toEqual([]);
+  });
+
+  it('si el motor falla, no se sube nada', async () => {
+    const driver = new FakeSandboxDriver({ script: () => Promise.resolve(2) });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = writeJob();
+    await runJob(job, { ...env(driver), repos }).done;
+    expect(repos.delivered).toEqual([]);
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('failed');
+    expect(controlPlane.kinds(job.runId)).not.toContain('push');
+  });
+
+  it('cancelar antes de que empiece el push no sube nada e informa cancelled', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new FakeRepos(driver, untilAborted);
+    const job = writeJob();
+    const running = runJob(job, { ...env(driver), repos });
+    await until(() => repos.delivered.length === 1);
+    running.stop('cancel');
+    await running.done;
+
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'cancelled' });
+    expect(controlPlane.kinds(job.runId)).not.toContain('push');
+    expect(await driver.list()).toEqual([]);
+  });
+
+  it('si vence el tiempo mientras espera para subir, no sube nada e informa timed_out', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new FakeRepos(driver, untilAborted);
+    const job = writeJob({ maxDurationSeconds: 0.2 });
+    await runJob(job, { ...env(driver), repos }).done;
+
+    expect(repos.delivered).toHaveLength(1);
+    expect(controlPlane.finished.get(job.runId)).toEqual({
+      status: 'timed_out',
+      error: 'Superó el tiempo máximo de 0.2 s',
+    });
+    expect(controlPlane.kinds(job.runId)).not.toContain('push');
+    expect(await driver.list()).toEqual([]);
+  });
+
+  it('si se cancela con el push ya en marcha, el push termina y queda en un evento', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    let finishPush: (outcome: PushOutcome) => void = () => undefined;
+    // El push no se corta a la mitad: ignora la señal y termina.
+    const repos = new FakeRepos(
+      driver,
+      () =>
+        new Promise<PushOutcome>((resolve) => {
+          finishPush = resolve;
+        }),
+    );
+    const job = writeJob();
+    const running = runJob(job, { ...env(driver), repos });
+    await until(() => repos.delivered.length === 1);
+    running.stop('cancel');
+    finishPush(PUSHED);
+    await running.done;
+
+    expect(controlPlane.events.get(job.runId)?.at(-1)).toEqual({ type: 'push', payload: PUSHED });
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'cancelled' });
+    expect(await driver.list()).toEqual([]);
+  });
 });
 
 describe('un trabajo', () => {

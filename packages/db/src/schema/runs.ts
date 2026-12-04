@@ -1,4 +1,4 @@
-import { ACTIVE_RUN_STATUSES } from '@code-mill/core';
+import { ACTIVE_RUN_STATUSES, WORK_BRANCH_PREFIX } from '@code-mill/core';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -19,7 +19,7 @@ import {
 import { users } from './admin.js';
 import { agentVersions, agents } from './agents.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
-import { runOriginEnum, runStatusEnum } from './enums.js';
+import { repoAccessEnum, runOriginEnum, runStatusEnum } from './enums.js';
 import { projects } from './projects.js';
 import { runners } from './runners.js';
 import { skillVersions } from './skills.js';
@@ -43,6 +43,10 @@ export const runs = pgTable(
     /** Lo que pidió el usuario. Es un dato para el prompt; nunca se ejecuta en el host. */
     instruction: text('instruction').notNull(),
     status: runStatusEnum('status').notNull().default('queued'),
+    /** `write`: al terminar, el runner sube el trabajo a `workBranch`. Por defecto solo lee. */
+    repoAccess: repoAccessEnum('repo_access').notNull().default('read'),
+    /** Branch `code-mill/<id>` sobre el que trabaja. Vacío: el branch base, solo lectura. */
+    workBranch: text('work_branch'),
     slackChannelId: text('slack_channel_id'),
     slackThreadTs: text('slack_thread_ts'),
     slackUserId: text('slack_user_id'),
@@ -86,6 +90,15 @@ export const runs = pgTable(
     check(
       'runs_slack_origin_has_thread',
       sql`${t.origin} <> 'slack' or ${t.slackThreadTs} is not null`,
+    ),
+    // Regla 11: lo que escribe tiene su branch, y ese branch siempre lleva el prefijo.
+    check(
+      'runs_write_has_work_branch',
+      sql`${t.repoAccess} <> 'write' or ${t.workBranch} is not null`,
+    ),
+    check(
+      'runs_work_branch_prefix',
+      sql`${t.workBranch} is null or ${t.workBranch} like ${sql.raw(`'${WORK_BRANCH_PREFIX}_%'`)}`,
     ),
     check('runs_cost_not_negative', sql`${t.costUsd} is null or ${t.costUsd} >= 0`),
     // Reclamo de la cola: la más antigua en espera.
@@ -145,7 +158,7 @@ export const runArtifacts = pgTable(
     name: text('name').notNull(),
     contentType: text('content_type').notNull().default('application/octet-stream'),
     sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
-    /** Dónde está guardado el contenido. El almacén se define en la fase 6. */
+    /** Clave del contenido en el almacén de artefactos (`ARTIFACTS_DIR`): `<ejecución>/<uuid>`. */
     storageKey: text('storage_key').notNull(),
     createdAt: createdAt(),
   },

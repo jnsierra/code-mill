@@ -27,6 +27,9 @@ const TRACKED = [
   'defaultBranch',
   'defaultEngine',
   'allowedNetworkHosts',
+  'forbiddenBranches',
+  'protectedPaths',
+  'forbiddenCommitPrefixes',
 ] as const;
 
 function sameValue(a: unknown, b: unknown): boolean {

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema, runnerDriverSchema, userRoleSchema } from './enums.js';
 import { runStatusSchema } from './run-status.js';
 
@@ -23,10 +24,17 @@ export const projectSchema = z.object({
   id,
   name: z.string().min(1),
   repoUrl: z.string().min(1),
+  /** Branch base: de él nace el branch de cada requerimiento y a él nunca sube el runner. */
   defaultBranch: z.string().min(1),
   defaultEngine: engineSchema,
   /** Hosts que el sandbox puede alcanzar además del proveedor de su motor. */
   allowedNetworkHosts: z.array(z.string().min(1)),
+  /** Branches a los que el runner nunca sube, además del branch base. */
+  forbiddenBranches: z.array(z.string().min(1)),
+  /** Rutas que un commit subido por el runner no puede tocar. */
+  protectedPaths: z.array(z.string().min(1)),
+  /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
+  forbiddenCommitPrefixes: z.array(z.string().min(1)),
   active: z.boolean(),
   createdAt: date,
   updatedAt: date,
@@ -144,6 +152,10 @@ export const runSchema = z.object({
   /** Lo que pidió el usuario. Viaja como dato al prompt; nunca se ejecuta en el host. */
   instruction: z.string(),
   status: runStatusSchema,
+  /** `write`: al terminar, el runner sube el trabajo a `workBranch`. */
+  repoAccess: repoAccessSchema,
+  /** Branch `code-mill/<id>` sobre el que trabaja. `null`: el branch base, solo lectura. */
+  workBranch: z.string().nullable(),
   slackChannelId: z.string().nullable(),
   slackThreadTs: z.string().nullable(),
   slackUserId: z.string().nullable(),
@@ -189,7 +201,7 @@ export const runArtifactSchema = z.object({
   name: z.string().min(1),
   contentType: z.string().min(1),
   sizeBytes: z.number().int().min(0),
-  /** Dónde está guardado el contenido. El almacén se define en la fase 6. */
+  /** Clave del contenido en el almacén de artefactos (`ARTIFACTS_DIR`): `<ejecución>/<uuid>`. */
   storageKey: z.string().min(1),
   createdAt: date,
 });

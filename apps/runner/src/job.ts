@@ -6,7 +6,7 @@ import type { SandboxDriver } from '@code-mill/sandbox';
 import { collectArtifacts } from './artifacts.js';
 import { RunNotOwnedError, type ControlPlane } from './control-plane.js';
 import { EventSender } from './event-sender.js';
-import type { RepoSource } from './repo-mirror.js';
+import type { PushOutcome, RepoSource } from './repo-mirror.js';
 
 export interface JobEnvironment {
   controlPlane: ControlPlane;
@@ -71,7 +71,8 @@ function lineSplitter(onLine: (line: string) => void): { write(chunk: string): v
 
 /**
  * Corre un trabajo de principio a fin: crea el sandbox, copia las skills, ejecuta el motor,
- * envía los eventos y cierra la ejecución. Pase lo que pase, el sandbox se elimina.
+ * envía los eventos, sube el branch si la ejecución escribe y la cierra. Pase lo que pase, el
+ * sandbox se elimina.
  */
 export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   const { controlPlane, driver } = env;
@@ -82,6 +83,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   // Se lee con una función porque cambia desde otros callbacks mientras se espera.
   const stopped = (): StopReason | null => stopReason;
   let removal: Promise<void> = Promise.resolve();
+  /** Avisa al espejo de que la ejecución se detuvo: lo que no empezó a subirse ya no se sube. */
+  const aborter = new AbortController();
 
   /**
    * Eliminar el sandbox es la única forma segura de cortar lo que corre dentro. Cada llamada
@@ -99,6 +102,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   const stop = (reason: StopReason) => {
     if (stopReason !== null) return;
     stopReason = reason;
+    aborter.abort();
     log(`deteniendo: ${reason}`);
     void removeSandbox();
   };
@@ -116,7 +120,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     const adapter = ENGINE_ADAPTERS[job.engine];
     // El repo se actualiza y el sandbox se crea de un tirón, sin que otra ejecución del mismo
     // proyecto mueva el repo entre medias.
-    await env.repos.use(job.project, (repoDir) =>
+    await env.repos.use(job, (repoDir) =>
       driver.create({
         name: job.sandboxName,
         engine: job.engine,
@@ -178,7 +182,36 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       finished.outcome.costUsd === undefined ? {} : { costUsd: finished.outcome.costUsd };
     await uploadArtifacts();
     if (!finished.outcome.ok) {
+      if (job.repoAccess === 'write') {
+        events.push('log', {
+          level: 'warn',
+          text: `el motor falló: no se sube el branch ${job.workBranch ?? ''}`,
+        });
+      }
       return { status: 'failed', error: finished.outcome.error ?? 'El motor falló', ...cost };
+    }
+    // Solo lo marcado "escribe" sale del sandbox. De una ejecución de solo lectura no se trae
+    // nada: los commits que haya hecho el agente mueren con el sandbox.
+    if (job.repoAccess !== 'write') return { status: 'succeeded', ...cost };
+
+    // El sandbox sigue vivo: el branch se trae de él, y `run` lo elimina después.
+    let push: PushOutcome;
+    try {
+      push = await env.repos.deliver(job, aborter.signal);
+    } catch (error) {
+      if (stopped() !== null) return stoppedResult();
+      const message = `No se pudo subir el branch ${job.workBranch ?? ''}: ${(error as Error).message}`;
+      log(message);
+      return { status: 'failed', error: message, ...cost };
+    }
+    // Si el push ya salió, queda dicho aunque la ejecución se haya detenido mientras tanto.
+    if (push.status !== 'aborted') events.push('push', push);
+    if (stopped() !== null) return stoppedResult();
+    if (push.status === 'aborted') {
+      return { status: 'failed', error: 'El push se interrumpió antes de empezar', ...cost };
+    }
+    if (push.status === 'rejected') {
+      return { status: 'failed', error: `Push rechazado: ${push.reason}`, ...cost };
     }
     return { status: 'succeeded', ...cost };
   };

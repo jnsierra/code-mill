@@ -30,6 +30,10 @@ const projectSeedSchema = z.strictObject({
   defaultBranch: z.string().min(1).default('main'),
   defaultEngine: engineSchema.default('claude'),
   allowedNetworkHosts: z.array(z.string().min(1)).default([]),
+  // Si faltan, valen los valores por defecto de la tabla (`.github/` protegida).
+  forbiddenBranches: z.array(z.string().min(1)).optional(),
+  protectedPaths: z.array(z.string().min(1)).optional(),
+  forbiddenCommitPrefixes: z.array(z.string().min(1)).optional(),
 });
 
 const agentSeedSchema = z.strictObject({

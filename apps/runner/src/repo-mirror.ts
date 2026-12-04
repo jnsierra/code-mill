@@ -1,41 +1,97 @@
 import { createHash } from 'node:crypto';
 import { mkdir, rm, stat } from 'node:fs/promises';
-import { join } from 'node:path';
-import { projectBranchSchema, projectRepoUrlSchema, type RunnerJob } from '@code-mill/core';
-import { spawnProcess, type ProcessRunner } from '@code-mill/sandbox';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  forbiddenBranchesSchema,
+  forbiddenCommitPrefixesSchema,
+  forbiddenPrefixOf,
+  isProtectedPath,
+  projectBranchSchema,
+  projectRepoUrlSchema,
+  protectedPathsSchema,
+  workBranchProblem,
+  workBranchSchema,
+  type PushEventPayload,
+  type RunnerJob,
+} from '@code-mill/core';
+import { spawnProcess, type ProcessResult, type ProcessRunner } from '@code-mill/sandbox';
 
 export type JobProject = RunnerJob['project'];
 
-/** De dónde sale la carpeta del repo con la que se crea el sandbox. */
+/** Lo que el espejo necesita saber de un trabajo. */
+export type RepoJob = Pick<
+  RunnerJob,
+  'runId' | 'sandboxName' | 'project' | 'repoAccess' | 'workBranch'
+>;
+
+/** Resultado de subir el branch. `aborted`: la ejecución se detuvo antes de empezar el push. */
+export type PushOutcome = PushEventPayload | { status: 'aborted' };
+
+/** De dónde sale la carpeta del repo con la que se crea el sandbox, y por dónde sale su trabajo. */
 export interface RepoSource {
   /**
-   * Deja el repo del proyecto al día y llama a `fn` con su carpeta. Mientras `fn` corre, nadie
-   * más actualiza ese repo.
+   * Deja el repo del proyecto al día, en el branch del trabajo, y llama a `fn` con su carpeta.
+   * Mientras `fn` corre, nadie más toca ese repo.
    */
-  use<T>(project: JobProject, fn: (repoDir: string) => Promise<T>): Promise<T>;
+  use<T>(job: RepoJob, fn: (repoDir: string) => Promise<T>): Promise<T>;
+  /**
+   * Trae del sandbox el branch de una ejecución que escribe y lo sube al remoto si pasa las
+   * barreras. Hay que llamarla con el sandbox todavía vivo. `signal` avisa de que la ejecución
+   * se detuvo: lo que no haya empezado a subirse ya no se sube.
+   */
+  deliver(job: RepoJob, signal: AbortSignal): Promise<PushOutcome>;
 }
 
 const GIT_TIMEOUT_MS = 10 * 60_000;
+/** Tope de lo que se lee de un `git` cuya salida decide algo: si se supera, se rechaza. */
+const MAX_OUTPUT_CHARS = 32 * 1024 * 1024;
+/** Commits nuevos que se revisan en un push. Con más, se rechaza. */
+export const MAX_NEW_COMMITS = 500;
+const MAX_EVENT_COMMITS = 50;
+const SANDBOX_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SHA = /^[0-9a-f]{40,64}$/;
+
+/** Carpeta con el hook `pre-push` (barrera 2). Sirve igual desde `src/` y desde `dist/`. */
+export const DEFAULT_HOOKS_DIR = fileURLToPath(new URL('../hooks', import.meta.url));
+
+class GitError extends Error {
+  constructor(
+    action: string,
+    readonly result: ProcessResult,
+  ) {
+    super(`git ${action} falló (código ${result.exitCode}): ${tail(result.stderr, 2)}`);
+    this.name = 'GitError';
+  }
+}
+
+function tail(text: string, lines: number): string {
+  return text.trim().split('\n').slice(-lines).join(' ').slice(0, 1000);
+}
 
 /**
  * Espejo local de cada repo de proyecto, en el host del runner. El sandbox se crea con un clon
- * de esta carpeta (`sbx create --clone`), así que el espejo nunca recibe cambios del agente.
+ * de esta carpeta (`sbx create --clone`); el trabajo del agente solo vuelve por `deliver`, que
+ * lo trae a una referencia aparte y lo sube sin pasar por la carpeta de trabajo del espejo.
  *
- * La URL y la rama vienen del plano de control ya validadas; aquí se validan otra vez porque
- * acaban como argumentos de `git` en el host.
+ * Es el único lugar que invoca `git`, y por tanto el único que hace push (regla 11). La URL,
+ * los branches, las rutas y los prefijos vienen del plano de control ya validados; aquí se
+ * validan otra vez porque acaban como argumentos de `git` en el host.
  */
 export class RepoMirror implements RepoSource {
-  /** Cola por repo: una actualización o creación de sandbox a la vez. */
+  /** Cola por repo: una actualización, creación de sandbox o push a la vez. */
   private readonly queues = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly rootDir: string,
     private readonly run: ProcessRunner = spawnProcess,
     private readonly log: (message: string) => void = () => undefined,
+    private readonly hooksDir: string = DEFAULT_HOOKS_DIR,
   ) {}
 
   /** Carpeta del espejo: el nombre del proyecto y una huella de la URL, por si esta cambia. */
-  dirFor(project: JobProject): string {
+  dirFor(project: Pick<JobProject, 'name' | 'repoUrl'>): string {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(project.name)) {
       throw new Error(`nombre de proyecto inválido: ${project.name}`);
     }
@@ -43,22 +99,58 @@ export class RepoMirror implements RepoSource {
     return join(this.rootDir, `${project.name}-${hash}`);
   }
 
-  async use<T>(project: JobProject, fn: (repoDir: string) => Promise<T>): Promise<T> {
-    const dir = this.dirFor(project);
+  /**
+   * Falla si el hook de la barrera 2 no está o no es ejecutable: git se salta en silencio un
+   * hook así, y el push saldría con una sola barrera.
+   */
+  async assertHook(): Promise<void> {
+    const path = join(this.hooksDir, 'pre-push');
+    const info = isAbsolute(this.hooksDir) ? await stat(path).catch(() => null) : null;
+    if (!info?.isFile() || (info.mode & 0o111) === 0) {
+      throw new Error(`falta el hook pre-push ejecutable en ${this.hooksDir}`);
+    }
+  }
+
+  async use<T>(job: RepoJob, fn: (repoDir: string) => Promise<T>): Promise<T> {
+    const dir = this.dirFor(job.project);
+    return this.enqueue(dir, async () => {
+      await this.sync(job, dir);
+      return fn(dir);
+    });
+  }
+
+  async deliver(job: RepoJob, signal: AbortSignal): Promise<PushOutcome> {
+    const dir = this.dirFor(job.project);
+    return this.enqueue(dir, () => this.push(job, dir, signal));
+  }
+
+  private enqueue<T>(dir: string, task: () => Promise<T>): Promise<T> {
     const previous = this.queues.get(dir) ?? Promise.resolve();
-    const next = previous
-      .catch(() => undefined)
-      .then(async () => {
-        await this.sync(project, dir);
-        return fn(dir);
-      });
+    const next = previous.catch(() => undefined).then(task);
     this.queues.set(dir, next);
     return next;
   }
 
-  private async sync(project: JobProject, dir: string): Promise<void> {
+  /** El branch de trabajo del job, validado contra el proyecto. `null`: se trabaja en el base. */
+  private workBranchOf(job: RepoJob, base: string): string | null {
+    if (job.workBranch === null) {
+      if (job.repoAccess === 'write') throw new Error('una ejecución que escribe necesita branch');
+      return null;
+    }
+    const branch = workBranchSchema.parse(job.workBranch);
+    const problem = workBranchProblem(branch, {
+      defaultBranch: base,
+      forbiddenBranches: job.project.forbiddenBranches,
+    });
+    if (problem !== null) throw new Error(`branch de trabajo inválido: ${problem}`);
+    return branch;
+  }
+
+  private async sync(job: RepoJob, dir: string): Promise<void> {
+    const { project } = job;
     const url = projectRepoUrlSchema.parse(project.repoUrl);
-    const branch = projectBranchSchema.parse(project.defaultBranch);
+    const base = projectBranchSchema.parse(project.defaultBranch);
+    const work = this.workBranchOf(job, base);
     const exists = await stat(join(dir, '.git')).then(
       () => true,
       () => false,
@@ -68,10 +160,17 @@ export class RepoMirror implements RepoSource {
       await rm(dir, { recursive: true, force: true });
       await mkdir(this.rootDir, { recursive: true });
       this.log(`clonando ${project.name}`);
-      await this.git('clone', ['clone', '--quiet', '--branch', branch, '--', url, dir]);
-      return;
+      await this.git('clone', ['clone', '--quiet', '--branch', base, '--', url, dir]);
+      if (work === null) return;
+    } else {
+      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin']);
     }
-    await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin']);
+
+    // El branch del requerimiento sale del remoto si ya existe; si no, nace del base.
+    let from = base;
+    if (work !== null && (await this.resolve(dir, `refs/remotes/origin/${work}`)) !== null) {
+      from = work;
+    }
     // El espejo queda idéntico a la rama remota: sin cambios locales ni archivos sueltos.
     await this.git('checkout', [
       '-C',
@@ -80,14 +179,224 @@ export class RepoMirror implements RepoSource {
       '--quiet',
       '--force',
       '-B',
-      branch,
-      `refs/remotes/origin/${branch}`,
+      work ?? base,
+      `refs/remotes/origin/${from}`,
     ]);
     await this.git('clean', ['-C', dir, 'clean', '--quiet', '-ffdx']);
   }
 
-  private async git(action: string, args: string[]): Promise<void> {
-    const result = await this.run(
+  /**
+   * Barrera 1 y push. Los commits del agente llegan a `refs/cm-incoming/<ejecución>`, fuera de
+   * los branches y de `refs/remotes`, y se suben por su hash: ninguna referencia que el
+   * sandbox pueda mover decide qué se sube.
+   */
+  private async push(job: RepoJob, dir: string, signal: AbortSignal): Promise<PushOutcome> {
+    if (job.repoAccess !== 'write') {
+      throw new Error('solo se sube el trabajo de una ejecución que escribe');
+    }
+    const { project } = job;
+    const base = projectBranchSchema.parse(project.defaultBranch);
+    const forbidden = forbiddenBranchesSchema.parse(project.forbiddenBranches);
+    const protectedPaths = protectedPathsSchema.parse(project.protectedPaths);
+    const prefixes = forbiddenCommitPrefixesSchema.parse(project.forbiddenCommitPrefixes);
+    if (!SANDBOX_NAME.test(job.sandboxName)) {
+      throw new Error(`nombre de sandbox inválido: ${job.sandboxName}`);
+    }
+    if (!RUN_ID.test(job.runId)) throw new Error(`id de ejecución inválido: ${job.runId}`);
+
+    const parsed = workBranchSchema.safeParse(job.workBranch);
+    const branch = parsed.success ? parsed.data : String(job.workBranch);
+    const rejected = (reason: string): PushOutcome => {
+      this.log(`push de ${branch} rechazado: ${reason}`);
+      return { status: 'rejected', branch, reason };
+    };
+    const problem = workBranchProblem(branch, {
+      defaultBranch: base,
+      forbiddenBranches: forbidden,
+    });
+    if (problem !== null) return rejected(problem);
+
+    // Se lee con una función porque cambia mientras se espera a git.
+    const aborted = (): boolean => signal.aborted;
+    if (aborted()) return { status: 'aborted' };
+    await this.assertHook();
+    const incoming = `refs/cm-incoming/${job.runId}`;
+    try {
+      // Del sandbox solo se trae ese branch, a una referencia propia; `--refmap=` evita que
+      // git actualice de paso las referencias de seguimiento del remoto del sandbox.
+      const fetched = await this.tryGit(
+        [
+          '-c',
+          'fetch.fsckObjects=true',
+          '-C',
+          dir,
+          'fetch',
+          '--quiet',
+          '--no-tags',
+          '--refmap=',
+          '--',
+          `sandbox-${job.sandboxName}`,
+          `+refs/heads/${branch}:${incoming}`,
+        ],
+        signal,
+      );
+      if (aborted()) return { status: 'aborted' };
+      if (fetched.exitCode !== 0) {
+        if (/couldn't find remote ref/i.test(fetched.stderr)) {
+          return rejected(`el sandbox no tiene el branch ${branch}`);
+        }
+        throw new GitError('fetch del sandbox', fetched);
+      }
+
+      // Lo que hay en el remoto ahora mismo: contra eso se mide todo lo demás.
+      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin'], signal);
+      const to = await this.resolve(dir, incoming, signal);
+      if (to === null) throw new Error(`no llegó el branch ${branch} del sandbox`);
+      const from = await this.resolve(dir, `refs/remotes/origin/${branch}`, signal);
+      if (from === to) return { status: 'unchanged', branch };
+      if (from !== null) {
+        const ancestor = await this.tryGit(
+          ['-C', dir, 'merge-base', '--is-ancestor', from, to],
+          signal,
+        );
+        if (ancestor.exitCode === 1) {
+          return rejected(`no es un avance rápido sobre lo que hay en el remoto (${branch})`);
+        }
+        if (ancestor.exitCode !== 0) throw new GitError('merge-base', ancestor);
+      }
+
+      // Commits nuevos: los que no están en ningún branch del remoto.
+      const fresh = [to, '--not', '--remotes=origin'];
+      const count = Number(
+        (
+          await this.output('rev-list', ['-C', dir, 'rev-list', '--count', ...fresh], signal)
+        ).trim(),
+      );
+      if (!Number.isInteger(count)) throw new Error('git rev-list --count no devolvió un número');
+      if (count === 0 && from === null) return { status: 'unchanged', branch };
+      if (count > MAX_NEW_COMMITS) {
+        return rejected(`${count} commits nuevos; se revisan como mucho ${MAX_NEW_COMMITS}`);
+      }
+      const listing = await this.output(
+        'rev-list',
+        ['-C', dir, 'rev-list', '--no-commit-header', '--format=%H%x00%s', ...fresh],
+        signal,
+      );
+      const commits = listing
+        .split('\n')
+        .filter((line) => line !== '')
+        .map((line) => {
+          const [sha = '', subject = ''] = line.split('\0');
+          if (!SHA.test(sha)) throw new Error('git rev-list devolvió una línea inesperada');
+          return { sha, subject };
+        });
+      if (commits.length !== count) throw new Error('la lista de commits nuevos no cuadra');
+
+      for (const commit of commits) {
+        const short = commit.sha.slice(0, 10);
+        const prefix = forbiddenPrefixOf(commit.subject, prefixes);
+        if (prefix !== null) {
+          return rejected(`el asunto del commit ${short} empieza con "${prefix}"`);
+        }
+        // Sin detección de renombres: mover un archivo fuera de una ruta protegida también cuenta.
+        const files = await this.output(
+          'diff-tree',
+          [
+            '-C',
+            dir,
+            'diff-tree',
+            '-r',
+            '--root',
+            '-c',
+            '--no-renames',
+            '--no-commit-id',
+            '--name-only',
+            '-z',
+            commit.sha,
+          ],
+          signal,
+        );
+        const touched = files.split('\0').find((file) => isProtectedPath(file, protectedPaths));
+        if (touched !== undefined) {
+          return rejected(`el commit ${short} toca la ruta protegida ${touched}`);
+        }
+      }
+
+      // Desde aquí no se corta: un push a medias no se puede deshacer, así que termina.
+      if (aborted()) return { status: 'aborted' };
+      await this.assertHook();
+      const pushed = await this.tryGit([
+        // Barrera 2: el hook y sus listas se fijan en el comando; el repo no puede cambiarlos.
+        '-c',
+        `core.hooksPath=${this.hooksDir}`,
+        ...[base, ...forbidden].flatMap((name) => ['-c', `codemill.forbiddenbranch=${name}`]),
+        ...protectedPaths.flatMap((path) => ['-c', `codemill.protectedpath=${path}`]),
+        ...prefixes.flatMap((prefix) => ['-c', `codemill.forbiddenprefix=${prefix}`]),
+        '-C',
+        dir,
+        'push',
+        '--quiet',
+        // Nada que la configuración del host pueda sumar al push: ni tags ni submódulos.
+        '--no-follow-tags',
+        '--recurse-submodules=no',
+        '--no-signed',
+        '--',
+        'origin',
+        // Refspec explícito, sin `+` ni --force: el remoto solo acepta un avance rápido.
+        `${to}:refs/heads/${branch}`,
+      ]);
+      if (pushed.exitCode !== 0) {
+        return rejected(`git push falló (código ${pushed.exitCode}): ${tail(pushed.stderr, 3)}`);
+      }
+      this.log(`push de ${branch}: ${commits.length} commits (${to.slice(0, 10)})`);
+      return {
+        status: 'pushed',
+        branch,
+        from,
+        to,
+        commitCount: commits.length,
+        commits: commits.slice(0, MAX_EVENT_COMMITS),
+      };
+    } finally {
+      await this.tryGit(['-C', dir, 'update-ref', '-d', incoming]).catch(() => undefined);
+    }
+  }
+
+  /** El commit al que apunta una referencia, o `null` si no existe. */
+  private async resolve(dir: string, ref: string, signal?: AbortSignal): Promise<string | null> {
+    const result = await this.tryGit(
+      ['-C', dir, 'rev-parse', '--verify', '--quiet', `${ref}^{commit}`],
+      signal,
+    );
+    const sha = result.stdout.trim();
+    return result.exitCode === 0 && SHA.test(sha) ? sha : null;
+  }
+
+  private async git(action: string, args: string[], signal?: AbortSignal): Promise<void> {
+    const result = await this.tryGit(args, signal);
+    if (result.exitCode !== 0) throw new GitError(action, result);
+  }
+
+  /** Salida completa de un `git`. Si no cabe en el tope, falla: nunca decide con media lista. */
+  private async output(action: string, args: string[], signal?: AbortSignal): Promise<string> {
+    const read = { text: '', overflow: false };
+    const result = await this.tryGit(args, signal, (chunk) => {
+      if (read.text.length + chunk.length > MAX_OUTPUT_CHARS) read.overflow = true;
+      else read.text += chunk;
+    });
+    if (result.exitCode !== 0) throw new GitError(action, result);
+    if (read.overflow) {
+      throw new Error(`la salida de git ${action} es demasiado grande para revisarla`);
+    }
+    return read.text === '' ? result.stdout : read.text;
+  }
+
+  private tryGit(
+    args: string[],
+    signal?: AbortSignal,
+    onStdout?: (chunk: string) => void,
+  ): Promise<ProcessResult> {
+    return this.run(
       'git',
       [
         // Sin transportes que ejecuten comandos y sin preguntar credenciales por terminal.
@@ -101,20 +410,24 @@ export class RepoMirror implements RepoSource {
         'credential.interactive=false',
         ...args,
       ],
-      { timeoutMs: GIT_TIMEOUT_MS },
+      {
+        timeoutMs: GIT_TIMEOUT_MS,
+        ...(signal ? { signal } : {}),
+        ...(onStdout ? { onStdout } : {}),
+      },
     );
-    if (result.exitCode !== 0) {
-      const detail = result.stderr.trim().split('\n').slice(-2).join(' ');
-      throw new Error(`git ${action} falló (código ${result.exitCode}): ${detail}`);
-    }
   }
 }
 
-/** Para el driver falso: no hay repo que clonar. */
+/** Para el driver falso: no hay repo que clonar ni a dónde subir. */
 export class NoRepo implements RepoSource {
   constructor(private readonly rootDir: string) {}
 
-  use<T>(project: JobProject, fn: (repoDir: string) => Promise<T>): Promise<T> {
-    return fn(join(this.rootDir, project.name));
+  use<T>(job: RepoJob, fn: (repoDir: string) => Promise<T>): Promise<T> {
+    return fn(join(this.rootDir, job.project.name));
+  }
+
+  deliver(job: RepoJob): Promise<PushOutcome> {
+    return Promise.resolve({ status: 'unchanged', branch: job.workBranch ?? '' });
   }
 }

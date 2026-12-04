@@ -174,6 +174,43 @@ describe('restricciones de la base', () => {
       expect(await violatedConstraint(insert)).toBe('runs_slack_thread_complete');
     });
 
+    it('una ejecución lee por defecto; si escribe, necesita su branch con el prefijo', async () => {
+      const base = {
+        agentId,
+        agentVersionId,
+        projectId,
+        origin: 'panel' as const,
+        instruction: 'x',
+      };
+      const [reader] = await database.db.insert(runs).values(base).returning();
+      expect(reader).toMatchObject({ repoAccess: 'read', workBranch: null });
+
+      expect(
+        await violatedConstraint(database.db.insert(runs).values({ ...base, repoAccess: 'write' })),
+      ).toBe('runs_write_has_work_branch');
+      for (const workBranch of ['main', 'code-mill/', 'otro/code-mill/x']) {
+        expect(
+          await violatedConstraint(
+            database.db.insert(runs).values({ ...base, repoAccess: 'write', workBranch }),
+          ),
+        ).toBe('runs_work_branch_prefix');
+      }
+      const [writer] = await database.db
+        .insert(runs)
+        .values({ ...base, repoAccess: 'write', workBranch: 'code-mill/abc12345' })
+        .returning();
+      expect(writer?.workBranch).toBe('code-mill/abc12345');
+    });
+
+    it('un proyecto nuevo protege .github/ y no prohíbe nada más', async () => {
+      const [project] = await database.db.select().from(projects).where(eq(projects.id, projectId));
+      expect(project).toMatchObject({
+        forbiddenBranches: [],
+        protectedPaths: ['.github/'],
+        forbiddenCommitPrefixes: [],
+      });
+    });
+
     it('la versión registrada debe ser del agente registrado', async () => {
       const [other] = await database.db.insert(agents).values({ name: 'otro' }).returning();
       if (!other) throw new Error('no se creó el agente');

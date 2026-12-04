@@ -314,6 +314,30 @@ describe('lista, lanzar y relanzar', () => {
   });
 });
 
+describe('relanzar una ejecución que escribe', () => {
+  it('la nueva también escribe, en un branch propio', async () => {
+    const created = await operador.request({
+      method: 'POST',
+      url: '/api/runs',
+      payload: { agentId, projectId, instruction: 'Cambia algo', repoAccess: 'write' },
+    });
+    const original = created.json<{ run: { id: string; workBranch: string } }>().run;
+    expect(original.workBranch).toBe(`code-mill/${original.id.slice(0, 8)}`);
+    await operador.request({ method: 'POST', url: `/api/runs/${original.id}/cancel` });
+
+    const response = await operador.request({
+      method: 'POST',
+      url: `/api/runs/${original.id}/relaunch`,
+    });
+    expect(response.statusCode).toBe(201);
+    const run = response.json<{ run: { id: string; repoAccess: string; workBranch: string } }>()
+      .run;
+    expect(run.repoAccess).toBe('write');
+    expect(run.workBranch).toBe(`code-mill/${run.id.slice(0, 8)}`);
+    expect(run.workBranch).not.toBe(original.workBranch);
+  });
+});
+
 describe('ajustes', () => {
   it('solo admin los lee y los cambia; cada cambio queda auditado con antes y después', async () => {
     expect((await operador.request({ method: 'GET', url: '/api/settings' })).statusCode).toBe(403);

@@ -9,6 +9,8 @@ const run = {
   origin: 'slack',
   instruction: '¿Qué hace este repo?',
   status: 'queued',
+  repoAccess: 'read',
+  workBranch: null,
   slackChannelId: 'C0C9LQHURJS',
   slackThreadTs: '1796314019.000100',
   slackUserId: 'U123',

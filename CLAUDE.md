@@ -49,7 +49,7 @@ TypeScript se queda en 6.0.x: `typescript-eslint` todavía no soporta la 7. `pnp
 
 ## Reglas que el código debe respetar
 
-Las reglas 1 a 9 rigen hoy. Las 10 a 12 y los añadidos de la 0.1 a las anteriores están en la sección "Reglas" de `docs/arquitectura.md`; cada uno entra en vigor con la fase que lo implementa. Si una fase choca con una regla, no la relajes en silencio: dilo y propón cómo queda.
+Las reglas 1 a 9 rigen hoy, y desde la fase 12 también la 11 (push). Las 10 y 12 y los añadidos de la 0.1 a las anteriores están en la sección "Reglas" de `docs/arquitectura.md`; cada uno entra en vigor con la fase que lo implementa. Si una fase choca con una regla, no la relajes en silencio: dilo y propón cómo queda.
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
@@ -60,6 +60,7 @@ Las reglas 1 a 9 rigen hoy. Las 10 a 12 y los añadidos de la 0.1 a las anterior
 7. Los eventos de Slack se deduplican por `event_id` y se responde en el hilo de origen.
 8. Toda acción administrativa del panel queda en el registro de auditoría.
 9. Los motores corren con permisos omitidos (`--dangerously-skip-permissions` y equivalente en Codex) únicamente dentro del sandbox, nunca en el host.
+11. Solo el runner hace push, solo al branch `code-mill/…` de la ejecución, sin forzar y pasando las dos barreras. Nunca al branch base ni a los prohibidos. Las credenciales de git viven solo en el host del runner.
 
 ## Comandos
 
@@ -155,7 +156,7 @@ Los tres roles consultan; solo `admin` cambia. Las reglas compartidas entre serv
 
 Toda versión de skill nace en `saveSkill` (`apps/server/src/routes/skills.ts`); no insertes en `skill_versions` por otro camino. El zip de importación se lee en `apps/server/src/skills/archive.ts` y nunca se escribe a disco.
 
-Los valores de un proyecto (URL del repo, rama, hosts) acaban como argumentos de `git` y `sbx` en el runner: si relajas su validación en `core`, revisa que sigan sin poder leerse como opciones.
+Los valores de un proyecto (URL del repo, branches, rutas protegidas, prefijos de commit, hosts) acaban como argumentos de `git` y `sbx` en el runner: si relajas su validación en `core`, revisa que sigan sin poder leerse como opciones.
 
 En el panel, cada sección define sus subrutas con `<Routes>` dentro de su página (`apps/web/src/pages/`).
 
@@ -177,11 +178,24 @@ Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env
 
 ## Sandbox y motores
 
-`SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`, y `RepoMirror` (`apps/runner/src/repo-mirror.ts`) el único que invoca `git`. Los dos usan `spawnProcess`: sin shell y con argumentos en lista. Si agregas un argumento que venga de un proyecto, un agente o una ejecución, valídalo ahí mismo y ponlo después de `--` cuando el programa lo admita.
+`SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`, y `RepoMirror` (`apps/runner/src/repo-mirror.ts`) el único que invoca `git` y el único que hace push. Los dos usan `spawnProcess`: sin shell y con argumentos en lista. Si agregas un argumento que venga de un proyecto, un agente o una ejecución, valídalo ahí mismo y ponlo después de `--` cuando el programa lo admita.
 
 Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta de skills y conversión de su salida a los eventos comunes). Sus pruebas reproducen salidas reales grabadas en `src/fixtures/`; si un motor cambia de formato, graba una salida nueva en vez de editar la existente. Un evento `error` suelto de Codex ("Reconnecting…") no es un fallo: solo lo son `turn.failed` o un código de salida distinto de cero. El modelo `default` significa "no pasar `--model`".
 
 `pnpm test:sbx` no corre con `pnpm test`: crea sandboxes y usa las credenciales de los motores del host. Después de tocar el driver, los adaptadores o `job.ts`, córrela y comprueba con `sbx ls` que no quede ningún sandbox `cm-`. El runner compilado (`apps/runner/dist`) no se actualiza solo: `pnpm build` antes de probarlo con `node`.
+
+## Branches y push
+
+Las reglas de nombres y listas están en `packages/core/src/branches.ts`. Una ejecución escribe solo si `runs.repo_access` es `write`; su branch (`runs.work_branch`, siempre `code-mill/<id>`) se fija en `createRun`.
+
+El push tiene dos barreras que no comparten código, y un cambio en una se repite en la otra:
+
+- **Barrera 1**, `RepoMirror.deliver`: trae el branch del sandbox a `refs/cm-incoming/<ejecución>`, lo revisa y lo sube por su hash. Nunca agregues `--force`, un `+` en el refspec ni un push sin refspec.
+- **Barrera 2**, `apps/runner/hooks/pre-push` (`sh`): se fija con `-c core.hooksPath=` y recibe las listas del proyecto como `-c codemill.*=`. Debe seguir siendo ejecutable: sin él, el runner no hace push.
+
+"Commits nuevos" son los que no están en `refs/remotes/origin/*`; no uses `--remotes` a secas, porque `sbx` deja en el espejo referencias del sandbox. Las pruebas de `apps/runner/src/repo-mirror.test.ts` usan `git` real: cada rechazo de la barrera 1 se prueba con un hook que lo deja pasar todo, y cada uno de la barrera 2 con `git push` directo.
+
+`runJob` llama a `deliver` con el sandbox todavía vivo. Un `git push` que ya empezó no se corta al cancelar; todo lo anterior sí.
 
 ## Ejecuciones en el panel
 

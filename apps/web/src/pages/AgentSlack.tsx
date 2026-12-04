@@ -4,9 +4,9 @@ import {
   type SlackConnection,
 } from '@code-mill/core';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
 import { Link } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
+import { CopyButton } from '../CopyButton.js';
 import { Icon } from '../icons.js';
 
 const STATE_LABELS: Record<SlackConnection['state'], { label: string; badge: string }> = {
@@ -75,7 +75,6 @@ export function SlackStatus({ agentId }: { agentId: string }) {
 /** Pasos para crear la app de Slack de un agente y conectarla. */
 export function SlackAssistant({ agentName }: { agentName: string }) {
   const manifest = JSON.stringify(buildSlackManifest(agentName), null, 2);
-  const [copied, setCopied] = useState(false);
   return (
     <details className="card stack" open>
       <summary>
@@ -88,21 +87,7 @@ export function SlackAssistant({ agentName }: { agentName: string }) {
           pega este manifiesto en la pestaña JSON. Si la app ya existe, pégalo en su página{' '}
           <em>App Manifest</em> y reinstálala cuando Slack lo pida:
           <pre className="event-text mono">{manifest}</pre>
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              void navigator.clipboard.writeText(manifest).then(() => {
-                // El aviso dura un momento y el botón vuelve a servir para copiar otra vez.
-                setCopied(true);
-                window.setTimeout(() => {
-                  setCopied(false);
-                }, 2000);
-              });
-            }}
-          >
-            {copied ? 'Copiado ✓' : 'Copiar manifiesto'}
-          </button>
+          <CopyButton text={manifest} label="Copiar manifiesto" />
         </li>
         <li>
           En <em>Basic Information → App-Level Tokens</em> genera un token con el permiso{' '}

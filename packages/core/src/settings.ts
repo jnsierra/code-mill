@@ -13,7 +13,10 @@ export const settingsSchema = z.object({
 export type Settings = z.infer<typeof settingsSchema>;
 export type SettingKey = keyof Settings;
 
-/** Valores con los que arranca una base nueva. 4 es lo que la fase 0 midió para el Mac de 32 GB. */
+/**
+ * Valores con los que arranca una base nueva. 4 es lo que se midió para el Mac de 32 GB (ver
+ * "Capacidad medida" en `docs/arquitectura.md`).
+ */
 export const DEFAULT_SETTINGS: Settings = {
   max_concurrent_runs: 4,
   paused: false,

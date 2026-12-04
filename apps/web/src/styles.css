@@ -1445,6 +1445,19 @@ details.card > summary {
   font-size: var(--fs-body);
 }
 
+.branch-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-4);
+  padding: 10px var(--s-4);
+}
+
+.branch-strip .mono {
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+}
+
 .run-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 280px;

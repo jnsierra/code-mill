@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { repoAccessSchema } from './branches.js';
 import { runOriginSchema } from './enums.js';
 import { runStatusSchema } from './run-status.js';
 import { runSummarySchema, runnerSummarySchema } from './runner-protocol.js';
@@ -13,6 +14,8 @@ export const launchRunRequestSchema = z.object({
   projectId: z.uuid(),
   instruction: z.string().trim().min(1, 'Escribe la instrucción').max(20_000),
   origin: z.enum(['panel', 'api']).default('api'),
+  /** `write`: la ejecución trabaja en un branch `code-mill/<id>` nuevo y el runner lo sube. */
+  repoAccess: repoAccessSchema.default('read'),
 });
 export type LaunchRunRequest = z.input<typeof launchRunRequestSchema>;
 

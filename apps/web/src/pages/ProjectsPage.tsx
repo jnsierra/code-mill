@@ -1,5 +1,7 @@
 import {
+  DEFAULT_PROTECTED_PATHS,
   ENGINES,
+  WORK_BRANCH_PREFIX,
   projectDetailResponseSchema,
   projectListResponseSchema,
   type CreateProjectRequest,
@@ -64,7 +66,7 @@ function ProjectList() {
               <tr>
                 <th>Nombre</th>
                 <th>Repo</th>
-                <th>Rama</th>
+                <th>Branch base</th>
                 <th>Motor</th>
                 <th>Canales</th>
                 <th>Usuarios</th>
@@ -103,6 +105,9 @@ interface FormValues {
   defaultBranch: string;
   defaultEngine: Engine;
   hosts: string;
+  forbiddenBranches: string;
+  protectedPaths: string;
+  forbiddenCommitPrefixes: string;
 }
 
 const EMPTY: FormValues = {
@@ -111,7 +116,18 @@ const EMPTY: FormValues = {
   defaultBranch: 'main',
   defaultEngine: 'claude',
   hosts: '',
+  forbiddenBranches: '',
+  protectedPaths: DEFAULT_PROTECTED_PATHS.join('\n'),
+  forbiddenCommitPrefixes: '',
 };
+
+/** Una entrada por línea, sin las vacías. */
+function lines(text: string): string[] {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+}
 
 function toRequest(values: FormValues): CreateProjectRequest {
   return {
@@ -123,6 +139,9 @@ function toRequest(values: FormValues): CreateProjectRequest {
       .split(/[\n,]/)
       .map((host) => host.trim())
       .filter((host) => host !== ''),
+    forbiddenBranches: lines(values.forbiddenBranches),
+    protectedPaths: lines(values.protectedPaths),
+    forbiddenCommitPrefixes: lines(values.forbiddenCommitPrefixes),
   };
 }
 
@@ -184,7 +203,7 @@ function ProjectForm(props: {
             />
           </label>
           <label>
-            Rama por defecto
+            Branch base
             <input
               required
               className="mono"
@@ -193,6 +212,9 @@ function ProjectForm(props: {
                 set('defaultBranch')(event.target.value);
               }}
             />
+            <small className="muted">
+              De él nace el branch de cada requerimiento. El runner nunca sube a este branch.
+            </small>
           </label>
         </div>
         <label>
@@ -208,6 +230,59 @@ function ProjectForm(props: {
           />
           <small className="muted">
             Un host por línea. El sandbox solo alcanza a estos y al proveedor de su motor.
+          </small>
+        </label>
+        <h2>Push del runner</h2>
+        <p className="muted">
+          Una ejecución marcada «escribe» sube su trabajo a un branch{' '}
+          <span className="mono">{WORK_BRANCH_PREFIX}&lt;id&gt;</span> y a ningún otro. Estas listas
+          acotan además qué puede llevar ese push.
+        </p>
+        <div className="grid-2">
+          <label>
+            Branches prohibidos
+            <textarea
+              className="mono"
+              rows={3}
+              placeholder={'release\nproduccion'}
+              value={values.forbiddenBranches}
+              onChange={(event) => {
+                set('forbiddenBranches')(event.target.value);
+              }}
+            />
+            <small className="muted">
+              Uno por línea. El runner no sube a ellos, igual que al branch base.
+            </small>
+          </label>
+          <label>
+            Rutas protegidas
+            <textarea
+              className="mono"
+              rows={3}
+              placeholder={'.github/'}
+              value={values.protectedPaths}
+              onChange={(event) => {
+                set('protectedPaths')(event.target.value);
+              }}
+            />
+            <small className="muted">
+              Una por línea, relativas al repo. Un push con un commit que las toque se rechaza.
+            </small>
+          </label>
+        </div>
+        <label>
+          Prefijos de commit prohibidos
+          <textarea
+            className="mono"
+            rows={2}
+            placeholder={'[skip ci]\nrelease:'}
+            value={values.forbiddenCommitPrefixes}
+            onChange={(event) => {
+              set('forbiddenCommitPrefixes')(event.target.value);
+            }}
+          />
+          <small className="muted">
+            Uno por línea. Un push con un commit cuyo asunto empiece así se rechaza.
           </small>
         </label>
         {!props.disabled && (
@@ -335,6 +410,9 @@ function ProjectDetail() {
                     defaultBranch: project.defaultBranch,
                     defaultEngine: project.defaultEngine,
                     hosts: project.allowedNetworkHosts.join('\n'),
+                    forbiddenBranches: project.forbiddenBranches.join('\n'),
+                    protectedPaths: project.protectedPaths.join('\n'),
+                    forbiddenCommitPrefixes: project.forbiddenCommitPrefixes.join('\n'),
                   }}
                   disabled={!canEdit}
                   pending={update.isPending}

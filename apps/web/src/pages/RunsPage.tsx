@@ -1,9 +1,11 @@
 import {
   RUN_ORIGINS,
   RUN_STATUSES,
+  WORK_BRANCH_PREFIX,
   agentListResponseSchema,
   isTerminalRunStatus,
   projectListResponseSchema,
+  pushEventPayloadSchema,
   runDetailResponseSchema,
   runListResponseSchema,
   runResponseSchema,
@@ -15,6 +17,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
+import { CopyButton } from '../CopyButton.js';
 import { Icon, type IconName } from '../icons.js';
 import { formatBytes, formatDate } from '../lib/files.js';
 import { useRunStream, type StreamState } from '../lib/run-stream.js';
@@ -322,6 +325,7 @@ function NewRun() {
   const [agentId, setAgentId] = useState('');
   const [projectId, setProjectId] = useState('');
   const [instruction, setInstruction] = useState('');
+  const [writes, setWrites] = useState(false);
   const launch = useMutation({
     mutationFn: () =>
       apiRequest('/api/runs', {
@@ -331,6 +335,7 @@ function NewRun() {
           projectId: projectId || activeProjects[0]?.id,
           instruction,
           origin: 'panel',
+          repoAccess: writes ? 'write' : 'read',
         },
         schema: runResponseSchema,
       }),
@@ -400,6 +405,23 @@ function NewRun() {
             }}
           />
         </label>
+        <div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={writes}
+              onChange={(event) => {
+                setWrites(event.target.checked);
+              }}
+            />
+            <span>Escribe en un branch</span>
+          </label>
+          <small className="muted">
+            Al terminar, el runner sube los commits del agente a un branch{' '}
+            <span className="mono">{WORK_BRANCH_PREFIX}&lt;id&gt;</span> nuevo. Sin marcar, la
+            ejecución solo lee: lo que cambie se pierde con el sandbox.
+          </small>
+        </div>
         <p className="muted">
           Se usa la versión vigente del agente y de sus skills. La instrucción viaja al agente como
           un dato dentro de su prompt.
@@ -549,6 +571,18 @@ function RunDetail({ id }: { id: string }) {
           <div className="value text">{formatDate(run.createdAt)}</div>
         </div>
       </div>
+
+      {run.workBranch !== null && (
+        <div className="card branch-strip">
+          <div>
+            <div className="label-caps">
+              {run.repoAccess === 'write' ? 'Branch en el que escribe' : 'Branch que lee'}
+            </div>
+            <div className="mono">{run.workBranch}</div>
+          </div>
+          <CopyButton text={run.workBranch} label="Copiar branch" />
+        </div>
+      )}
 
       <div className="card stack">
         <h2>Pedido</h2>
@@ -724,6 +758,42 @@ function EventBody({ event }: { event: RunEventView }) {
       );
     case 'error':
       return <p className="bad-text">{text(payload.message)}</p>;
+    case 'push': {
+      const push = pushEventPayloadSchema.safeParse(payload);
+      if (!push.success) return <p className="muted">{text(payload)}</p>;
+      if (push.data.status === 'rejected') {
+        return (
+          <p className="bad-text">
+            Push a <span className="mono">{push.data.branch}</span> rechazado: {push.data.reason}
+          </p>
+        );
+      }
+      if (push.data.status === 'unchanged') {
+        return (
+          <p className="muted">
+            Sin commits nuevos en <span className="mono">{push.data.branch}</span>: no se subió
+            nada.
+          </p>
+        );
+      }
+      return (
+        <details>
+          <summary>
+            <strong>
+              {push.data.commitCount} {push.data.commitCount === 1 ? 'commit' : 'commits'}
+            </strong>{' '}
+            <span className="muted">
+              en <span className="mono">{push.data.branch}</span>
+            </span>
+          </summary>
+          <pre className="event-text mono">
+            {push.data.commits
+              .map((commit) => `${commit.sha.slice(0, 10)} ${commit.subject}`)
+              .join('\n')}
+          </pre>
+        </details>
+      );
+    }
     case 'usage':
       return (
         <p className="muted">
@@ -756,6 +826,7 @@ const EVENT_KINDS: Record<string, { label: string; icon: IconName; tone: string 
   result: { label: 'Respuesta', icon: 'check', tone: 'result' },
   error: { label: 'Error', icon: 'x-circle', tone: 'error' },
   usage: { label: 'Uso', icon: 'clock', tone: '' },
+  push: { label: 'Push', icon: 'proyectos', tone: '' },
 };
 
 export function Timeline(props: {

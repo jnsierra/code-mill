@@ -7,6 +7,13 @@ import {
   skillSchema,
   userSchema,
 } from './entities.js';
+import {
+  DEFAULT_PROTECTED_PATHS,
+  forbiddenBranchesSchema,
+  forbiddenCommitPrefixesSchema,
+  projectBranchSchema,
+  protectedPathsSchema,
+} from './branches.js';
 import { engineSchema, userRoleSchema } from './enums.js';
 
 /*
@@ -109,15 +116,6 @@ export const projectRepoUrlSchema = z
     'Usa una URL https://, ssh:// o git@host:ruta',
   );
 
-export const projectBranchSchema = z
-  .string()
-  .trim()
-  .max(200)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._/-]*$/, 'Nombre de rama inválido')
-  .refine((value) => !value.includes('..') && !value.endsWith('/') && !value.endsWith('.lock'), {
-    error: 'Nombre de rama inválido',
-  });
-
 /** Host de red, con comodín inicial y puerto opcionales: `api.example.com`, `*.example.com:443`. */
 export const networkHostSchema = z
   .string()
@@ -135,6 +133,12 @@ export const createProjectRequestSchema = z.object({
   defaultBranch: projectBranchSchema.default('main'),
   defaultEngine: engineSchema.default('claude'),
   allowedNetworkHosts: z.array(networkHostSchema).max(100).default([]),
+  /** Branches a los que el runner nunca sube, además del branch base. */
+  forbiddenBranches: forbiddenBranchesSchema.default([]),
+  /** Rutas que un commit subido por el runner no puede tocar. */
+  protectedPaths: protectedPathsSchema.default([...DEFAULT_PROTECTED_PATHS]),
+  /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
+  forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema.default([]),
 });
 export type CreateProjectRequest = z.input<typeof createProjectRequestSchema>;
 
@@ -145,6 +149,9 @@ export const updateProjectRequestSchema = z
     defaultBranch: projectBranchSchema,
     defaultEngine: engineSchema,
     allowedNetworkHosts: z.array(networkHostSchema).max(100),
+    forbiddenBranches: forbiddenBranchesSchema,
+    protectedPaths: protectedPathsSchema,
+    forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema,
     active: z.boolean(),
   })
   .partial()

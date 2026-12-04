@@ -51,7 +51,7 @@ export const sessions = pgTable(
 export const secrets = pgTable('secrets', {
   id: primaryId(),
   name: text('name').notNull().unique(),
-  /** Valor cifrado. El formato (AES-256-GCM) lo define la fase 5. */
+  /** Valor cifrado con AES-256-GCM; el formato está en `apps/server/src/secrets/crypto.ts`. */
   encryptedValue: bytea('encrypted_value').notNull(),
   /** Últimos caracteres del valor en claro, para reconocerlo en el panel. */
   hint: text('hint').notNull().default(''),

@@ -12,10 +12,11 @@ const log = (message: string) => {
 };
 
 const reposDir = join(config.workDir, 'repos');
+const mirror = new RepoMirror(reposDir, undefined, log);
 const runner = new Runner({
   controlPlane: new HttpControlPlane(config.baseUrl, config.token),
   ...(config.driver === 'sbx'
-    ? { driver: new SbxDriver(), repos: new RepoMirror(reposDir, undefined, log) }
+    ? { driver: new SbxDriver(), repos: mirror }
     : {
         driver: new FakeSandboxDriver({ script: fakeEngineScript(config.fakeSeconds) }),
         repos: new NoRepo(reposDir),
@@ -49,6 +50,8 @@ process.on('SIGINT', () => {
 });
 
 try {
+  // Sin el hook de la barrera 2 el runner no arranca: git se saltaría en silencio un hook ausente.
+  if (config.driver === 'sbx') await mirror.assertHook();
   await runner.start();
   log(`runner en marcha contra ${config.baseUrl}`);
 } catch (error) {

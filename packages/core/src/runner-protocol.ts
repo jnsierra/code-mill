@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema, runnerDriverSchema, type RunnerDriver } from './enums.js';
 import { runStatusSchema } from './run-status.js';
 
@@ -24,6 +25,7 @@ export const MAX_RUN_ATTEMPTS = 3;
  * - `status`: cambio de estado, lo escribe el plano de control.
  * - `log`: línea de texto del sandbox o del runner.
  * - `message`, `tool_use`, `tool_result`, `result`, `error`, `usage`: lo que hace el motor.
+ * - `push`: resultado de subir el branch de una ejecución que escribe (`pushEventPayloadSchema`).
  */
 export const RUN_EVENT_TYPES = [
   'status',
@@ -34,6 +36,7 @@ export const RUN_EVENT_TYPES = [
   'result',
   'error',
   'usage',
+  'push',
 ] as const;
 export const runEventTypeSchema = z.enum(RUN_EVENT_TYPES);
 export type RunEventType = z.infer<typeof runEventTypeSchema>;
@@ -78,9 +81,17 @@ export const runnerJobSchema = z.object({
   project: z.object({
     name: z.string(),
     repoUrl: z.string(),
+    /** Branch base. */
     defaultBranch: z.string(),
     allowedNetworkHosts: z.array(z.string()),
+    forbiddenBranches: z.array(z.string()),
+    protectedPaths: z.array(z.string()),
+    forbiddenCommitPrefixes: z.array(z.string()),
   }),
+  /** `write`: al terminar el motor, el runner trae el branch del sandbox y lo sube. */
+  repoAccess: repoAccessSchema,
+  /** Branch sobre el que se prepara el repo. `null`: el branch base. Obligatorio con `write`. */
+  workBranch: z.string().nullable(),
   agentName: z.string(),
   engine: engineSchema,
   model: z.string(),
@@ -165,6 +176,8 @@ export const runSummarySchema = z.object({
   model: z.string(),
   projectId: z.uuid(),
   projectName: z.string(),
+  repoAccess: repoAccessSchema,
+  workBranch: z.string().nullable(),
   runnerName: z.string().nullable(),
   requestedByEmail: z.string().nullable(),
   attempt: z.number().int(),

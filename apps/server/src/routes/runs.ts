@@ -44,6 +44,8 @@ const summaryColumns = {
   model: agentVersions.model,
   projectId: runs.projectId,
   projectName: projects.name,
+  repoAccess: runs.repoAccess,
+  workBranch: runs.workBranch,
   runnerName: runners.name,
   requestedByEmail: users.email,
   attempt: runs.attempt,
@@ -126,7 +128,8 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
   });
 
   // Relanzar: otra ejecución con el mismo agente, proyecto e instrucción. Toma la versión
-  // vigente del agente, no la de la ejecución original.
+  // vigente del agente, no la de la ejecución original. Si la original escribía, la nueva
+  // también, en un branch propio: es otro requerimiento.
   app.post('/api/runs/:id/relaunch', { config: { access: 'operador' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
@@ -136,6 +139,10 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
       agentId: original.agentId,
       projectId: original.projectId,
       instruction: original.instruction,
+      repoAccess: original.repoAccess,
+      ...(original.repoAccess === 'read' && original.workBranch !== null
+        ? { workBranch: original.workBranch }
+        : {}),
       origin: 'panel',
       requestedByUserId: actor.id,
       relaunchOf: original.id,

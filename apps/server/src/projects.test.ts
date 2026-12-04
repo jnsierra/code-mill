@@ -115,6 +115,78 @@ describe('proyectos', () => {
   });
 
   it.each([
+    ['branch prohibido que parece opción', { forbiddenBranches: ['--delete'] }],
+    ['ruta protegida absoluta', { protectedPaths: ['/etc'] }],
+    ['ruta protegida que sale del repo', { protectedPaths: ['../otro'] }],
+    ['ruta protegida con patrón', { protectedPaths: ['*.yml'] }],
+    ['prefijo de commit con salto de línea', { forbiddenCommitPrefixes: ['a\nb'] }],
+  ])('rechaza %s, al crear y al editar', async (_name, overrides) => {
+    const created = await admin.request({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { ...valid(), ...overrides },
+    });
+    expect(created.statusCode, created.body).toBe(400);
+
+    const project = await createProject();
+    const edited = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: overrides,
+    });
+    expect(edited.statusCode, edited.body).toBe(400);
+  });
+
+  it('nace con .github/ protegida; las barreras del push se editan y se auditan', async () => {
+    const project = await createProject();
+    const before = projectDetailResponseSchema.parse(
+      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+    );
+    expect(before.project).toMatchObject({
+      forbiddenBranches: [],
+      protectedPaths: ['.github/'],
+      forbiddenCommitPrefixes: [],
+    });
+
+    const changes = {
+      forbiddenBranches: ['release', 'produccion'],
+      protectedPaths: ['.github/', 'deploy'],
+      forbiddenCommitPrefixes: ['[skip ci]', 'release:'],
+    };
+    const denied = await operador.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: changes,
+    });
+    expect(denied.statusCode).toBe(403);
+    const edited = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: changes,
+    });
+    expect(edited.statusCode, edited.body).toBe(200);
+    expect(projectDetailResponseSchema.parse(edited.json()).project).toMatchObject(changes);
+
+    const entries = await audit(project.id);
+    expect(entries.map((entry) => entry.action)).toEqual(['project.create', 'project.update']);
+    expect(entries[1]?.details).toMatchObject({
+      changes: {
+        forbiddenBranches: { from: [], to: ['release', 'produccion'] },
+        protectedPaths: { from: ['.github/'], to: ['.github/', 'deploy'] },
+        forbiddenCommitPrefixes: { from: [], to: ['[skip ci]', 'release:'] },
+      },
+    });
+
+    // Quitar la protección por defecto es una decisión explícita del administrador.
+    const cleared = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: { protectedPaths: [] },
+    });
+    expect(projectDetailResponseSchema.parse(cleared.json()).project.protectedPaths).toEqual([]);
+  });
+
+  it.each([
     'https://github.com/org/repo.git',
     'ssh://git@github.com/org/repo.git',
     'git@github.com:org/repo.git',

@@ -1,0 +1,123 @@
+#!/bin/sh
+# Barrera 2 del push de code-mill (regla 11 de docs/arquitectura.md).
+#
+# El runner fija esta carpeta con `-c core.hooksPath=` en el propio comando `git push`, así que
+# ni el repo ni su configuración pueden cambiar de hook. No comparte código con la barrera 1
+# (apps/runner/src/repo-mirror.ts): cada una rechaza por su cuenta.
+#
+# Rechaza:
+#   - todo destino que no sea refs/heads/code-mill/<algo>;
+#   - el branch base y los prohibidos (codemill.forbiddenbranch);
+#   - los borrados;
+#   - lo que no sea avance rápido sobre lo que hay en el remoto (también con --force);
+#   - commits nuevos que tocan una ruta protegida (codemill.protectedpath);
+#   - commits nuevos cuyo asunto empieza con un prefijo prohibido (codemill.forbiddenprefix).
+#
+# Las tres listas llegan como `-c codemill.<clave>=<valor>` en el mismo comando. "Commits
+# nuevos" son los que no están en ningún branch de origin (refs/remotes/origin/*).
+#
+# git llama al hook con el nombre y la URL del remoto, y le pasa por la entrada una línea por
+# referencia: <ref local> <sha local> <ref remota> <sha remoto>. Cualquier fallo rechaza.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+PREFIX='refs/heads/code-mill/'
+MAX_COMMITS=500
+
+reject() {
+  echo "code-mill pre-push: rechazado: $1" >&2
+  exit 1
+}
+
+is_zero() {
+  case "$1" in
+    *[!0]*) return 1 ;;
+    '') return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+lower() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+# Dentro del bucle ningún git debe leer la entrada del hook.
+g() {
+  git "$@" </dev/null
+}
+
+updates=$(cat)
+
+forbidden_branches=$(g config --get-all codemill.forbiddenbranch || true)
+protected_paths=$(g config --get-all codemill.protectedpath || true)
+forbidden_prefixes=$(g config --get-all codemill.forbiddenprefix || true)
+
+while read -r local_ref local_sha remote_ref remote_sha extra; do
+  [ -n "$local_ref" ] || continue
+  [ -z "$extra" ] || reject "línea inesperada de git"
+  [ -n "$remote_sha" ] || reject "línea incompleta de git"
+
+  case "$remote_ref" in
+    "$PREFIX"?*) ;;
+    *) reject "$remote_ref no es un branch code-mill/" ;;
+  esac
+
+  branch=${remote_ref#refs/heads/}
+  while IFS= read -r forbidden; do
+    [ -n "$forbidden" ] || continue
+    [ "$branch" != "$forbidden" ] || reject "$branch es el branch base o un branch prohibido"
+  done <<EOF
+$forbidden_branches
+EOF
+
+  if is_zero "$local_sha"; then
+    reject "no se borran branches ($remote_ref)"
+  fi
+  g cat-file -e "$local_sha^{commit}" 2>/dev/null || reject "$local_sha no es un commit"
+
+  if ! is_zero "$remote_sha"; then
+    g cat-file -e "$remote_sha^{commit}" 2>/dev/null ||
+      reject "no se conoce el commit del remoto ($remote_sha): no se puede comprobar el avance rápido"
+    g merge-base --is-ancestor "$remote_sha" "$local_sha" ||
+      reject "no es un avance rápido sobre $remote_ref"
+  fi
+
+  commits=$(g rev-list "$local_sha" --not --remotes=origin) || reject "no se pudieron listar los commits"
+  count=0
+  for commit in $commits; do
+    count=$((count + 1))
+    [ "$count" -le "$MAX_COMMITS" ] || reject "más de $MAX_COMMITS commits nuevos"
+
+    subject=$(g rev-list --no-walk --no-commit-header --format=%s "$commit") || reject "no se pudo leer el commit $commit"
+    subject=$(lower "$subject" | sed 's/^[[:space:]]*//')
+    while IFS= read -r prefix; do
+      [ -n "$prefix" ] || continue
+      prefix_lower=$(lower "$prefix")
+      case "$subject" in
+        "$prefix_lower"*) reject "el asunto del commit $commit empieza con \"$prefix\"" ;;
+      esac
+    done <<EOF
+$forbidden_prefixes
+EOF
+
+    while IFS= read -r path; do
+      [ -n "$path" ] || continue
+      # Solo llegan rutas ya validadas por el runner; aquí se descarta lo que git leería como patrón.
+      case "$path" in
+        *[!A-Za-z0-9._/-]* | /* | -*) reject "ruta protegida inválida: $path" ;;
+      esac
+      path=${path%/}
+      touched=$(g diff-tree -r --root -c --no-renames --no-commit-id --name-only "$commit" -- ":(icase)$path") ||
+        reject "no se pudo revisar el commit $commit"
+      [ -z "$touched" ] || reject "el commit $commit toca la ruta protegida $path"
+    done <<EOF
+$protected_paths
+EOF
+  done
+done <<EOF
+$updates
+EOF
+
+exit 0

@@ -3,7 +3,8 @@ import { schema } from '@code-mill/db';
 import { asc, eq } from 'drizzle-orm';
 import type { LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { recoverLostRuns } from './runs/service.js';
+import { HttpError } from './http-error.js';
+import { createRun as createRunDirect, recoverLostRuns } from './runs/service.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
 const { auditLog, runEvents, runSkills, runners, runs, settings, skillVersions } = schema;
@@ -238,6 +239,162 @@ describe('crear una ejecución', () => {
       payload: { agentId, projectId: '00000000-0000-4000-8000-000000000000', instruction: 'x' },
     });
     expect(missing.statusCode).toBe(400);
+  });
+});
+
+describe('ejecuciones que escriben', () => {
+  async function launchWriter(instruction = 'Cambia el README'): Promise<string> {
+    const response = await operador.request({
+      method: 'POST',
+      url: '/api/runs',
+      payload: { agentId, projectId, instruction, repoAccess: 'write' },
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    return response.json<{ run: { id: string } }>().run.id;
+  }
+
+  it('nace con su branch code-mill/<id corto>, se ve en el panel y queda en la auditoría', async () => {
+    const id = await launchWriter();
+    const branch = `code-mill/${id.slice(0, 8)}`;
+    expect(await statusOf(id)).toMatchObject({ repoAccess: 'write', workBranch: branch });
+
+    const detail = await lector.request({ method: 'GET', url: `/api/runs/${id}` });
+    expect(detail.json<{ run: object }>().run).toMatchObject({
+      repoAccess: 'write',
+      workBranch: branch,
+    });
+    const [audit] = await ctx.database.db.select().from(auditLog).where(eq(auditLog.entityId, id));
+    expect(audit?.details).toMatchObject({ repoAccess: 'write', workBranch: branch });
+  });
+
+  it('por defecto una ejecución solo lee y no tiene branch', async () => {
+    const id = await createRun();
+    expect(await statusOf(id)).toMatchObject({ repoAccess: 'read', workBranch: null });
+    const job = await (await createRunner()).claim();
+    expect(job).toMatchObject({ runId: id, repoAccess: 'read', workBranch: null });
+    expect(job?.prompt).not.toContain('code-mill/');
+  });
+
+  it('el lector no puede lanzarla y un valor desconocido se rechaza', async () => {
+    const payload = { agentId, projectId, instruction: 'x', repoAccess: 'write' };
+    expect((await lector.request({ method: 'POST', url: '/api/runs', payload })).statusCode).toBe(
+      403,
+    );
+    const invalid = await operador.request({
+      method: 'POST',
+      url: '/api/runs',
+      payload: { ...payload, repoAccess: 'force' },
+    });
+    expect(invalid.statusCode).toBe(400);
+  });
+
+  it('el trabajo del runner lleva el branch, el aviso en el prompt y las barreras vigentes', async () => {
+    const id = await launchWriter();
+    // Las barreras se leen al reclamar: valen las del proyecto en ese momento.
+    const edited = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      payload: {
+        forbiddenBranches: ['release'],
+        protectedPaths: ['.github/', 'deploy'],
+        forbiddenCommitPrefixes: ['[skip ci]'],
+      },
+    });
+    expect(edited.statusCode).toBe(200);
+
+    const job = await (await createRunner()).claim();
+    const branch = `code-mill/${id.slice(0, 8)}`;
+    expect(job).toMatchObject({
+      runId: id,
+      repoAccess: 'write',
+      workBranch: branch,
+      project: {
+        defaultBranch: 'main',
+        forbiddenBranches: ['release'],
+        protectedPaths: ['.github/', 'deploy'],
+        forbiddenCommitPrefixes: ['[skip ci]'],
+      },
+    });
+    expect(job?.prompt).toContain(`se entregan en el branch ${branch}`);
+    expect(job?.prompt.endsWith('<pedido>\nCambia el README\n</pedido>')).toBe(true);
+
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      payload: { forbiddenBranches: [], protectedPaths: ['.github/'], forbiddenCommitPrefixes: [] },
+    });
+  });
+
+  it('el resultado del push queda como evento; un push rechazado la deja fallida con el motivo', async () => {
+    const id = await launchWriter();
+    const branch = `code-mill/${id.slice(0, 8)}`;
+    const runner = await createRunner();
+    await runner.claim();
+    await runner.call(`runs/${id}/started`);
+    const rejected = {
+      status: 'rejected',
+      branch,
+      reason: 'el commit 0123456789 toca la ruta protegida .github/workflows/ci.yml',
+    };
+    const sent = await runner.call(`runs/${id}/events`, {
+      firstIndex: 0,
+      events: [{ type: 'push', payload: rejected }],
+    });
+    expect(sent.statusCode, sent.body).toBe(200);
+    const finished = await runner.call(`runs/${id}/finish`, {
+      status: 'failed',
+      error: `Push rechazado: ${rejected.reason}`,
+    });
+    expect(finished.statusCode, finished.body).toBe(200);
+
+    expect(await statusOf(id)).toMatchObject({
+      status: 'failed',
+      error: `Push rechazado: ${rejected.reason}`,
+    });
+    const events = await eventsOf(id);
+    expect(events.find((event) => event.type === 'push')?.payload).toEqual(rejected);
+  });
+
+  it('con un branch dado se usa ese; nunca el base, un prohibido ni uno sin el prefijo', async () => {
+    const base = {
+      agentId,
+      projectId,
+      instruction: 'x',
+      origin: 'api' as const,
+      requestedByUserId: null,
+    };
+    const writer = await createRunDirect(ctx.database.db, {
+      ...base,
+      repoAccess: 'write',
+      workBranch: 'code-mill/req-7',
+    });
+    expect(writer).toMatchObject({ repoAccess: 'write', workBranch: 'code-mill/req-7' });
+    // Otra ejecución puede leer ese branch sin escribirlo.
+    const reader = await createRunDirect(ctx.database.db, {
+      ...base,
+      workBranch: 'code-mill/req-7',
+    });
+    expect(reader).toMatchObject({ repoAccess: 'read', workBranch: 'code-mill/req-7' });
+
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      payload: { forbiddenBranches: ['code-mill/no'] },
+    });
+    for (const workBranch of ['main', 'feature/x', '--force', 'code-mill/no']) {
+      const attempt = createRunDirect(ctx.database.db, {
+        ...base,
+        repoAccess: 'write',
+        workBranch,
+      });
+      await expect(attempt, workBranch).rejects.toBeInstanceOf(HttpError);
+      await expect(attempt).rejects.toMatchObject({ statusCode: 400 });
+    }
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      payload: { forbiddenBranches: [] },
+    });
   });
 });
 

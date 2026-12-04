@@ -7,10 +7,26 @@ export const projects = pgTable('projects', {
   id: primaryId(),
   name: text('name').notNull().unique(),
   repoUrl: text('repo_url').notNull(),
+  /** Branch base: de él nace el branch de cada requerimiento y a él nunca sube el runner. */
   defaultBranch: text('default_branch').notNull().default('main'),
   defaultEngine: engineEnum('default_engine').notNull().default('claude'),
   /** Hosts que el sandbox puede alcanzar además del proveedor de su motor. */
   allowedNetworkHosts: text('allowed_network_hosts')
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  /** Branches a los que el runner nunca sube, además del branch base. */
+  forbiddenBranches: text('forbidden_branches')
+    .array()
+    .notNull()
+    .default(sql`'{}'::text[]`),
+  /** Rutas que un commit subido por el runner no puede tocar. */
+  protectedPaths: text('protected_paths')
+    .array()
+    .notNull()
+    .default(sql`'{.github/}'::text[]`),
+  /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
+  forbiddenCommitPrefixes: text('forbidden_commit_prefixes')
     .array()
     .notNull()
     .default(sql`'{}'::text[]`),

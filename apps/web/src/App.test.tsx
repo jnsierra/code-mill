@@ -4,6 +4,7 @@ import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { App } from './App.js';
+import { Timeline } from './pages/RunsPage.js';
 import { SESSION_KEY, SESSION_NOTICE_KEY, createPanelQueryClient } from './session.js';
 
 function session(role: UserRole): SessionResponse {
@@ -151,6 +152,9 @@ describe('App', () => {
           defaultBranch: 'master',
           defaultEngine: 'claude',
           allowedNetworkHosts: [],
+          forbiddenBranches: [],
+          protectedPaths: ['.github/'],
+          forbiddenCommitPrefixes: [],
           active: true,
           createdAt: now,
           updatedAt: now,
@@ -200,6 +204,116 @@ describe('App', () => {
       expect(render('/skills', session('admin'), undefined, seed)).toContain('Importar zip');
       expect(render('/proyectos/nuevo', session('admin'))).toContain('URL del repo');
       expect(render('/skills/nueva', session('admin'))).toContain('Frontmatter válido');
+    });
+
+    it('el proyecto presenta su branch base y las barreras del push', () => {
+      expect(render('/proyectos', session('lector'), undefined, seed)).toContain(
+        '<th>Branch base</th>',
+      );
+      const form = render('/proyectos/nuevo', session('admin'));
+      for (const label of [
+        'Branch base',
+        'Branches prohibidos',
+        'Rutas protegidas',
+        'Prefijos de commit prohibidos',
+      ]) {
+        expect(form).toContain(label);
+      }
+      expect(form).not.toContain('Rama por defecto');
+      // Un proyecto nuevo propone proteger .github/.
+      expect(form).toMatch(/<textarea[^>]*>\.github\/<\/textarea>/);
+    });
+  });
+
+  describe('ejecuciones que escriben', () => {
+    const id = '33333333-3333-4333-8333-333333333333';
+    const now = new Date();
+    const run = {
+      id,
+      status: 'succeeded',
+      origin: 'panel',
+      instruction: 'Cambia el README',
+      agentId: '44444444-4444-4444-8444-444444444444',
+      agentName: 'agente-fabric',
+      agentVersion: 2,
+      engine: 'claude',
+      model: 'sonnet',
+      projectId: '11111111-1111-4111-8111-111111111111',
+      projectName: 'ejemplo',
+      repoAccess: 'write',
+      workBranch: 'code-mill/33333333',
+      runnerName: 'mac',
+      requestedByEmail: 'operador@example.com',
+      attempt: 1,
+      error: null,
+      costUsd: 0.1,
+      createdAt: now,
+      claimedAt: now,
+      startedAt: now,
+      finishedAt: now,
+    };
+    const detail = (changes: object = {}) =>
+      [['runs', id], { run: { ...run, ...changes }, skills: [], artifacts: [] }] as [
+        readonly unknown[],
+        unknown,
+      ];
+
+    it('al lanzar, el operador puede marcar "Escribe en un branch"', () => {
+      const html = render('/ejecuciones/nueva', session('operador'));
+      expect(html).toContain('Escribe en un branch');
+      expect(html).toMatch(/<input type="checkbox"/);
+      expect(render('/ejecuciones/nueva', session('lector'))).not.toContain('Escribe en un branch');
+    });
+
+    it('el detalle muestra el branch con su botón de copiar', () => {
+      const html = render(`/ejecuciones/${id}`, session('lector'), undefined, [detail()]);
+      expect(html).toContain('Branch en el que escribe');
+      expect(html).toContain('code-mill/33333333');
+      expect(html).toContain('Copiar branch');
+    });
+
+    it('una ejecución de solo lectura sin branch no lo muestra', () => {
+      const html = render(`/ejecuciones/${id}`, session('lector'), undefined, [
+        detail({ repoAccess: 'read', workBranch: null }),
+      ]);
+      expect(html).toContain('agente-fabric');
+      expect(html).not.toContain('Copiar branch');
+    });
+
+    it('la línea de tiempo cuenta qué pasó con el push', () => {
+      const branch = 'code-mill/33333333';
+      const event = (seq: number, payload: Record<string, unknown>) => ({
+        seq,
+        type: 'push',
+        payload,
+        createdAt: now,
+      });
+      const html = renderToString(
+        <Timeline
+          follow={false}
+          startedAt={now}
+          events={[
+            event(1, {
+              status: 'pushed',
+              branch,
+              from: null,
+              to: 'a'.repeat(40),
+              commitCount: 2,
+              commits: [
+                { sha: 'a'.repeat(40), subject: 'segundo cambio' },
+                { sha: 'b'.repeat(40), subject: 'primer cambio' },
+              ],
+            }),
+            event(2, { status: 'unchanged', branch }),
+            event(3, { status: 'rejected', branch, reason: 'toca la ruta protegida .github/x' }),
+          ]}
+        />,
+      );
+      expect(html).toContain('Push');
+      expect(html).toMatch(/2<!-- --> <!-- -->commits|2 commits/);
+      expect(html).toContain('aaaaaaaaaa segundo cambio');
+      expect(html).toContain('Sin commits nuevos');
+      expect(html).toContain('rechazado: <!-- -->toca la ruta protegida .github/x');
     });
   });
 });

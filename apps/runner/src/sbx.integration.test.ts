@@ -1,8 +1,9 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { SANDBOX_NAME_PREFIX, buildRunPrompt, type Engine, type RunnerJob } from '@code-mill/core';
-import { SbxDriver } from '@code-mill/sandbox';
+import { SbxDriver, spawnProcess } from '@code-mill/sandbox';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runJob } from './job.js';
 import { RepoMirror } from './repo-mirror.js';
@@ -39,7 +40,12 @@ function job(engine: Engine, model: string): RunnerJob {
       repoUrl: 'https://github.com/octocat/Hello-World.git',
       defaultBranch: 'master',
       allowedNetworkHosts: [],
+      forbiddenBranches: [],
+      protectedPaths: ['.github/'],
+      forbiddenCommitPrefixes: [],
     },
+    repoAccess: 'read',
+    workBranch: null,
     agentName: 'agente-question',
     engine,
     model,
@@ -128,6 +134,102 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
     expect(controlPlane.artifacts.map((artifact) => artifact.name)).toContain('respuesta.md');
     expect(await ours()).toEqual([]);
   }, 300_000);
+
+  describe('branches y push, contra un remoto local', () => {
+    const LOCAL_URL = 'https://example.com/origen.git';
+    let origin: string;
+    const git = (cwd: string, ...args: string[]) =>
+      execFileSync(
+        'git',
+        ['-c', 'user.name=prueba', '-c', 'user.email=prueba@example.com', ...args],
+        { cwd, stdio: 'pipe' },
+      )
+        .toString()
+        .trim();
+
+    beforeAll(async () => {
+      origin = join(workDir, 'origen.git');
+      const seed = join(workDir, 'semilla');
+      execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch', 'main', origin]);
+      git(workDir, 'clone', '--quiet', origin, seed);
+      await writeFile(join(seed, 'README.md'), '# Proyecto de prueba\n');
+      git(seed, 'add', '.');
+      git(seed, 'commit', '--quiet', '-m', 'inicio');
+      git(seed, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+    });
+
+    /** El remoto es una carpeta local: se salta solo la validación de la URL. */
+    const runLocal = async (target: RunnerJob) => {
+      const controlPlane = new FakeControlPlane();
+      await runJob(target, {
+        controlPlane,
+        driver,
+        repos: new RepoMirror(join(workDir, 'repos-locales'), (command, args, options) =>
+          spawnProcess(
+            command,
+            args.map((arg) => (arg === LOCAL_URL ? origin : arg)),
+            options,
+          ),
+        ),
+        workDir: join(workDir, 'runs'),
+        sandbox: { memory: '4g', cpus: 2 },
+        log: (message) => {
+          console.log(message);
+        },
+      }).done;
+      const events = controlPlane.events.get(target.runId) ?? [];
+      console.log(
+        events
+          .map((event) => `${event.type.padEnd(11)} ${JSON.stringify(event.payload).slice(0, 160)}`)
+          .join('\n'),
+      );
+      return { controlPlane, events };
+    };
+
+    const localJob = (repoAccess: 'read' | 'write'): RunnerJob => {
+      const target = job('claude', 'sonnet');
+      const workBranch = repoAccess === 'write' ? `code-mill/${target.runId.slice(0, 8)}` : null;
+      return {
+        ...target,
+        project: { ...target.project, name: 'local', repoUrl: LOCAL_URL, defaultBranch: 'main' },
+        repoAccess,
+        workBranch,
+        skills: [],
+        prompt: buildRunPrompt({
+          rolePrompt: 'Haces cambios pequeños en el repositorio en el que estás.',
+          instruction:
+            'Crea un archivo NOTAS.md con la línea "hola desde el sandbox" y haz un commit con el asunto "agrega notas".',
+          writeBranch: workBranch,
+        }),
+      };
+    };
+
+    it('una ejecución que escribe deja su commit en code-mill/<id> del remoto', async () => {
+      const target = localJob('write');
+      const main = git(origin, 'rev-parse', 'refs/heads/main');
+      const { controlPlane, events } = await runLocal(target);
+
+      expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+      const push = events.find((event) => event.type === 'push');
+      expect(push?.payload).toMatchObject({ status: 'pushed', branch: target.workBranch });
+      expect(git(origin, 'show', `refs/heads/${target.workBranch ?? ''}:NOTAS.md`)).toMatch(
+        /hola desde el sandbox/,
+      );
+      expect(git(origin, 'rev-parse', 'refs/heads/main')).toBe(main);
+      expect(await ours()).toEqual([]);
+    }, 300_000);
+
+    it('una ejecución de solo lectura no sube nada aunque el agente haga commits', async () => {
+      const target = localJob('read');
+      const before = git(origin, 'for-each-ref');
+      const { controlPlane, events } = await runLocal(target);
+
+      expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+      expect(events.some((event) => event.type === 'push')).toBe(false);
+      expect(git(origin, 'for-each-ref')).toBe(before);
+      expect(await ours()).toEqual([]);
+    }, 300_000);
+  });
 
   it('al superar el tiempo máximo elimina el sandbox y lo informa', async () => {
     const target = { ...job('claude', 'sonnet'), maxDurationSeconds: 12 };
