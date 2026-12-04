@@ -195,6 +195,12 @@ export const flowRunSchema = z.object({
   maxCostUsd: z.number().min(0).nullable(),
   deadlineAt: date,
   error: z.string().nullable(),
+  /** Hilo de Slack donde se pidió. Las ejecuciones de sus pasos no lo llevan. */
+  slackChannelId: z.string().nullable(),
+  slackThreadTs: z.string().nullable(),
+  slackUserId: z.string().nullable(),
+  /** Cuándo se publicó el final en el hilo. `null`: todavía falta publicarlo. */
+  slackReportedAt: date.nullable(),
   createdAt: date,
   updatedAt: date,
   finishedAt: date.nullable(),
@@ -214,6 +220,8 @@ export const flowRunStepSchema = z.object({
   input: json.nullable(),
   output: json.nullable(),
   error: z.string().nullable(),
+  /** Cuándo se publicó en el hilo lo que este paso tenía que decir (una entrega o su fallo). */
+  slackReportedAt: date.nullable(),
   createdAt: date,
   updatedAt: date,
   finishedAt: date.nullable(),

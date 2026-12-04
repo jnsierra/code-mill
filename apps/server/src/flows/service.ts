@@ -6,11 +6,13 @@ import {
   assertFlowRunTransition,
   buildFlowStepInstruction,
   conditionStepOutputSchema,
+  escapeSlackText,
   flowDefinitionSchema,
   flowExecutionProblems,
   flowReachability,
   isTerminalFlowRunStatus,
   isTerminalRunStatus,
+  renderFlowText,
   selectFlowStepInputs,
   shortIdOf,
   workBranchName,
@@ -31,6 +33,7 @@ import { asc, eq, inArray, sql } from 'drizzle-orm';
 import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
+import { isUniqueViolation } from '../pg-errors.js';
 import { createRun, requestCancel, type Transactional } from '../runs/service.js';
 import type { DbOrTx } from '../skills/service.js';
 import { checkFlowDefinition, latestFlowVersion, summarizeFlowProblems } from './definitions.js';
@@ -122,6 +125,8 @@ export interface NewFlowRun {
   instruction: string;
   origin: RunOrigin;
   requestedByUserId: string | null;
+  /** Hilo de Slack donde se pidió. Obligatorio con `origin: 'slack'`. */
+  slack?: { channelId: string; threadTs: string; userId: string };
 }
 
 /**
@@ -131,6 +136,18 @@ export interface NewFlowRun {
  * que esta ejecución va a usar. También fija el branch del requerimiento.
  */
 export async function createFlowRun(db: Db, input: NewFlowRun, now = new Date()): Promise<FlowRun> {
+  try {
+    return await insertFlowRun(db, input, now);
+  } catch (error) {
+    // El índice único de la base garantiza un solo flujo activo por hilo y por agente de cara.
+    if (input.slack !== undefined && isUniqueViolation(error)) {
+      throw new HttpError(409, 'conflict', 'Este agente ya tiene un flujo en curso en este hilo');
+    }
+    throw error;
+  }
+}
+
+async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<FlowRun> {
   return db.transaction(async (tx) => {
     const [agent] = await tx.select().from(agents).where(eq(agents.id, input.agentId));
     if (!agent) throw new HttpError(400, 'invalid_request', 'El agente no existe');
@@ -216,6 +233,13 @@ export async function createFlowRun(db: Db, input: NewFlowRun, now = new Date())
         resolved,
         maxCostUsd: definition.maxCostUsd ?? null,
         deadlineAt: new Date(now.getTime() + seconds * 1000),
+        ...(input.slack === undefined
+          ? {}
+          : {
+              slackChannelId: input.slack.channelId,
+              slackThreadTs: input.slack.threadTs,
+              slackUserId: input.slack.userId,
+            }),
       })
       .returning();
     if (!flowRun) throw new Error('no se pudo crear la ejecución del flujo');
@@ -235,6 +259,9 @@ export async function createFlowRun(db: Db, input: NewFlowRun, now = new Date())
         agents: Object.fromEntries(
           Object.entries(resolved.agents).map(([name, entry]) => [name, entry.version]),
         ),
+        ...(input.slack === undefined
+          ? {}
+          : { slackChannel: input.slack.channelId, slackUser: input.slack.userId }),
       },
     });
     return advance(tx, flowRun, now, input.requestedByUserId);
@@ -253,6 +280,8 @@ export async function requestFlowCancel(
   flowRunId: string,
   actorUserId: string | null,
   now = new Date(),
+  /** Quien lo pidió en el hilo, si la orden vino de Slack. */
+  slackUserId?: string,
 ): Promise<FlowRun> {
   return db.transaction(async (tx) => {
     const [found] = await tx
@@ -267,14 +296,17 @@ export async function requestFlowCancel(
     let flowRun = found;
     if (flowRun.status !== 'cancelling') {
       flowRun = await transitionFlow(tx, flowRun, 'cancelling', {
-        reason: 'cancelada por un usuario',
+        reason: slackUserId === undefined ? 'cancelada por un usuario' : 'cancelada desde Slack',
       });
       await recordAudit(tx, {
         actorUserId,
         action: 'flow_run.cancel',
         entityType: 'flow_run',
         entityId: flowRun.id,
-        details: { from: found.status },
+        details: {
+          from: found.status,
+          ...(slackUserId === undefined ? {} : { slackUser: slackUserId }),
+        },
       });
     }
     return advance(tx, flowRun, now, actorUserId);
@@ -314,7 +346,8 @@ async function refreshCost(tx: DbOrTx, flowRun: FlowRunRow): Promise<FlowRunRow>
   return { ...flowRun, costUsd: total };
 }
 
-function stepFailure(row: StepRow): string {
+/** Por qué un paso dejó sin terminar bien al flujo. También es el aviso que va al hilo. */
+export function stepFailure(row: Pick<StepRow, 'status' | 'stepKey' | 'error'>): string {
   return row.status === 'timed_out'
     ? `El paso "${row.stepKey}" superó su tiempo máximo`
     : `El paso "${row.stepKey}" falló: ${row.error ?? 'sin detalle'}`;
@@ -377,6 +410,48 @@ async function runCondition(
     next,
   };
   await closeStep(tx, row, 'succeeded', { output });
+}
+
+/** Tope del mensaje de una Entrega. Slack corta los textos mucho más arriba. */
+const MAX_DELIVERY_CHARS = 11_000;
+
+/**
+ * Un paso Entrega: deja armado el mensaje para el hilo. No usa runner ni habla con Slack: el
+ * paso termina aquí, y quien publica los avisos (`slack/notifier.ts`) lo lleva al hilo por
+ * sondeo. Los campos de salidas anteriores entran como dato, escapados. En un flujo que no
+ * nació en Slack no hay hilo: el texto queda solo en la salida del paso.
+ */
+async function runDelivery(
+  tx: DbOrTx,
+  flowRun: FlowRunRow,
+  step: Extract<FlowStep, { type: 'delivery' }>,
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+): Promise<void> {
+  const [row] = await tx
+    .insert(flowRunSteps)
+    .values({ flowRunId: flowRun.id, stepKey: step.key, type: step.type })
+    .returning();
+  if (!row) throw new Error('no se pudo registrar el paso');
+  if (step.config.kind === 'files') {
+    // `createFlowRun` ya lo rechaza; esto cubre una versión guardada antes de esa regla.
+    await closeStep(tx, row, 'failed', { error: 'Todavía no se pueden entregar archivos' });
+    return;
+  }
+  const rendered =
+    step.config.text === undefined
+      ? ''
+      : renderFlowText(step.config.text, outputs, escapeSlackText);
+  const parts =
+    step.config.kind === 'branch' ? [rendered, `Branch: \`${flowRun.branchName}\``] : [rendered];
+  let text = parts.filter((part) => part.trim() !== '').join('\n\n');
+  if (text.length > MAX_DELIVERY_CHARS) text = `${text.slice(0, MAX_DELIVERY_CHARS)}…`;
+  await closeStep(tx, row, 'succeeded', {
+    output: {
+      kind: step.config.kind,
+      text,
+      ...(step.config.kind === 'branch' ? { branch: flowRun.branchName } : {}),
+    },
+  });
 }
 
 /** Un paso Agente: una ejecución normal, con la versión que quedó registrada en el flujo. */
@@ -564,6 +639,9 @@ async function advance(
         if (step.config.repoAccess === 'write' && writerActive) continue;
         await startAgentStep(tx, flowRun, step, outputs);
         writerActive ||= step.config.repoAccess === 'write';
+        started = true;
+      } else if (step.type === 'delivery') {
+        await runDelivery(tx, flowRun, step, outputs);
         started = true;
       } else {
         // `createFlowRun` ya los rechaza; esto cubre una versión guardada antes de esa regla.

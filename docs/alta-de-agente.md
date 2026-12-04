@@ -43,6 +43,23 @@ En el canal: `@<agente> ¿qué hace este repo?`. Debe reaccionar con 👀, respo
 
 Hace falta al menos un runner en línea (pantalla **Runners**); sin él, la ejecución queda en cola.
 
+## 6. Asignarle un flujo (opcional)
+
+Un agente de cara puede lanzar un flujo en vez de una ejecución suelta. No hay que tocar su app de Slack.
+
+1. En **Flujos**, crea el flujo (o usa uno que ya exista y esté activo). Los agentes que cita en sus pasos son agentes de fondo: agentes normales, sin tokens de Slack.
+2. En la pantalla del agente de cara, en **Ajustes y Slack**, elige el flujo y pulsa **Guardar ajustes**.
+
+Desde ese momento, mencionarlo en Slack o lanzarlo desde **Ejecuciones → Nueva ejecución** corre el flujo. Para volver a ejecuciones sueltas, quita el flujo en el mismo lugar.
+
+Lo que cambia en el hilo:
+
+- Responde "⚙️ Recibido…" con un enlace a la **vista del flujo**, donde se ve cada paso.
+- Al hilo llega solo lo que el flujo entregue con sus pasos **Entrega** (un texto o el nombre del branch). La respuesta de texto de cada agente y sus archivos quedan en el panel, en la ejecución de su paso. Un flujo sin ningún paso Entrega solo publica el aviso final.
+- Si un paso falla, el hilo lo dice con el nombre del paso.
+- Al terminar publica el estado, la duración, el costo total y el enlace.
+- Si el flujo está inactivo o dejó de ser válido (por ejemplo, se desactivó un agente que cita), la mención responde por qué no pudo lanzarlo. No cae a una ejecución suelta.
+
 ## Cómo se comporta en un hilo
 
 | Lo que escribes | Lo que pasa |
@@ -53,6 +70,20 @@ Hace falta al menos un runner en línea (pantalla **Runners**); sin él, la ejec
 | Mención a un agente que ya trabaja en ese hilo | Avisa que ya tiene una en curso |
 | `cancelar` en el hilo | Cancela las ejecuciones en curso de todos los agentes del hilo |
 | `@agente cancelar` | Cancela solo la de ese agente |
+
+Con un agente que tiene flujo:
+
+| Lo que escribes | Lo que pasa |
+|---|---|
+| `@agente pedido` | Una ejecución del flujo, ligada al hilo |
+| `@agente-a @agente-b pedido` | Cada agente lanza lo suyo a la vez: su flujo, o una ejecución suelta si no tiene flujo |
+| Mención al agente con su flujo en curso en ese hilo | Avisa que ya tiene un flujo en curso |
+| Respuesta en el hilo, sin mención, con el flujo en curso | Se ignora |
+| Respuesta en el hilo, sin mención, con el flujo terminado | Si fue el último que atendió el hilo, lanza otro flujo con la conversación previa |
+| `cancelar` en el hilo | Cancela el flujo entero: el paso en marcha y los que faltaban |
+| `@agente cancelar` | Cancela solo el flujo de ese agente |
+
+Un agente tiene como mucho un flujo activo por hilo; en otro hilo puede tener otro a la vez.
 
 ## Cambios posteriores
 

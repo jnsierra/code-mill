@@ -16,6 +16,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -65,11 +66,29 @@ export const flowRuns = pgTable(
     /** Hasta cuándo puede correr el flujo completo, esperas incluidas. */
     deadlineAt: timestamp('deadline_at', { withTimezone: true }).notNull(),
     error: text('error'),
+    /** Hilo de Slack donde se pidió. Las ejecuciones de sus pasos no llevan estas columnas. */
+    slackChannelId: text('slack_channel_id'),
+    slackThreadTs: text('slack_thread_ts'),
+    slackUserId: text('slack_user_id'),
+    /** Cuándo se publicó el final en el hilo de Slack. Vacío: todavía falta publicarlo. */
+    slackReportedAt: timestamp('slack_reported_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),
   },
   (t) => [
+    // Regla 3: un solo flujo activo por hilo de Slack y por agente de cara.
+    uniqueIndex('flow_runs_one_active_per_slack_thread_agent')
+      .on(t.slackChannelId, t.slackThreadTs, t.agentId)
+      .where(sql`${t.slackThreadTs} is not null and ${t.status} in (${activeStatuses})`),
+    check(
+      'flow_runs_slack_thread_complete',
+      sql`(${t.slackChannelId} is null) = (${t.slackThreadTs} is null)`,
+    ),
+    check(
+      'flow_runs_slack_origin_has_thread',
+      sql`${t.origin} <> 'slack' or ${t.slackThreadTs} is not null`,
+    ),
     // La versión registrada tiene que ser del flujo registrado.
     foreignKey({
       name: 'flow_runs_flow_version_fk',
@@ -113,6 +132,8 @@ export const flowRunSteps = pgTable(
     input: jsonb('input').$type<Record<string, unknown>>(),
     output: jsonb('output').$type<Record<string, unknown>>(),
     error: text('error'),
+    /** Cuándo se publicó en el hilo lo que el paso tenía que decir: una entrega o su fallo. */
+    slackReportedAt: timestamp('slack_reported_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),

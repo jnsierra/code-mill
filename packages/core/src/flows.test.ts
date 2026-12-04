@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   FLOW_LIMITS,
   FLOW_STEP_TYPES,
+  FLOW_TEXT_MAX_VALUE_CHARS,
+  FLOW_TEXT_MISSING_VALUE,
   buildFlowStepInstruction,
   describeFlowProblem,
   exampleFlowOutput,
@@ -11,6 +13,7 @@ import {
   flowTextReferences,
   parseFlowFile,
   parseFlowOutput,
+  renderFlowText,
   sameFlowDefinition,
   selectFlowStepInputs,
   validateFlowDefinition,
@@ -19,6 +22,7 @@ import {
   type FlowProblemCode,
   type FlowValidationContext,
 } from './flows.js';
+import { escapeSlackText } from './slack.js';
 
 const context: FlowValidationContext = {
   agents: [
@@ -760,15 +764,13 @@ describe('lo que necesita el motor', () => {
     const problems = flowExecutionProblems(definitionOf(complete()));
     expect(problems.every((problem) => problem.code === 'not_runnable')).toBe(true);
     expect(problems.map((problem) => problem.step).sort()).toEqual(
-      [
-        'entregar-branch',
-        'entregar-texto',
-        'entregar-video',
-        'grabar',
-        'preguntar',
-        'revisar',
-      ].sort(),
+      ['entregar-video', 'grabar', 'preguntar', 'revisar'].sort(),
     );
+    // De las entregas, solo la de archivos sigue sin poder ejecutarse.
+    expect(problems.find((problem) => problem.step === 'entregar-video')).toMatchObject({
+      field: 'config.kind',
+      message: 'Todavía no se pueden entregar archivos.',
+    });
     expect(describeFlowProblem(problems[0] as never)).toMatch(/todavía no se pueden ejecutar/);
 
     const onlyRunnable = definitionOf({
@@ -977,5 +979,47 @@ describe('insumos de un paso', () => {
 
   it('sin pedido ni salidas, el paso lo dice', () => {
     expect(buildFlowStepInstruction({ request: null, outputs: [] })).toMatch(/no recibe el pedido/);
+  });
+});
+
+describe('renderFlowText', () => {
+  const outputs = new Map<string, Record<string, unknown>>([
+    [
+      'clasificar',
+      { tipo: 'bug', veces: 3, urgente: false, etiquetas: ['pagos', 'ios'], extra: { a: 1 } },
+    ],
+  ]);
+
+  it('reemplaza cada referencia por el valor que dejó el paso', () => {
+    expect(
+      renderFlowText(
+        'Es un {{clasificar.tipo}} ({{ clasificar.veces }} veces, urgente: {{clasificar.urgente}}).',
+        outputs,
+      ),
+    ).toBe('Es un bug (3 veces, urgente: false).');
+    expect(renderFlowText('{{clasificar.etiquetas}} · {{clasificar.extra}}', outputs)).toBe(
+      'pagos, ios · {"a":1}',
+    );
+    expect(renderFlowText('Sin referencias.', outputs)).toBe('Sin referencias.');
+  });
+
+  it('dice cuando no hay valor: el paso no corrió o no dejó el campo', () => {
+    expect(renderFlowText('{{clasificar.resumen}} y {{otro.campo}}', outputs)).toBe(
+      `${FLOW_TEXT_MISSING_VALUE} y ${FLOW_TEXT_MISSING_VALUE}`,
+    );
+    expect(renderFlowText('{{a.b}}', new Map([['a', { b: null }]]))).toBe(FLOW_TEXT_MISSING_VALUE);
+  });
+
+  it('el valor entra como dato: una sola vez, escapado y recortado', () => {
+    const tricky = new Map<string, Record<string, unknown>>([
+      ['a', { b: '{{clasificar.tipo}} <!channel>', largo: 'x'.repeat(5000) }],
+      ['clasificar', { tipo: 'bug' }],
+    ]);
+    // Una referencia dentro de un valor no se vuelve a reemplazar.
+    expect(renderFlowText('{{a.b}}', tricky)).toBe('{{clasificar.tipo}} <!channel>');
+    expect(renderFlowText('{{a.b}} <@U1>', tricky, escapeSlackText)).toBe(
+      '{{clasificar.tipo}} &lt;!channel&gt; <@U1>',
+    );
+    expect(renderFlowText('{{a.largo}}', tricky)).toBe(`${'x'.repeat(FLOW_TEXT_MAX_VALUE_CHARS)}…`);
   });
 });

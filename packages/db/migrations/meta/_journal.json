@@ -50,6 +50,13 @@
       "when": 1796357618177,
       "tag": "0006_motor_de_flujos",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1796359230633,
+      "tag": "0007_flujos_slack",
+      "breakpoints": true
     }
   ]
 }

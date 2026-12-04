@@ -98,9 +98,10 @@ export const runs = pgTable(
       'runs_slack_thread_complete',
       sql`(${t.slackChannelId} is null) = (${t.slackThreadTs} is null)`,
     ),
+    // El paso de un flujo nacido en Slack hereda el origen, pero el hilo lo lleva el flujo.
     check(
       'runs_slack_origin_has_thread',
-      sql`${t.origin} <> 'slack' or ${t.slackThreadTs} is not null`,
+      sql`${t.origin} <> 'slack' or ${t.slackThreadTs} is not null or ${t.flowRunStepId} is not null`,
     ),
     // Regla 11: lo que escribe tiene su branch, y ese branch siempre lleva el prefijo.
     check(

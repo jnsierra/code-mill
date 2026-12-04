@@ -1,11 +1,19 @@
-import { SLACK_STATUS_PREFIX, TERMINAL_RUN_STATUSES, type Run } from '@code-mill/core';
+import {
+  SLACK_STATUS_PREFIX,
+  TERMINAL_FLOW_RUN_STATUSES,
+  TERMINAL_RUN_STATUSES,
+  escapeSlackText,
+  type FlowRun,
+  type Run,
+} from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, or } from 'drizzle-orm';
+import { stepFailure } from '../flows/service.js';
 import type { ArtifactStore } from '../runs/artifacts.js';
 import type { SlackApi } from './api.js';
-import { runUrl } from './handler.js';
+import { flowRunUrl, runUrl } from './handler.js';
 
-const { runArtifacts, runEvents, runs } = schema;
+const { flowRunSteps, flowRuns, runArtifacts, runEvents, runs } = schema;
 
 /** Pasado este tiempo desde que terminó, ya no se intenta publicar el final. */
 const REPORT_WINDOW_MS = 60 * 60 * 1000;
@@ -22,11 +30,14 @@ export interface NotifierContext {
   log: { warn(data: object, message: string): void };
 }
 
-function seconds(run: Run): string {
-  const start = run.startedAt ?? run.claimedAt;
-  if (!start || !run.finishedAt) return '';
-  const total = Math.max(0, Math.round((run.finishedAt.getTime() - start.getTime()) / 1000));
+function elapsed(start: Date | null, end: Date | null): string {
+  if (!start || !end) return '';
+  const total = Math.max(0, Math.round((end.getTime() - start.getTime()) / 1000));
   return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${total % 60} s`;
+}
+
+function seconds(run: Run): string {
+  return elapsed(run.startedAt ?? run.claimedAt, run.finishedAt);
 }
 
 const STATUS_TEXT: Partial<Record<Run['status'], string>> = {
@@ -121,6 +132,8 @@ export async function reportFinishedRuns(context: NotifierContext): Promise<numb
     .where(
       and(
         eq(runs.origin, 'slack'),
+        // Las ejecuciones de los pasos de un flujo no tienen hilo: del flujo informa el flujo.
+        isNotNull(runs.slackThreadTs),
         inArray(runs.status, [...TERMINAL_RUN_STATUSES]),
         isNull(runs.slackReportedAt),
         gt(runs.finishedAt, new Date(Date.now() - REPORT_WINDOW_MS)),
@@ -149,4 +162,190 @@ export async function reportFinishedRuns(context: NotifierContext): Promise<numb
     }
   }
   return reported;
+}
+
+// ---------- Flujos ----------
+
+/** Lo que un paso tiene que decir en el hilo: una entrega hecha o un paso que falló. */
+const stepHasNotice = or(
+  and(eq(flowRunSteps.type, 'delivery'), eq(flowRunSteps.status, 'succeeded')),
+  inArray(flowRunSteps.status, ['failed', 'timed_out']),
+);
+
+const pendingStepNotice = (since: Date) =>
+  and(stepHasNotice, isNull(flowRunSteps.slackReportedAt), gt(flowRunSteps.finishedAt, since));
+
+/**
+ * Publica en el hilo de cada flujo nacido en Slack lo que sus pasos dejaron por decir: el texto
+ * de cada Entrega y el aviso de cada paso que falló, con su nombre. Va en el orden en que
+ * terminaron; si Slack falla con uno, los siguientes de ese flujo esperan a la otra pasada.
+ * Devuelve cuántos publicó.
+ */
+export async function reportFlowSteps(context: NotifierContext): Promise<number> {
+  const pending = await context.db
+    .select({
+      step: flowRunSteps,
+      agentId: flowRuns.agentId,
+      channel: flowRuns.slackChannelId,
+      threadTs: flowRuns.slackThreadTs,
+    })
+    .from(flowRunSteps)
+    .innerJoin(flowRuns, eq(flowRuns.id, flowRunSteps.flowRunId))
+    .where(
+      and(
+        isNotNull(flowRuns.slackThreadTs),
+        pendingStepNotice(new Date(Date.now() - REPORT_WINDOW_MS)),
+      ),
+    )
+    .orderBy(asc(flowRunSteps.finishedAt), asc(flowRunSteps.createdAt), asc(flowRunSteps.id))
+    .limit(20);
+
+  let reported = 0;
+  const stuck = new Set<string>();
+  for (const { step, agentId, channel, threadTs } of pending) {
+    if (channel === null || threadTs === null || stuck.has(step.flowRunId)) continue;
+    const api = await context.apiFor(agentId);
+    if (!api) {
+      stuck.add(step.flowRunId); // sin tokens: se reintenta mientras dure la ventana
+      continue;
+    }
+    let text: string;
+    if (step.status === 'succeeded') {
+      const delivered = (step.output as { text?: unknown } | null)?.text;
+      text = typeof delivered === 'string' ? delivered.trim() : '';
+    } else {
+      text = `${SLACK_STATUS_PREFIX} ${escapeSlackText(stepFailure(step))}`;
+    }
+    // Se marca antes de publicar: si dos pasadas coinciden, solo una publica.
+    const [claimed] = await context.db
+      .update(flowRunSteps)
+      .set({ slackReportedAt: new Date() })
+      .where(and(eq(flowRunSteps.id, step.id), isNull(flowRunSteps.slackReportedAt)))
+      .returning({ id: flowRunSteps.id });
+    if (!claimed) continue;
+    if (text === '') continue; // una entrega sin nada que decir
+    try {
+      await api.postMessage({ channel, threadTs, text });
+      reported += 1;
+    } catch (error) {
+      context.log.warn(
+        { err: error, flowRunId: step.flowRunId, step: step.stepKey },
+        'slack: no se pudo publicar el aviso de un paso',
+      );
+      await context.db
+        .update(flowRunSteps)
+        .set({ slackReportedAt: null })
+        .where(eq(flowRunSteps.id, step.id));
+      stuck.add(step.flowRunId);
+    }
+  }
+  return reported;
+}
+
+const FLOW_STATUS_TEXT: Partial<Record<FlowRun['status'], string>> = {
+  succeeded: 'Flujo terminado',
+  failed: 'Flujo fallido',
+  cancelled: 'Flujo cancelado',
+  timed_out: 'Flujo: tiempo agotado',
+};
+
+/** Aviso final de un flujo: estado, duración, costo total y enlace a su vista. */
+async function flowFinalMessage(
+  context: NotifierContext,
+  flowRun: FlowRun,
+): Promise<{ text: string; markdown: string }> {
+  const url = flowRunUrl(context.panelUrl, flowRun.id);
+  const facts = [
+    FLOW_STATUS_TEXT[flowRun.status] ?? flowRun.status,
+    elapsed(flowRun.createdAt, flowRun.finishedAt),
+    flowRun.costUsd === null ? '' : `US$ ${flowRun.costUsd.toFixed(2)}`,
+  ].filter((fact) => fact !== '');
+  const footer = `${SLACK_STATUS_PREFIX} ${facts.join(' · ')}`;
+
+  // El motivo se dice una sola vez: si ya salió el aviso del paso que falló, no se repite.
+  let body = '';
+  if (flowRun.error !== null && flowRun.status !== 'succeeded' && flowRun.status !== 'cancelled') {
+    const [told] = await context.db
+      .select({ id: flowRunSteps.id })
+      .from(flowRunSteps)
+      .where(
+        and(
+          eq(flowRunSteps.flowRunId, flowRun.id),
+          inArray(flowRunSteps.status, ['failed', 'timed_out']),
+          isNotNull(flowRunSteps.slackReportedAt),
+        ),
+      )
+      .limit(1);
+    if (!told) body = `${flowRun.error}\n\n`;
+  }
+  return {
+    text: `${body}${footer} · ${url}`,
+    markdown: `${body}${footer} · [ver detalle](${url})`,
+  };
+}
+
+/**
+ * Publica el final de los flujos nacidos en Slack que aún no lo tienen. Espera a que hayan
+ * salido las entregas y los avisos de sus pasos, para que el final sea lo último del hilo.
+ * Devuelve cuántos publicó.
+ */
+export async function reportFinishedFlowRuns(context: NotifierContext): Promise<number> {
+  const since = new Date(Date.now() - REPORT_WINDOW_MS);
+  const pending = await context.db
+    .select()
+    .from(flowRuns)
+    .where(
+      and(
+        isNotNull(flowRuns.slackThreadTs),
+        inArray(flowRuns.status, [...TERMINAL_FLOW_RUN_STATUSES]),
+        isNull(flowRuns.slackReportedAt),
+        gt(flowRuns.finishedAt, since),
+      ),
+    )
+    .orderBy(asc(flowRuns.finishedAt))
+    .limit(10);
+
+  let reported = 0;
+  for (const flowRun of pending) {
+    if (flowRun.slackChannelId === null || flowRun.slackThreadTs === null) continue;
+    const [waiting] = await context.db
+      .select({ id: flowRunSteps.id })
+      .from(flowRunSteps)
+      .where(and(eq(flowRunSteps.flowRunId, flowRun.id), pendingStepNotice(since)))
+      .limit(1);
+    if (waiting) continue;
+    const api = await context.apiFor(flowRun.agentId);
+    if (!api) continue;
+    const [claimed] = await context.db
+      .update(flowRuns)
+      .set({ slackReportedAt: new Date() })
+      .where(and(eq(flowRuns.id, flowRun.id), isNull(flowRuns.slackReportedAt)))
+      .returning({ id: flowRuns.id });
+    if (!claimed) continue;
+    try {
+      await api.postMessage({
+        channel: flowRun.slackChannelId,
+        threadTs: flowRun.slackThreadTs,
+        ...(await flowFinalMessage(context, flowRun)),
+      });
+      reported += 1;
+    } catch (error) {
+      context.log.warn(
+        { err: error, flowRunId: flowRun.id },
+        'slack: no se pudo publicar el final de un flujo',
+      );
+      await context.db
+        .update(flowRuns)
+        .set({ slackReportedAt: null })
+        .where(eq(flowRuns.id, flowRun.id));
+    }
+  }
+  return reported;
+}
+
+/** Una pasada completa: finales de ejecuciones sueltas, avisos de pasos y finales de flujos. */
+export async function reportToSlack(context: NotifierContext): Promise<void> {
+  await reportFinishedRuns(context);
+  await reportFlowSteps(context);
+  await reportFinishedFlowRuns(context);
 }

@@ -464,11 +464,12 @@ export function flowReachability(definition: FlowDefinition): Map<string, Set<st
 export const RUNNABLE_FLOW_STEP_TYPES = [
   'agent',
   'condition',
+  'delivery',
 ] as const satisfies readonly FlowStepType[];
 
 /**
  * Lo que impide ejecutar una definición válida con el motor de hoy: pasos de un tipo que aún
- * no corre y pasos que piden archivos de otro paso.
+ * no corre, pasos que piden archivos de otro paso y entregas de archivos.
  */
 export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[] {
   const problems: FlowProblem[] = [];
@@ -487,9 +488,60 @@ export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[]
         field: 'inputs.files',
         message: 'Todavía no se pueden pasar archivos de un paso a otro.',
       });
+    } else if (step.type === 'delivery' && step.config.kind === 'files') {
+      problems.push({
+        code: 'not_runnable',
+        step: step.key,
+        field: 'config.kind',
+        message: 'Todavía no se pueden entregar archivos.',
+      });
     }
   }
   return problems;
+}
+
+// ---------- Textos con referencias ----------
+
+/** Lo que se pone donde un texto cita un campo que no tiene valor en esta ejecución. */
+export const FLOW_TEXT_MISSING_VALUE = '(sin valor)';
+/** Tope de cada valor insertado en un texto. */
+export const FLOW_TEXT_MAX_VALUE_CHARS = 3000;
+
+function flowTextValue(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (
+    Array.isArray(value) &&
+    value.every((item) => ['string', 'number', 'boolean'].includes(typeof item))
+  ) {
+    return value.map(String).join(', ');
+  }
+  return JSON.stringify(value);
+}
+
+/**
+ * Reemplaza cada `{{paso.campo}}` de un texto por el valor que dejó ese paso. El valor entra
+ * como dato: se inserta una sola vez (una referencia dentro de un valor no se vuelve a
+ * reemplazar), recortado, y pasado por `escape`, que neutraliza lo que el destino interpretaría
+ * (en Slack, menciones y enlaces). Sin valor (el paso no corrió o no dejó el campo) se dice.
+ */
+export function renderFlowText(
+  text: string,
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+  escape: (value: string) => string = (value) => value,
+): string {
+  return text.replace(PLACEHOLDER, (_match, step: string, field: string) => {
+    const source = outputs.get(step);
+    const value: unknown =
+      source !== undefined && Object.hasOwn(source, field) ? source[field] : undefined;
+    if (value === undefined || value === null) return FLOW_TEXT_MISSING_VALUE;
+    const plain = flowTextValue(value);
+    return escape(
+      plain.length > FLOW_TEXT_MAX_VALUE_CHARS
+        ? `${plain.slice(0, FLOW_TEXT_MAX_VALUE_CHARS)}…`
+        : plain,
+    );
+  });
 }
 
 // ---------- Salida estructurada de un paso ----------

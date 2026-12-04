@@ -236,7 +236,7 @@ Cookie `codemill_session` (`HttpOnly`, `SameSite=Lax`, y `Secure` salvo en `loca
 
 ## Flujos (0.1)
 
-> Diseño aprobado. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md). Ya está programado lo de la fase 12 ([Branches y push](#branches-y-push) y las columnas de `projects` y `runs` que usa), lo de la fase 14 (las tablas `flows` y `flow_versions`, `agents.flow_id`, la [definición de un flujo y su validador](#tipos-de-paso) y la pantalla Flujos) y lo de la fase 15: [el motor](#el-motor), con los pasos Agente y Condición, la salida estructurada y la vista de una ejecución de flujo. **Un flujo se lanza hoy solo desde el panel o la API.** Desde Slack, un agente con flujo asignado sigue lanzando ejecuciones sueltas hasta la fase 16. Los pasos Pregunta, Revisión, Grabación y Entrega se pueden guardar pero no ejecutar: lanzar un flujo que los tenga responde 409 nombrando el paso.
+> Diseño aprobado. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md). Ya está programado lo de la fase 12 ([Branches y push](#branches-y-push) y las columnas de `projects` y `runs` que usa), lo de la fase 14 (las tablas `flows` y `flow_versions`, `agents.flow_id`, la [definición de un flujo y su validador](#tipos-de-paso) y la pantalla Flujos) lo de la fase 15: [el motor](#el-motor), con los pasos Agente y Condición, la salida estructurada y la vista de una ejecución de flujo; y lo de la fase 16: [los flujos desde Slack](#slack-en-la-01) y el paso Entrega de texto y de branch. **Un flujo se lanza desde el panel, la API o mencionando en Slack a un agente que lo tiene asignado.** Los pasos Pregunta, Revisión y Grabación y la Entrega de archivos se pueden guardar pero no ejecutar: lanzar un flujo que los tenga responde 409 nombrando el paso.
 
 ### La idea
 
@@ -259,10 +259,10 @@ Un agente de cara puede tener un flujo asignado. Sin flujo se comporta como hoy.
 | `flows` | **Hecho (fase 14).** `name` único (minúsculas, números y guiones), `description`, `active`. No se borran: se desactivan. Uno inactivo no se puede asignar; los agentes que ya lo tenían lo conservan. |
 | `flow_versions` | **Hecho (fase 14).** `flow_id`, `version`, `definition` (JSON, guardada con sus valores por defecto ya puestos), autor. Inmutables; la vigente es la de número mayor. Toda versión nace en una sola función, `saveFlow` (`apps/server/src/flows/definitions.ts`), que valida, responde 409 si no hay cambios y audita. |
 | `agents` | **Hecho (fase 14).** `flow_id`, nulo o un flujo. No versionado, auditado (`agent.flow_assign`, `agent.flow_unassign`). Se cambia con `PATCH /api/agents/:id`. |
-| `flow_runs` | **Hecho (fase 15), salvo Slack.** Flujo y versión (clave foránea compuesta), agente de cara, proyecto, origen, pedido, quién lo lanzó, `status`, `branch_name`, `resolved` (versión exacta de cada agente y skill, resuelta al crear), `cost_usd`, `max_cost_usd`, `deadline_at`, `error`. **Faltan (fase 16):** las columnas de Slack, `slack_reported_at` y el índice único parcial de un flujo activo por canal, hilo y agente de cara. |
-| `flow_run_steps` | **Hecho (fase 15), salvo las esperas.** `flow_run_id`, `step_key`, `iteration`, `type`, `status`, `run_id` (nulo si el paso no usa runner), `input`, `output`, `error`. Un paso solo tiene fila desde que arranca. **Faltan (fase 17):** `waiting_until` y los datos de la pregunta (mensaje de Slack, respuesta, quién respondió). |
+| `flow_runs` | **Hecho (fases 15 y 16).** Flujo y versión (clave foránea compuesta), agente de cara, proyecto, origen, pedido, quién lo lanzó, `status`, `branch_name`, `resolved` (versión exacta de cada agente y skill, resuelta al crear), `cost_usd`, `max_cost_usd`, `deadline_at`, `error`. Desde la fase 16: `slack_channel_id`, `slack_thread_ts`, `slack_user_id`, `slack_reported_at` y el índice único parcial de un flujo activo por canal, hilo y agente de cara. La base exige el hilo completo, y que todo flujo de origen `slack` lo tenga. |
+| `flow_run_steps` | **Hecho (fase 15), salvo las esperas.** `flow_run_id`, `step_key`, `iteration`, `type`, `status`, `run_id` (nulo si el paso no usa runner), `input`, `output`, `error` y, desde la fase 16, `slack_reported_at` (cuándo se publicó en el hilo su entrega o su fallo). Un paso solo tiene fila desde que arranca. **Faltan (fase 17):** `waiting_until` y los datos de la pregunta (mensaje de Slack, respuesta, quién respondió). |
 | `flow_run_events` | **Hecho (fase 15).** Bitácora del flujo: cambios de estado del flujo (`status`) y de cada paso (`step`). Las respuestas de Slack llegan con sus fases; el push queda en los eventos de la ejecución del paso. |
-| `runs` | `repo_access` (`read` \| `write`) y `work_branch` ya existen (fase 12); `flow_run_step_id` y `output` (JSON), desde la fase 15. Falta `kind` (`agent` \| `recording`): una grabación no tiene agente. Las ejecuciones de un flujo no llevan columnas de Slack (lo impone la base): quien publica es el flujo. |
+| `runs` | `repo_access` (`read` \| `write`) y `work_branch` ya existen (fase 12); `flow_run_step_id` y `output` (JSON), desde la fase 15. Falta `kind` (`agent` \| `recording`): una grabación no tiene agente. Las ejecuciones de un flujo no llevan columnas de Slack (lo impone la base): quien publica es el flujo. Por eso la regla "lo de origen `slack` tiene hilo" exime a las que son paso de un flujo, que heredan el origen. |
 | `runners` | `recording_capacity` (0 o 1): ese host tiene el simulador. |
 
 Un agente de fondo no necesita nada nuevo: es un agente sin tokens de Slack.
@@ -297,6 +297,8 @@ La definición de un flujo es un objeto con `steps`: la lista de pasos. Cada pas
 **Insumos de un paso Agente.** `selectFlowStepInputs` elige el pedido original y las salidas anteriores (enteras o los campos pedidos) y `buildFlowStepInstruction` arma con ellos el pedido de la ejecución del paso. Ese texto es un dato: `buildRunPrompt` lo pone entre las marcas del pedido, igual que el de una ejecución suelta. Con solo el pedido original, el paso lo recibe tal cual. Una salida de un paso que no corrió (quedó en una rama que no se tomó) se dice con esas palabras, no se inventa.
 
 **Condición.** Compara con igualdad estricta el campo de la salida anterior con los valores de cada rama y toma la primera que coincida. Si ninguna coincide, o el campo no existe o su paso no corrió, sigue por `otherwise`; sin `otherwise`, el paso falla. Su salida deja el valor comparado, la rama y a dónde siguió.
+
+**Entrega** (fase 16, texto y branch). No usa runner ni habla con Slack: el motor arma el mensaje, lo deja en la salida del paso (`kind`, `text` y, en la de branch, `branch`) y cierra el paso en el acto; quien lo publica es el sondeo de Slack. Cada `{{paso.campo}}` se reemplaza por el valor que dejó ese paso (`renderFlowText`, en `core`) **como dato**: una sola vez (una referencia dentro de un valor no se vuelve a reemplazar), recortado a 3 000 caracteres y con `&`, `<` y `>` escapados, así que lo que escribió un agente no puede mencionar a nadie ni formar un enlace. Sin valor (el paso no corrió o no dejó el campo) pone `(sin valor)`. La de branch publica el texto, si lo tiene, y `Branch: code-mill/…`; no comprueba que el branch exista en el remoto. En un flujo lanzado desde el panel no hay hilo: la entrega queda solo en la salida del paso. La de archivos llega con la fase 19.
 
 **Pregunta.** No hay LLM: la respuesta solo se compara con las opciones. Vale el botón o un texto idéntico a una opción, y solo de un usuario permitido del proyecto.
 
@@ -402,6 +404,20 @@ Maestro, Metro y el simulador corren en el Mac del runner, no en el sandbox.
 
 ### Slack en la 0.1
 
+Programado en la fase 16 (`apps/server/src/slack/handler.ts` y `notifier.ts`):
+
+- **Lanzar.** Si el agente mencionado tiene un flujo asignado, la mención llama a `createFlowRun` en lugar de `createRun`; las comprobaciones previas (persona, `event_id`, canal, usuario permitido) son las mismas. Un agente con flujo nunca cae a una ejecución suelta: si el flujo está inactivo o no se puede ejecutar, el hilo recibe el motivo. Sin flujo, todo sigue como en "Slack hoy".
+- **El hilo queda ligado al flujo**, no a las ejecuciones de sus pasos, que no llevan columnas de Slack. Un índice único parcial impone un flujo activo por canal, hilo y agente de cara; dos agentes de cara pueden tener cada uno el suyo en el mismo hilo, y uno con flujo convive con otro sin flujo.
+- **Con un flujo activo:** una mención recibe el aviso de que ya hay uno en curso; una respuesta sin mención se ignora; `cancelar` cancela el flujo entero (`requestFlowCancel`), y queda en la bitácora y en la auditoría quién lo pidió.
+- **Con el flujo terminado**, una respuesta sin mención la atiende el agente que atendió el hilo la última vez, igual que con las ejecuciones sueltas: lanza otro flujo con la conversación previa como dato.
+- **Qué recibe el hilo**, todo por sondeo cada 2 s, marcando antes de publicar y desmarcando si Slack falla, durante una hora:
+  1. el aviso de inicio, con el enlace a la vista del flujo (lo publica el manejador al crear);
+  2. cada Entrega, en el orden en que terminaron, y el aviso de cada paso que falló o superó su tiempo, con su nombre (`flow_run_steps.slack_reported_at`). Si Slack falla con uno, los siguientes de ese flujo esperan;
+  3. el final: estado, duración (desde que se creó), costo total y enlace (`flow_runs.slack_reported_at`). Espera a que hayan salido los avisos de los pasos. El motivo de un fallo se dice una sola vez: si ya salió el aviso del paso, el final no lo repite.
+- La respuesta de texto de cada agente (el `result` de su ejecución) **no** se publica: de un flujo llega al hilo solo lo que una Entrega diga. Tampoco se suben los artefactos de los pasos (fase 19).
+
+Lo que sigue llega con las fases 17 y 19:
+
 - **Archivos:** `files:write` ya está en el manifiesto; no hay que reinstalar por eso. El tope es el de los artefactos, 50 MiB. Si el video lo supera, el runner lo recomprime una vez con `ffmpeg`; si aún no cabe, el paso falla y el hilo lo dice.
 - **Botones:** hay que activar la interactividad en el manifiesto (con Socket Mode no hace falta URL) y actualizar cada app. `SlackApi` gana publicar bloques y actualizar un mensaje; `bolt.ts` escucha las acciones.
 - Con un flujo activo en el hilo, un mensaje solo puede cancelar o responder una pregunta abierta. `cancelar` cancela el flujo entero.
@@ -453,7 +469,7 @@ docker-compose.yml, Dockerfile, CLAUDE.md, AGENTS.md
 
 ## Reglas
 
-Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa. Ya rigen, desde la fase 12, la regla 11 y lo que la regla 5 dice de las credenciales de git. Desde la fase 14 rige lo que la regla 8 dice de crear, editar y asignar flujos. Desde la fase 15, lo que la regla 4 dice de los flujos, y de la regla 6 el tiempo máximo por paso y por flujo; lanzar y cancelar un flujo desde el panel se audita (`flow_run.create`, `flow_run.cancel`).
+Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa. Ya rigen, desde la fase 12, la regla 11 y lo que la regla 5 dice de las credenciales de git. Desde la fase 14 rige lo que la regla 8 dice de crear, editar y asignar flujos. Desde la fase 15, lo que la regla 4 dice de los flujos, y de la regla 6 el tiempo máximo por paso y por flujo; lanzar y cancelar un flujo desde el panel se audita (`flow_run.create`, `flow_run.cancel`). Desde la fase 16, lo que la regla 3 dice de un flujo activo por hilo y por agente de cara y de las ejecuciones de fondo.
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox. **(0.1)** Tampoco elige comandos: un paso Grabación recibe solo el nombre de una prueba que existe en el repo, y el runner lo valida.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.

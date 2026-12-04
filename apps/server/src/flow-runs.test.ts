@@ -1016,14 +1016,18 @@ describe('lo que no se puede lanzar', () => {
   it('un flujo con pasos que el motor todavía no ejecuta, nombrando el paso', async () => {
     const face = await faceAgentWith({
       steps: [
-        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['entregar'] },
-        { key: 'entregar', type: 'delivery', config: { kind: 'branch' } },
+        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['revisar'] },
+        {
+          key: 'revisar',
+          type: 'review',
+          config: { agent: 'clasificador', reviews: 'hacer', maxRounds: 2 },
+        },
       ],
     });
     const response = await launchRaw(face.agentId);
     expect(response.statusCode).toBe(409);
     expect(response.json<{ error: string }>().error).toMatch(
-      /no se puede ejecutar\. Paso "entregar" \(type\): Los pasos de tipo Entrega todavía no se pueden ejecutar/,
+      /no se puede ejecutar\. Paso "revisar" \(type\): Los pasos de tipo Revisión todavía no se pueden ejecutar/,
     );
     expect(await ctx.database.db.select().from(flowRuns)).toEqual([]);
   });

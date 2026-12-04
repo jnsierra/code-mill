@@ -6,7 +6,7 @@ import type { ArtifactStore } from '../runs/artifacts.js';
 import { readSecretValue } from '../secrets/store.js';
 import type { SlackApi, SlackEnvelope } from './api.js';
 import { handleSlackEvent } from './handler.js';
-import { reportFinishedRuns } from './notifier.js';
+import { reportToSlack } from './notifier.js';
 
 const { agents, slackEvents } = schema;
 
@@ -140,7 +140,7 @@ export class SlackManager {
     if (this.reporting || this.stopped) return;
     this.reporting = true;
     try {
-      await reportFinishedRuns({
+      await reportToSlack({
         db: this.options.db,
         artifacts: this.options.artifacts,
         panelUrl: this.options.panelUrl,

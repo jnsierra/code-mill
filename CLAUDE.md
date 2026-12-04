@@ -211,7 +211,7 @@ El push tiene dos barreras que no comparten código, y un cambio en una se repit
 
 ## Flujos
 
-Un flujo es un dato versionado, como un agente o una skill. Se lanza desde el panel o la API con un agente que lo tiene asignado (`POST /api/flow-runs`); desde Slack ese agente todavía lanza ejecuciones sueltas (fase 16). El motor ejecuta los pasos Agente y Condición; los otros cuatro se guardan pero lanzar un flujo que los tenga responde 409.
+Un flujo es un dato versionado, como un agente o una skill. Se lanza con un agente que lo tiene asignado: desde el panel o la API (`POST /api/flow-runs`) o mencionándolo en Slack. El motor ejecuta los pasos Agente, Condición y Entrega (de texto y de branch); los demás se guardan pero lanzar un flujo que los tenga responde 409.
 
 La forma de la definición y `validateFlowDefinition` están en `packages/core/src/flows.ts`, y los usan igual el servidor y el panel: una regla nueva de validación va ahí, con su código en `FLOW_PROBLEM_CODES` y su prueba en `flows.test.ts`, no en una ruta ni en un componente. El validador devuelve todos los problemas, cada uno con el paso y el campo.
 
@@ -234,6 +234,8 @@ Un paso Agente es una ejecución normal creada con `createRun`, que acepta una v
 La salida estructurada: el runner recoge `/home/agent/salida/salida.json` y la envía tal cual en el cierre; `finishRun` la valida con `parseFlowOutput` contra el esquema del paso (`flows/step-output.ts`) y la guarda en `runs.output`. El runner no la interpreta.
 
 Para agregar un tipo de paso al motor: quítalo de lo que rechaza `flowExecutionProblems` (`core`), dale su caso en `advance` y decide qué estado del flujo usa mientras espera. Un flujo solo llega a un estado final cuando no queda ninguna ejecución suya viva.
+
+Un paso Entrega no habla con Slack: el motor deja el mensaje armado en la salida del paso (`renderFlowText` reemplaza los `{{paso.campo}}`, con cada valor escapado por `escapeSlackText`) y lo cierra en el acto. Quien publica es `slack/notifier.ts`. Un texto que lleve datos de una salida a Slack pasa siempre por esas dos funciones.
 
 Con `RUNNER_DRIVER=fake` el motor simulado deja una `salida.json` de ejemplo (el primer valor de cada enumerado), así que un flujo se puede recorrer en el panel sin gastar tokens.
 
@@ -268,4 +270,6 @@ Slack entrega cada mención dos veces (`message` y `app_mention`, con `event_id`
 En un hilo pueden trabajar varios agentes a la vez: cada listener decide mirando solo las ejecuciones de su agente. Dar de alta un agente no requiere código; los pasos están en `docs/alta-de-agente.md`.
 
 El final se publica por sondeo de `runs.slack_reported_at`, no por un aviso del servicio de ejecuciones. Los enlaces usan `PANEL_URL`.
+
+Si el agente mencionado tiene flujo (`agents.flow_id`), `handler.ts` llama a `createFlowRun` en vez de `createRun`, y el hilo queda en `flow_runs` (columnas de Slack e índice único de un flujo activo por canal, hilo y agente de cara). Las ejecuciones de los pasos heredan `origin: 'slack'` pero no llevan hilo. De un flujo, `notifier.ts` publica por sondeo tres cosas, en este orden (`reportToSlack`): las entregas y los pasos fallidos (`flow_run_steps.slack_reported_at`) y, cuando ya salieron, el final (`flow_runs.slack_reported_at`). Al tocar el manejador, comprueba los dos caminos: agente con flujo y sin flujo.
 

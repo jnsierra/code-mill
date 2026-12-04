@@ -127,9 +127,9 @@ function FlowList() {
         )}
       </div>
       <p className="notice info block" role="note">
-        Un flujo corre cuando se lanza, desde "Nueva ejecución", un agente que lo tiene asignado.
-        Hoy se ejecutan los pasos Agente y Condición; desde Slack un agente con flujo todavía lanza
-        una ejecución suelta.
+        Un flujo corre cuando se lanza un agente que lo tiene asignado, desde "Nueva ejecución" o
+        mencionándolo en Slack. Hoy se ejecutan los pasos Agente, Condición y Entrega (de texto y de
+        branch).
       </p>
       {list.isPending && <Loading label="Cargando flujos…" />}
       {list.isError && (

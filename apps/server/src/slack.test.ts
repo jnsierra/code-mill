@@ -1,19 +1,27 @@
 import type { SlackThreadMessage } from '@code-mill/core';
 import { schema } from '@code-mill/db';
 import { and, eq } from 'drizzle-orm';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { advanceFlowRuns, createFlowRun } from './flows/service.js';
+import { HttpError } from './http-error.js';
 import { ArtifactStore } from './runs/artifacts.js';
 import type { SlackApi, SlackEnvelope, SlackPost } from './slack/api.js';
 import { handleSlackEvent, type SlackHandlerContext } from './slack/handler.js';
 import { SlackManager, type SlackConnect, type SlackConnectOptions } from './slack/manager.js';
-import { reportFinishedRuns, type NotifierContext } from './slack/notifier.js';
+import {
+  reportFinishedFlowRuns,
+  reportFinishedRuns,
+  reportFlowSteps,
+  reportToSlack,
+  type NotifierContext,
+} from './slack/notifier.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
-const { auditLog, runArtifacts, runners, runs, slackEvents } = schema;
+const { auditLog, flowRunSteps, flowRuns, runArtifacts, runners, runs, slackEvents } = schema;
 
 const BOT = 'U0AGENTE01';
 const CHANNEL = 'C0C9LQHURJS';
@@ -196,7 +204,9 @@ beforeEach(async () => {
   await manager?.stop();
   manager = undefined;
   slack = new FakeSlack();
+  await ctx.database.db.update(flowRunSteps).set({ runId: null });
   await ctx.database.db.delete(runs);
+  await ctx.database.db.delete(flowRuns);
   await ctx.database.db.delete(runners);
   await ctx.database.db.delete(slackEvents);
 });
@@ -652,6 +662,606 @@ describe('publicar el final en el hilo', () => {
     });
     expect(await reportFinishedRuns(notifier())).toBe(0);
     expect(slack.posts).toEqual([]);
+  });
+});
+
+describe('flujos desde Slack', () => {
+  const THREAD = '1796321000.000100';
+  const FABRIC_BOT = 'U0FABRIC01';
+  const fabric = () => handler({ agentId: otherAgentId, botUserId: FABRIC_BOT });
+  const notifier = (api: SlackApi | null = slack): NotifierContext => ({
+    db: ctx.database.db,
+    artifacts: new ArtifactStore(tmpdir()),
+    panelUrl: PANEL,
+    apiFor: () => Promise.resolve(api),
+    log: quiet,
+  });
+  let flowCounter = 0;
+  const assigned: string[] = [];
+
+  /** Clasifica, avisa en el hilo, escribe y entrega el branch. */
+  const fullFlow = {
+    steps: [
+      {
+        key: 'clasificar',
+        type: 'agent',
+        config: {
+          agent: 'paso-de-fondo',
+          output: {
+            type: 'object',
+            properties: {
+              tipo: { type: 'string', enum: ['bug', 'feature'] },
+              resumen: { type: 'string' },
+            },
+            required: ['tipo'],
+          },
+        },
+        next: ['avisar'],
+      },
+      {
+        key: 'avisar',
+        type: 'delivery',
+        config: { kind: 'text', text: 'Entendí: {{clasificar.resumen}} ({{clasificar.tipo}})' },
+        next: ['hacer'],
+      },
+      {
+        key: 'hacer',
+        type: 'agent',
+        config: { agent: 'paso-de-fondo', repoAccess: 'write' },
+        next: ['entregar'],
+      },
+      { key: 'entregar', type: 'delivery', config: { kind: 'branch', text: 'Listo.' } },
+    ],
+  };
+  const oneStep = {
+    steps: [{ key: 'responder', type: 'agent', config: { agent: 'paso-de-fondo' } }],
+  };
+
+  /** Crea un flujo y se lo asigna a un agente de cara. */
+  async function assignFlow(faceAgentId: string, definition: unknown): Promise<string> {
+    const flow = await admin.request({
+      method: 'POST',
+      url: '/api/flows',
+      payload: { name: `flujo-slack-${(flowCounter += 1)}`, definition },
+    });
+    expect(flow.statusCode, flow.body).toBe(201);
+    const flowId = flow.json<{ flow: { id: string } }>().flow.id;
+    const patched = await admin.request({
+      method: 'PATCH',
+      url: `/api/agents/${faceAgentId}`,
+      payload: { flowId },
+    });
+    expect(patched.statusCode, patched.body).toBe(200);
+    assigned.push(faceAgentId);
+    return flowId;
+  }
+
+  const threadFlows = () =>
+    ctx.database.db
+      .select()
+      .from(flowRuns)
+      .where(and(eq(flowRuns.slackChannelId, CHANNEL), eq(flowRuns.slackThreadTs, THREAD)))
+      .orderBy(flowRuns.createdAt);
+
+  /** Hace de runner con la ejecución en cola (la del paso en marcha) y avanza el motor. */
+  async function workStep(
+    status: 'succeeded' | 'failed' = 'succeeded',
+    extra: Record<string, unknown> = {},
+  ): Promise<void> {
+    const queued = await ctx.database.db.select().from(runs).where(eq(runs.status, 'queued'));
+    expect(queued).toHaveLength(1);
+    await finishRun(queued[0]?.id ?? '', status, [], extra);
+    await advanceFlowRuns(ctx.database.db);
+  }
+
+  async function mentionFlow(context = handler()): Promise<string> {
+    const outcome = await handleSlackEvent(context, envelope(mention));
+    if (outcome.result !== 'flow_created') {
+      throw new Error(`no se lanzó el flujo: ${JSON.stringify(outcome)}`);
+    }
+    return outcome.flowRunId;
+  }
+
+  beforeAll(async () => {
+    await createAgent('paso-de-fondo');
+  });
+
+  afterEach(async () => {
+    for (const id of assigned.splice(0)) {
+      await admin.request({ method: 'PATCH', url: `/api/agents/${id}`, payload: { flowId: null } });
+    }
+  });
+
+  it('una mención a un agente con flujo lanza el flujo, ligado al hilo, y avisa con su enlace', async () => {
+    await assignFlow(agentId, fullFlow);
+    const outcome = await handleSlackEvent(handler(), envelope(mention));
+
+    const [flowRun, ...others] = await threadFlows();
+    expect(others).toEqual([]);
+    expect(outcome).toEqual({ result: 'flow_created', flowRunId: flowRun?.id });
+    expect(flowRun).toMatchObject({
+      agentId,
+      projectId,
+      origin: 'slack',
+      status: 'running',
+      instruction: '¿qué hace este repo?',
+      slackUserId: USER,
+      slackReportedAt: null,
+      requestedByUserId: null,
+    });
+
+    // No hay ejecución suelta en el hilo: la del primer paso no lleva columnas de Slack.
+    expect(await threadRuns()).toEqual([]);
+    const stepRuns = await ctx.database.db.select().from(runs);
+    expect(stepRuns).toHaveLength(1);
+    expect(stepRuns[0]).toMatchObject({
+      origin: 'slack',
+      status: 'queued',
+      slackChannelId: null,
+      slackThreadTs: null,
+      slackUserId: null,
+    });
+    expect(stepRuns[0]?.flowRunStepId).not.toBeNull();
+
+    expect(slack.reactions).toEqual(['eyes@1796321000.000100']);
+    expect(slack.posts).toEqual([
+      {
+        channel: CHANNEL,
+        threadTs: THREAD,
+        text: `⚙️ Recibido. Puedes seguir el flujo aquí: ${PANEL}/ejecuciones/flujos/${flowRun?.id}`,
+      },
+    ]);
+
+    const audit = await ctx.database.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.action, 'flow_run.create'), eq(auditLog.entityId, flowRun?.id ?? '')));
+    expect(audit[0]?.actorUserId).toBeNull();
+    expect(audit[0]?.details).toMatchObject({
+      origin: 'slack',
+      slackChannel: CHANNEL,
+      slackUser: USER,
+    });
+  });
+
+  it('Slack entrega la mención dos veces y se crea un solo flujo', async () => {
+    await assignFlow(agentId, oneStep);
+    // La misma mención llega como `message` y como `app_mention`, con `event_id` distintos.
+    const asMessage = await handleSlackEvent(
+      handler(),
+      envelope(mention, { type: 'message' }, 'Ev0MENSAJE01'),
+    );
+    const asMention = await handleSlackEvent(handler(), envelope(mention));
+    const repeated = await handleSlackEvent(handler(), envelope(mention));
+
+    expect(asMessage.result).toBe('ignored');
+    expect(asMention.result).toBe('flow_created');
+    expect(repeated).toEqual({ result: 'duplicate' });
+    expect(await threadFlows()).toHaveLength(1);
+    expect(await ctx.database.db.select().from(runs)).toHaveLength(1);
+
+    // Y en un hilo: la respuesta con mención llega también dos veces.
+    await ctx.database.db.update(flowRunSteps).set({ runId: null });
+    await ctx.database.db.delete(runs);
+    await ctx.database.db.delete(flowRuns);
+    const text = `<@${BOT}> y ahora otra cosa`;
+    const replyMessage = await handleSlackEvent(
+      handler(),
+      envelope(reply, { text }, 'Ev0MENSAJE02'),
+    );
+    const replyMention = await handleSlackEvent(
+      handler(),
+      envelope(reply, { type: 'app_mention', text }, 'Ev0MENCION02'),
+    );
+    expect(replyMessage).toEqual({ result: 'ignored', reason: 'handled_as_mention' });
+    expect(replyMention.result).toBe('flow_created');
+    expect(await threadFlows()).toHaveLength(1);
+  });
+
+  it('con un flujo en curso: la mención recibe aviso y la respuesta sin mención se ignora', async () => {
+    await assignFlow(agentId, oneStep);
+    const flowRunId = await mentionFlow();
+    slack.posts = [];
+
+    const plain = await handleSlackEvent(handler(), envelope(reply));
+    expect(plain).toEqual({ result: 'flow_busy', flowRunId });
+    expect(slack.posts).toEqual([]);
+
+    const again = await handleSlackEvent(
+      handler(),
+      envelope(reply, { type: 'app_mention', text: `<@${BOT}> otra cosa` }, 'Ev0OTRA00001'),
+    );
+    expect(again).toEqual({ result: 'flow_busy', flowRunId });
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.posts[0]?.text).toContain('Ya tengo un flujo en curso en este hilo');
+    expect(slack.posts[0]?.text).toContain(`${PANEL}/ejecuciones/flujos/${flowRunId}`);
+    expect(await threadFlows()).toHaveLength(1);
+    expect(await ctx.database.db.select().from(runs)).toHaveLength(1);
+  });
+
+  it('"cancelar" cancela el flujo entero y el hilo recibe el final', async () => {
+    await assignFlow(agentId, fullFlow);
+    const flowRunId = await mentionFlow();
+    slack.posts = [];
+
+    // De alguien que no está permitido en el proyecto, no cancela nada.
+    const stranger = await handleSlackEvent(
+      handler(),
+      envelope(reply, { text: 'cancelar', user: 'U0EXTRANA1' }, 'Ev0EXTRANA01'),
+    );
+    expect(stranger).toEqual({ result: 'ignored', reason: 'user_not_allowed' });
+    expect((await threadFlows())[0]?.status).toBe('running');
+
+    const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'cancelar' }));
+    expect(outcome).toEqual({ result: 'flow_cancel_requested', flowRunId });
+    // El paso estaba en cola: se cancela en el acto y con él el flujo. No arranca ningún otro.
+    expect((await threadFlows())[0]?.status).toBe('cancelled');
+    const stepRuns = await ctx.database.db.select().from(runs);
+    expect(stepRuns.map((run) => run.status)).toEqual(['cancelled']);
+    expect(slack.posts).toEqual([]);
+
+    const audit = await ctx.database.db
+      .select()
+      .from(auditLog)
+      .where(and(eq(auditLog.action, 'flow_run.cancel'), eq(auditLog.entityId, flowRunId)));
+    expect(audit[0]?.details).toMatchObject({ slackUser: USER });
+
+    await reportToSlack(notifier());
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.posts[0]?.text).toMatch(
+      new RegExp(`^⚙️ Flujo cancelado · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`),
+    );
+
+    // Ya sin flujo en curso, otro "cancelar" lo dice.
+    const nothing = await handleSlackEvent(
+      handler(),
+      envelope(reply, { text: 'cancelar' }, 'Ev0CANCELA02'),
+    );
+    expect(nothing).toEqual({ result: 'nothing_to_cancel' });
+  });
+
+  it('con un paso en manos de un runner, "cancelar" deja el flujo cancelándose', async () => {
+    await assignFlow(agentId, oneStep);
+    const flowRunId = await mentionFlow();
+    const created = await admin.request({
+      method: 'POST',
+      url: '/api/runners',
+      payload: { name: `r-${randomBytes(4).toString('hex')}` },
+    });
+    const { token } = created.json<{ token: string }>();
+    const call = (path: string, payload: object = {}) =>
+      ctx.app.inject({
+        method: 'POST',
+        url: `/api/runner/${path}`,
+        headers: { authorization: `Bearer ${token}` },
+        payload,
+      });
+    await call('register', { driver: 'fake', capacity: 1 });
+    const claimed = (await call('claim')).json<{ job: { runId: string } }>().job;
+
+    const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'cancelar' }));
+    expect(outcome).toEqual({ result: 'flow_cancel_requested', flowRunId });
+    expect((await threadFlows())[0]?.status).toBe('cancelling');
+    // Todavía no hay final que publicar: falta que el runner elimine el sandbox.
+    await reportToSlack(notifier());
+    expect(slack.posts.filter((post) => post.text.includes('Flujo'))).toEqual([]);
+
+    await call(`runs/${claimed.runId}/finish`, { status: 'cancelled' });
+    await advanceFlowRuns(ctx.database.db);
+    expect((await threadFlows())[0]?.status).toBe('cancelled');
+    await reportToSlack(notifier());
+    expect(slack.posts.at(-1)?.text).toContain('⚙️ Flujo cancelado');
+  });
+
+  it('el hilo recibe las entregas, con los campos como dato, y el final con el costo total', async () => {
+    await assignFlow(agentId, fullFlow);
+    const flowRunId = await mentionFlow();
+    slack.posts = [];
+
+    await workStep('succeeded', {
+      costUsd: 0.25,
+      // Lo que deja un agente es un dato: ni menciona a nadie ni se vuelve a reemplazar.
+      output: JSON.stringify({ tipo: 'bug', resumen: 'falla <!channel> & {{clasificar.tipo}}' }),
+    });
+    // La entrega de texto ya está lista y sale sin esperar al resto del flujo.
+    expect(await reportFlowSteps(notifier())).toBe(1);
+    expect(await reportFinishedFlowRuns(notifier())).toBe(0);
+    expect(slack.posts).toEqual([
+      {
+        channel: CHANNEL,
+        threadTs: THREAD,
+        text: 'Entendí: falla &lt;!channel&gt; &amp; {{clasificar.tipo}} (bug)',
+      },
+    ]);
+
+    await workStep('succeeded', { costUsd: 0.5 });
+    const [flowRun] = await threadFlows();
+    expect(flowRun?.status).toBe('succeeded');
+    await reportToSlack(notifier());
+
+    expect(slack.posts).toHaveLength(3);
+    expect(slack.posts[1]?.text).toBe(`Listo.\n\nBranch: \`${flowRun?.branchName}\``);
+    expect(flowRun?.branchName).toMatch(/^code-mill\//);
+    expect(slack.posts[2]?.text).toMatch(
+      new RegExp(
+        `^⚙️ Flujo terminado · \\d+ s · US\\$ 0\\.75 · ${PANEL}/ejecuciones/flujos/${flowRunId}$`,
+      ),
+    );
+    expect(slack.posts[2]?.markdown).toContain(
+      `[ver detalle](${PANEL}/ejecuciones/flujos/${flowRunId})`,
+    );
+    expect(slack.posts.every((post) => post.channel === CHANNEL && post.threadTs === THREAD)).toBe(
+      true,
+    );
+
+    // Otra pasada no repite nada, y las ejecuciones de los pasos no se publican por su cuenta.
+    await reportToSlack(notifier());
+    expect(await reportFinishedRuns(notifier())).toBe(0);
+    expect(slack.posts).toHaveLength(3);
+    expect(slack.uploads).toEqual([]);
+    const stepRuns = await ctx.database.db.select().from(runs);
+    expect(stepRuns.map((run) => run.slackReportedAt)).toEqual([null, null]);
+    expect((await threadFlows())[0]?.slackReportedAt).not.toBeNull();
+
+    // La vista del flujo muestra lo entregado como salida del paso.
+    const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+    const steps = detail.json<{ steps: { key: string; status: string; output: unknown }[] }>()
+      .steps;
+    expect(steps.find((step) => step.key === 'entregar')).toMatchObject({
+      status: 'succeeded',
+      output: { kind: 'branch', branch: flowRun?.branchName },
+    });
+  });
+
+  it('cuando un paso falla, el hilo lo dice con el nombre del paso y luego el final', async () => {
+    await assignFlow(agentId, fullFlow);
+    const flowRunId = await mentionFlow();
+    slack.posts = [];
+
+    await workStep('failed', { error: 'El motor terminó con código 1 <@U0OTRA>' });
+    expect((await threadFlows())[0]).toMatchObject({
+      status: 'failed',
+      error: 'El paso "clasificar" falló: El motor terminó con código 1 <@U0OTRA>',
+    });
+    await reportToSlack(notifier());
+
+    expect(slack.posts).toHaveLength(2);
+    expect(slack.posts[0]?.text).toBe(
+      '⚙️ El paso "clasificar" falló: El motor terminó con código 1 &lt;@U0OTRA&gt;',
+    );
+    // El motivo ya se dijo: el final solo lleva estado, duración y enlace.
+    expect(slack.posts[1]?.text).toMatch(
+      new RegExp(`^⚙️ Flujo fallido · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`),
+    );
+    // Ninguna entrega llegó a correr.
+    const rows = await ctx.database.db.select().from(flowRunSteps);
+    expect(rows.map((row) => row.stepKey)).toEqual(['clasificar']);
+  });
+
+  it('un flujo que supera su tiempo lo dice en el final', async () => {
+    await assignFlow(agentId, oneStep);
+    const flowRunId = await mentionFlow();
+    slack.posts = [];
+    // Dos días después: el motor cancela el paso en cola y cierra el flujo.
+    await advanceFlowRuns(ctx.database.db, new Date(Date.now() + 2 * 24 * 60 * 60 * 1000));
+    expect((await threadFlows())[0]?.status).toBe('timed_out');
+    await reportToSlack(notifier());
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.posts[0]?.text).toMatch(
+      new RegExp(
+        `^El flujo superó su tiempo máximo\\n\\n⚙️ Flujo: tiempo agotado · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`,
+      ),
+    );
+  });
+
+  it('si Slack falla, reintenta en la pasada siguiente sin cambiar el orden; sin tokens no marca nada', async () => {
+    await assignFlow(agentId, fullFlow);
+    await mentionFlow();
+    slack.posts = [];
+    await workStep('succeeded', { output: JSON.stringify({ tipo: 'feature', resumen: 'algo' }) });
+    await workStep();
+
+    await reportToSlack(notifier(null));
+    expect(slack.posts).toEqual([]);
+    expect((await threadFlows())[0]?.slackReportedAt).toBeNull();
+
+    // Falla la primera entrega: ni la segunda ni el final se le adelantan.
+    slack.failPosts = 1;
+    await reportToSlack(notifier());
+    expect(slack.posts).toEqual([]);
+    expect((await threadFlows())[0]?.slackReportedAt).toBeNull();
+
+    await reportToSlack(notifier());
+    expect(slack.posts.map((post) => post.text.split(/\s/)[0])).toEqual([
+      'Entendí:',
+      'Listo.',
+      '⚙️',
+    ]);
+  });
+
+  it('dos agentes de cara tienen cada uno su flujo en el mismo hilo', async () => {
+    await assignFlow(agentId, oneStep);
+    await assignFlow(otherAgentId, oneStep);
+    const both = `<@${BOT}> <@${FABRIC_BOT}> revisen el README`;
+    const first = await handleSlackEvent(handler(), envelope(mention, { text: both }));
+    const second = await handleSlackEvent(
+      fabric(),
+      envelope(mention, { text: both }, 'Ev0FABRIC101'),
+    );
+    expect(first.result).toBe('flow_created');
+    expect(second.result).toBe('flow_created');
+    const all = await threadFlows();
+    expect(all.map((flowRun) => flowRun.agentId).sort()).toEqual([agentId, otherAgentId].sort());
+    expect(all.every((flowRun) => flowRun.status === 'running')).toBe(true);
+
+    // Cada uno sigue limitado a un flujo activo por hilo.
+    const again = await handleSlackEvent(
+      fabric(),
+      envelope(reply, { type: 'app_mention', text: `<@${FABRIC_BOT}> otra cosa` }, 'Ev0FABRIC102'),
+    );
+    expect(again.result).toBe('flow_busy');
+    expect(await threadFlows()).toHaveLength(2);
+
+    // "cancelar" con mención detiene solo el de ese agente.
+    const onlyFabric = await handleSlackEvent(
+      fabric(),
+      envelope(reply, { type: 'app_mention', text: `<@${FABRIC_BOT}> cancelar` }, 'Ev0FABRIC103'),
+    );
+    expect(onlyFabric.result).toBe('flow_cancel_requested');
+    const status = Object.fromEntries(
+      (await threadFlows()).map((flowRun) => [flowRun.agentId, flowRun.status]),
+    );
+    expect(status[otherAgentId]).toBe('cancelled');
+    expect(status[agentId]).toBe('running');
+
+    // Sin mención, la orden le llega a cada app y cada una cancela lo suyo.
+    const plain = await handleSlackEvent(handler(), envelope(reply, { text: 'cancelar' }));
+    expect(plain.result).toBe('flow_cancel_requested');
+    expect((await threadFlows()).map((flowRun) => flowRun.status)).toEqual([
+      'cancelled',
+      'cancelled',
+    ]);
+  });
+
+  it('un agente con flujo y otro sin flujo conviven en el hilo: uno lanza el flujo y el otro una ejecución', async () => {
+    await assignFlow(agentId, oneStep);
+    const both = `<@${BOT}> <@${FABRIC_BOT}> revisen el README`;
+    const first = await handleSlackEvent(handler(), envelope(mention, { text: both }));
+    const second = await handleSlackEvent(
+      fabric(),
+      envelope(mention, { text: both }, 'Ev0FABRIC201'),
+    );
+    expect(first.result).toBe('flow_created');
+    expect(second.result).toBe('created');
+    expect(await threadFlows()).toHaveLength(1);
+    const loose = await threadRuns();
+    expect(loose.map((run) => run.agentId)).toEqual([otherAgentId]);
+  });
+
+  it('la base admite un solo flujo activo por hilo y agente, y el servicio lo responde como 409', async () => {
+    await assignFlow(agentId, oneStep);
+    await mentionFlow();
+    const input = {
+      agentId,
+      projectId,
+      instruction: 'otra vez',
+      origin: 'slack' as const,
+      requestedByUserId: null,
+      slack: { channelId: CHANNEL, threadTs: THREAD, userId: USER },
+    };
+    const error = await createFlowRun(ctx.database.db, input).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(HttpError);
+    expect(error).toMatchObject({
+      statusCode: 409,
+      message: 'Este agente ya tiene un flujo en curso en este hilo',
+    });
+    expect(await threadFlows()).toHaveLength(1);
+    // Nada del segundo intento quedó a medias.
+    expect(await ctx.database.db.select().from(runs)).toHaveLength(1);
+
+    // En otro hilo sí puede.
+    const elsewhere = await createFlowRun(ctx.database.db, {
+      ...input,
+      slack: { ...input.slack, threadTs: '1796329999.000100' },
+    });
+    expect(elsewhere.status).toBe('running');
+
+    // La base exige el hilo completo y que lo de Slack lo tenga.
+    const [existing] = await threadFlows();
+    if (!existing) throw new Error('sin flujo');
+    const copy = { ...existing, id: randomUUID() };
+    await expect(
+      ctx.database.db
+        .insert(flowRuns)
+        .values({ ...copy, status: 'succeeded', slackChannelId: null, slackThreadTs: null }),
+    ).rejects.toThrow();
+    await expect(
+      ctx.database.db
+        .insert(flowRuns)
+        .values({ ...copy, status: 'succeeded', slackThreadTs: null }),
+    ).rejects.toThrow();
+  });
+
+  it('con el flujo inactivo dice por qué no puede y no cae a una ejecución suelta', async () => {
+    const flowId = await assignFlow(agentId, oneStep);
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/flows/${flowId}`,
+      payload: { active: false },
+    });
+    const outcome = await handleSlackEvent(handler(), envelope(mention));
+    expect(outcome.result).toBe('rejected');
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.posts[0]?.text).toMatch(
+      /^⚙️ No pude lanzar el flujo: El flujo flujo-slack-\d+ está inactivo\.$/,
+    );
+    expect(slack.reactions).toEqual([]);
+    expect(await threadFlows()).toEqual([]);
+    expect(await ctx.database.db.select().from(runs)).toEqual([]);
+  });
+
+  it('una mención sin texto pide el pedido y no lanza nada', async () => {
+    await assignFlow(agentId, oneStep);
+    const outcome = await handleSlackEvent(handler(), envelope(mention, { text: `<@${BOT}>` }));
+    expect(outcome).toEqual({ result: 'empty' });
+    expect(await threadFlows()).toEqual([]);
+  });
+
+  it('terminado el flujo, una respuesta en el hilo lanza otro con la conversación como dato', async () => {
+    await assignFlow(agentId, oneStep);
+    await mentionFlow();
+    await workStep();
+    expect((await threadFlows())[0]?.status).toBe('succeeded');
+    slack.thread = [
+      {
+        ts: '1796321000.000100',
+        user: USER,
+        fromAgent: false,
+        text: `<@${BOT}> ¿Qué hace este repo?`,
+      },
+      { ts: '1796321050.000200', fromAgent: true, text: '⚙️ Recibido.' },
+    ];
+
+    // A otro agente no le concierne: el hilo lo atendió el flujo de este.
+    const other = await handleSlackEvent(fabric(), envelope(reply, {}, 'Ev0FABRIC301'));
+    expect(other).toEqual({ result: 'ignored', reason: 'thread_of_another_agent' });
+
+    const outcome = await handleSlackEvent(handler(), envelope(reply));
+    expect(outcome.result).toBe('flow_created');
+    const [, second] = await threadFlows();
+    expect(second?.status).toBe('running');
+    expect(second?.instruction).toContain('Conversación previa en este hilo de Slack');
+    expect(second?.instruction).toContain('¿Qué hace este repo?');
+  });
+
+  it('un flujo lanzado desde el panel hace sus entregas sin publicar nada', async () => {
+    await assignFlow(agentId, fullFlow);
+    const launched = await admin.request({
+      method: 'POST',
+      url: '/api/flow-runs',
+      payload: { agentId, projectId, instruction: 'desde el panel', origin: 'panel' },
+    });
+    expect(launched.statusCode, launched.body).toBe(201);
+    await workStep('succeeded', { output: JSON.stringify({ tipo: 'bug' }) });
+    await workStep();
+
+    const [flowRun] = await ctx.database.db.select().from(flowRuns);
+    expect(flowRun).toMatchObject({ status: 'succeeded', slackThreadTs: null });
+    const rows = await ctx.database.db.select().from(flowRunSteps).orderBy(flowRunSteps.createdAt);
+    const delivered = rows.filter((row) => row.type === 'delivery');
+    // Un campo opcional que el agente no dejó se dice, no se inventa.
+    expect(delivered.map((row) => row.output)).toEqual([
+      { kind: 'text', text: 'Entendí: (sin valor) (bug)' },
+      {
+        kind: 'branch',
+        text: `Listo.\n\nBranch: \`${flowRun?.branchName}\``,
+        branch: flowRun?.branchName,
+      },
+    ]);
+
+    await reportToSlack(notifier());
+    expect(slack.posts).toEqual([]);
+    expect(delivered.every((row) => row.slackReportedAt === null)).toBe(true);
   });
 });
 

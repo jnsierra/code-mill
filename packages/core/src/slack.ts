@@ -19,6 +19,14 @@ function unescapeSlack(text: string): string {
   return text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&');
 }
 
+/**
+ * Escapa un dato para ponerlo en el texto de un mensaje: sin `<` ni `>` no puede formar una
+ * mención (`<@U…>`, `<!channel>`) ni un enlace.
+ */
+export function escapeSlackText(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
 /** Texto de un mensaje sin la mención al propio agente. */
 export function slackRequestText(text: string, botUserId: string): string {
   return unescapeSlack(text.replaceAll(`<@${botUserId}>`, ' '))

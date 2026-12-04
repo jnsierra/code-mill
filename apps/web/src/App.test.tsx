@@ -415,7 +415,9 @@ describe('App', () => {
       expect(html).toMatch(
         new RegExp(`<option value="${flowId}" selected="">flujo-de-ayuda</option>`),
       );
-      expect(html).toContain('lanza el flujo en vez de una ejecución suelta');
+      expect(html).toContain(
+        'las menciones en Slack lanzan el flujo en vez de una ejecución suelta',
+      );
       expect(html).not.toContain('todavía no se ejecutan');
 
       const list = render('/agentes', session('lector'), undefined, agentSeed);
