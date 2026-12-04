@@ -96,3 +96,27 @@ Con el código nuevo: `docker compose up -d --build` (no hay migración) o `dock
 10. En una pantalla estrecha (menos de 1100 px) la lista de pasos pasa arriba del formulario.
 
 Si todo pasa, cambiar el estado de la fase a «Terminada» en `docs/fases/README.md`.
+
+### Prueba manual (4 dic 2026)
+
+Con el usuario, sobre `flujo-prueba-2` en el panel (`app` reconstruido, migraciones 0009 a 0011 aplicadas; respaldo previo en `~/Documents/respaldos-code-mill/`).
+
+- **Probado y bien:**
+  - Formulario con gráfico y lista; clic en una caja abre su paso.
+  - Validación en vivo: clave repetida, destino quitado y paso sin camino. Cada problema sale junto a su campo, las cajas se ven en rojo con su número y no se puede guardar.
+  - Enter no guarda.
+  - Renombrar `revisar` a `revision` arrastra `next` y la plantilla `{{revision.veredicto}}` de la Entrega.
+  - Duplicar y quitar.
+  - Vista previa de Agente y Revisión, completa con el pedido y el esquema.
+  - Guardar la v2 y comparar v1 con v2: resumen por paso y diff del JSON.
+  - Temas claro y oscuro.
+- **Defecto encontrado y corregido** (commit aparte): el aviso "Guardada la versión N." quedaba debajo de la barra fija y no se veía; ahora va dentro de la barra (`SaveStatus`).
+- **Detalles menores sin cambio:**
+  - La etiqueta de la flecha de vuelta de una Revisión se corta en el borde del gráfico y se lee desplazándolo.
+  - El recuadro de la vista previa se desplaza por dentro sin barra visible en macOS.
+- **No probado a mano:**
+  - La vista JSON con importar un archivo.
+  - El rol lector.
+  - Una pantalla de menos de 1100 px.
+  - La Entrega, la Pregunta y la Grabación en la vista previa.
+- `flujo-prueba-2` quedó en la v2; la v1 se puede restaurar desde Historial.

@@ -86,3 +86,28 @@ Si todo pasa, cambiar el estado de la fase a «Terminada» en `docs/fases/README
 
 - **Corrección tras la prueba manual (defecto 1, gráfico):** el nombre del agente ya no se corta en las cajas de Agente y Revisión: esas cajas pasaron de 232 a 256 px y «· escribe» subió a la línea del tipo, así que el motor y el agente tienen la línea de abajo para ellos solos (cabe un nombre de unos 18 caracteres, como «autor-prueba» o «padre-desarrollo»). Además, cada caja, en el diseñador y en una ejecución, lleva un `title` con su texto completo: tipo, clave, nombre, motor, agente y la nota de vueltas (`stepNodeTitle`, en `FlowGraph.tsx`; prueba en `FlowGraph.test.tsx`).
 - **Corrección tras la prueba manual (defecto 2, guardar):** el resultado de guardar sale siempre junto a su botón con `SaveStatus` (`apps/web/src/SaveStatus.tsx`: icono y texto, colores de `--st-done`/`--st-failed`, `role="status"` siempre montado, el mensaje de la API si falla): en la barra fija del editor de un flujo (y de «Crear flujo»), en «Guardar ajustes» de un agente y de un flujo, en la barra de «Guardar» de la configuración de un agente y en los dos botones de Ajustes. Ese resultado vive ahora en la pantalla de arriba, porque esos formularios se vuelven a montar al recargar (`key`) y perdían el estado de su mutación; por eso no se veía nada. Prueba en `SaveStatus.test.tsx`.
+
+### Prueba manual (4 dic 2026)
+
+Con el usuario, con el runner falso (`RUNNER_DRIVER=fake`, sin tokens): `flujo-prueba-2` v2 asignado a `redactor` y lanzado desde Ejecuciones.
+
+- **Probado y bien:**
+  - El gráfico de la ejecución arriba de la tabla.
+  - Inicio y Fin.
+  - El estado de cada paso con color, icono y texto, que avanza solo: Terminado, luego "En curso · vuelta 1 de 2", y al final todo Terminado.
+  - El camino recorrido resaltado y la Entrega pendiente punteada.
+  - El logo de Claude con su nombre.
+  - La flecha de vuelta de la Revisión.
+  - Temas claro y oscuro.
+  - En el diseñador: cajas por tipo, resaltado del paso abierto y cajas en rojo con su número de problemas.
+- **Defecto encontrado y corregido** (commit aparte): el nombre del agente se cortaba ("autor-pru…") sin forma de verlo entero.
+- **Observaciones sin cambio:**
+  - El icono de "En curso" (el molino) a ese tamaño se parece a una ✖.
+  - Con un flujo en curso, la barra lateral seguía diciendo "0 en curso"; puede ser porque el runner falso es muy rápido. No se investigó.
+- **No probado a mano:**
+  - Una Revisión con dos vueltas (el runner falso aprueba a la primera; la cubren las pruebas automáticas).
+  - Una Condición en una ejecución, con su rama resaltada.
+  - Los pasos que no corrieron, atenuados.
+  - El logo de Codex.
+  - Las peticiones de red del navegador.
+- Al terminar se quitó el flujo de `redactor`, `.env.runner` volvió a `sbx` y se detuvo el runner.
