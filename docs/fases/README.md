@@ -4,19 +4,40 @@ Se trabaja una fase por sesión, en orden. Cada archivo tiene el mismo formato: 
 
 Al cerrar una fase: llena sus "Notas de cierre" y cambia su estado en esta tabla.
 
+## Fases 0 a 10: terminadas
+
+Dejaron la fábrica funcionando con ejecuciones sueltas: Docker, base de datos, panel, agentes y skills, runner y cola, sandboxes con los dos motores, ejecuciones en el panel, Slack y dos agentes.
+
+Sus archivos se eliminaron y están en el historial de git. Lo que seguía vigente de sus notas de cierre pasó a [`../arquitectura.md`](../arquitectura.md) y a `CLAUDE.md`.
+
+## Versión 0.1: flujos que encadenan agentes
+
+El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arquitectura.md).
+
 | Fase | Archivo | Entrega | Estado |
 |---|---|---|---|
-| 0 | [00-descubrimiento.md](00-descubrimiento.md) | Configuración de Slack registrada y `sbx` validado a mano | Terminada |
-| 1 | [01-esqueleto-docker.md](01-esqueleto-docker.md) | Monorepo y `docker compose up` con `/health` | Terminada |
-| 2 | [02-base-de-datos.md](02-base-de-datos.md) | Esquema, migraciones y datos iniciales | Terminada |
-| 3 | [03-autenticacion-panel.md](03-autenticacion-panel.md) | Inicio de sesión, roles y cascarón del panel | Terminada |
-| 4 | [04-proyectos-skills.md](04-proyectos-skills.md) | Administración de proyectos y skills | Terminada |
-| 5 | [05-agentes.md](05-agentes.md) | Administración de agentes y secretos | Terminada |
-| 6 | [06-runner-cola.md](06-runner-cola.md) | Runner y cola con sandbox falso | Terminada |
-| 7 | [07-sandbox-motores.md](07-sandbox-motores.md) | Ejecuciones reales con Claude Code y Codex | Terminada |
-| 8 | [08-ejecuciones-panel.md](08-ejecuciones-panel.md) | Lanzar, ver en vivo y cancelar desde el panel | Terminada |
-| 9 | [09-slack.md](09-slack.md) | Lanzar desde Slack con la app existente | Terminada |
-| 10 | [10-segundo-agente.md](10-segundo-agente.md) | `agente-question` y `agente-fabric` separados | Terminada |
-| 11 | [11-linux-aws.md](11-linux-aws.md) | Despliegue en el Linux de destino | Pendiente |
+| 12 | [12-branches-push.md](12-branches-push.md) | Branch por requerimiento y push del runner con sus dos barreras | Pendiente |
+| 13 | [13-agentes-del-proyecto.md](13-agentes-del-proyecto.md) | Agente padre que invoca agentes y skills del proyecto | Pendiente |
+| 14 | [14-flujos-datos.md](14-flujos-datos.md) | Flujos versionados, validación y editor JSON provisional | Pendiente |
+| 15 | [15-motor-flujos.md](15-motor-flujos.md) | Motor con pasos Agente y Condición, salida estructurada y vista en el panel | Pendiente |
+| 16 | [16-flujos-slack.md](16-flujos-slack.md) | Flujos desde Slack y Entrega de texto y de branch | Pendiente |
+| 17 | [17-pregunta.md](17-pregunta.md) | Pregunta con botones | Pendiente |
+| 18 | [18-revision.md](18-revision.md) | Revisión con vueltas y máximo | Pendiente |
+| 19 | [19-entrega-archivos.md](19-entrega-archivos.md) | Archivos entre pasos y Entrega de archivos al hilo | Pendiente |
+| 20 | [20-grabacion-base.md](20-grabacion-base.md) | Grabación en el host sobre el branch base | Pendiente |
+| 21 | [21-grabacion-branch.md](21-grabacion-branch.md) | Grabación del branch escrito por el agente | Pendiente |
+| 22 | [22-disenador-formulario.md](22-disenador-formulario.md) | Editor por formulario con validación y vista previa | Pendiente |
+| 23 | [23-vista-grafico.md](23-vista-grafico.md) | Vista de gráfico, también de una ejecución en curso | Pendiente |
+| 24 | [24-flujos-reales.md](24-flujos-reales.md) | Los flujos de Ayuda y de Desarrollo, de punta a punta | Pendiente |
 
-Después de la fase 11 se definen, cada uno como fase nueva, el comportamiento de `agente-question` (investigación y pruebas e2e con video) y de `agente-fabric` (ciclo de desarrollo hasta pull request).
+Las fases 17, 20, 21 y 24 necesitan a la persona dueña del Slack y del Mac: no se pueden cerrar solo con pruebas automáticas.
+
+## Aplazada
+
+| Fase | Archivo | Entrega | Estado |
+|---|---|---|---|
+| 11 | [11-linux-aws.md](11-linux-aws.md) | Despliegue en el Linux de destino | Aplazada, fuera de la 0.1 |
+
+## Después de la 0.1
+
+Arrastrar y conectar en el lienzo del diseñador, MCP (Figma, Jira) dentro del sandbox, pull requests y la fase 11.

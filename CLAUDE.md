@@ -6,14 +6,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Una fábrica de software autónoma. Usuarios de Slack mencionan a un agente (`@agente-question`, `@agente-fabric`) y la fábrica ejecuta Claude Code o Codex dentro de un Docker Sandbox sobre el repo del proyecto. Se administra desde un panel web: agentes, skills, proyectos, runners y ejecuciones.
 
-El diseño completo está en `docs/arquitectura.md`. Léelo antes de tomar decisiones de estructura.
+El diseño completo está en `docs/arquitectura.md`. Léelo antes de tomar decisiones de estructura. Incluye la versión 0.1 (flujos que encadenan agentes), diseñada y todavía sin programar: se construye con las fases 12 a 24.
 
 ## Cómo se trabaja en este repo
 
 El desarrollo va por fases pequeñas, documentadas en `docs/fases/`.
 
 - Trabaja **una sola fase por sesión**. Antes de empezar, lee `docs/fases/README.md` para saber cuál sigue y luego el archivo de esa fase.
-- Lee las "Notas de cierre" de la fase anterior: registran desvíos del plan que afectan a la siguiente.
+- Lee las "Notas de cierre" de la fase anterior: registran desvíos del plan que afectan a la siguiente. Los archivos de las fases 0 a 10 se eliminaron (están en el historial de git); lo que seguía vigente de sus notas está en `docs/arquitectura.md` y en este archivo.
 - No adelantes trabajo de fases posteriores; cada archivo de fase tiene una sección "Fuera de alcance".
 - Al terminar: comprueba el "Criterio de terminado", llena "Notas de cierre" y actualiza el estado en `docs/fases/README.md`.
 - Si una fase obliga a cambiar la arquitectura, actualiza `docs/arquitectura.md` en el mismo cambio.
@@ -45,7 +45,11 @@ seeds/             agentes y skills iniciales
 
 TypeScript, Node 22, pnpm workspaces, Fastify, Postgres 17 con Drizzle, Zod, Bolt for JS, React con Vite y TanStack Query, Vitest. La cola es una tabla en Postgres con `FOR UPDATE SKIP LOCKED`; no se usa Redis.
 
+TypeScript se queda en 6.0.x: `typescript-eslint` todavía no soporta la 7. `pnpm lint` usa `strictTypeChecked`. Prettier no toca los `.md`.
+
 ## Reglas que el código debe respetar
+
+Las reglas 1 a 9 rigen hoy. Las 10 a 12 y los añadidos de la 0.1 a las anteriores están en la sección "Reglas" de `docs/arquitectura.md`; cada uno entra en vigor con la fase que lo implementa. Si una fase choca con una regla, no la relajes en silencio: dilo y propón cómo queda.
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
@@ -90,7 +94,11 @@ Puertos, todos en `127.0.0.1` y configurables en `.env`: **3100** panel y API (`
 
 Las pruebas de `packages/db` y de `apps/server` corren contra el Postgres de Docker: cada archivo crea una base temporal, le aplica las migraciones y la borra. Usan `DATABASE_URL` del `.env` (o `TEST_DATABASE_URL`).
 
-`app` aplica las migraciones al arrancar y, si la base no tiene proyectos, skills ni agentes, carga `seeds/`. El esquema vive en `packages/db/src/schema/` y cada tabla tiene su esquema Zod en `packages/core/src/entities.ts`; `pnpm typecheck` falla si dejan de coincidir. Las migraciones ya aplicadas no se editan: se genera una nueva.
+`app` sirve el panel compilado si existe `WEB_DIST`, con `index.html` como respuesta de respaldo para todo `GET` fuera de `/api` y `/health`.
+
+`app` aplica las migraciones al arrancar y, si la base no tiene proyectos, skills ni agentes, carga `seeds/` (formato: `projects/<nombre>.json`, `skills/<nombre>/SKILL.md` más adjuntos, `agents/<nombre>/agent.json` y `ROLE.md`). El esquema vive en `packages/db/src/schema/` y cada tabla tiene su esquema Zod en `packages/core/src/entities.ts`; `pnpm typecheck` falla si dejan de coincidir. Las migraciones ya aplicadas no se editan: se genera una nueva.
+
+Al escribir SQL a mano: los identificadores son UUID v4 salvo `run_events` y `audit_log`, que usan un entero creciente; `updated_at` lo pone Drizzle en cada `update`, no hay triggers. Con subconsultas correlacionadas Drizzle deja las columnas sin calificar: usa SQL con alias, como en `apps/server/src/routes/skills.ts`.
 
 Los paquetes internos (`@code-mill/core`, `@code-mill/db`) se consumen desde su código fuente en desarrollo, pruebas, lint y typecheck mediante la condición de exports `@code-mill/source`; no hace falta compilarlos antes. Solo los builds y Docker usan `dist/`. Un paquete nuevo debe copiar el `package.json` y los dos `tsconfig` de `packages/core`.
 
@@ -131,11 +139,15 @@ await db.transaction(async (tx) => {
 });
 ```
 
-Nunca pongas contraseñas, tokens ni identificadores de sesión en `details`; `recordAudit` además descarta las claves que lo parezcan. Las respuestas de usuarios se arman con `publicUserColumns`, que no incluye `password_hash`.
+Nunca pongas contraseñas, tokens ni identificadores de sesión en `details`; `recordAudit` además descarta las claves que lo parezcan. Las rutas del runner (`access: 'runner'`) son la excepción: no escriben auditoría, porque son acciones de una máquina y quedan en los eventos de la ejecución. Las respuestas de usuarios se arman con `publicUserColumns`, que no incluye `password_hash`.
 
 **Panel.** Las pantallas y el rol mínimo para verlas están en `PANEL_SECTIONS` (`packages/core/src/access.ts`); el contenido de cada una se registra en `PAGES` de `apps/web/src/App.tsx`. El panel solo oculta; la API es quien impide.
 
 **Pruebas de API.** `createTestContext()` de `apps/server/src/testing.ts` levanta la aplicación sobre una base temporal y da `loginAs('admin' | 'operador' | 'lector')`, cuyo `request()` ya envía cookie y token CSRF. Necesitan `pnpm db:up`, como las de `packages/db`.
+
+Dos pruebas vigilan todas las rutas: `access.test.ts` las recorre sola y exige 401 sin sesión, y `secrets.test.ts` captura cada respuesta para comprobar que ningún secreto sale completo. Al agregar rutas que devuelvan secretos o datos derivados, súmalas a la segunda.
+
+Un `POST` con `content-type: application/json` y sin cuerpo da 400 en Fastify; `apiRequest` no pone esa cabecera si no hay cuerpo.
 
 ## Proyectos y skills
 
@@ -167,7 +179,7 @@ Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env
 
 `SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`, y `RepoMirror` (`apps/runner/src/repo-mirror.ts`) el único que invoca `git`. Los dos usan `spawnProcess`: sin shell y con argumentos en lista. Si agregas un argumento que venga de un proyecto, un agente o una ejecución, valídalo ahí mismo y ponlo después de `--` cuando el programa lo admita.
 
-Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta de skills y conversión de su salida a los eventos comunes). Sus pruebas reproducen salidas reales grabadas en `src/fixtures/`; si un motor cambia de formato, graba una salida nueva en vez de editar la existente. El modelo `default` significa "no pasar `--model`".
+Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta de skills y conversión de su salida a los eventos comunes). Sus pruebas reproducen salidas reales grabadas en `src/fixtures/`; si un motor cambia de formato, graba una salida nueva en vez de editar la existente. Un evento `error` suelto de Codex ("Reconnecting…") no es un fallo: solo lo son `turn.failed` o un código de salida distinto de cero. El modelo `default` significa "no pasar `--model`".
 
 `pnpm test:sbx` no corre con `pnpm test`: crea sandboxes y usa las credenciales de los motores del host. Después de tocar el driver, los adaptadores o `job.ts`, córrela y comprueba con `sbx ls` que no quede ningún sandbox `cm-`. El runner compilado (`apps/runner/dist`) no se actualiza solo: `pnpm build` antes de probarlo con `node`.
 
@@ -193,7 +205,7 @@ Las pruebas de `apps/web` corren en Node con `renderToString`, sin DOM: lo que d
 
 ## Slack
 
-Todo vive en `apps/server/src/slack/`. `handler.ts` decide qué hacer con un evento y `notifier.ts` publica los finales; los dos hablan con Slack solo por la interfaz `SlackApi`, y sus pruebas (`apps/server/src/slack.test.ts`) usan un Slack de mentira. `bolt.ts` es el único archivo que importa `@slack/bolt` y `@slack/web-api`. Las reglas de texto y el manifiesto están en `packages/core/src/slack.ts`.
+Todo vive en `apps/server/src/slack/`. `handler.ts` decide qué hacer con un evento y `notifier.ts` publica los finales; los dos hablan con Slack solo por la interfaz `SlackApi`, y sus pruebas (`apps/server/src/slack.test.ts`) usan un Slack de mentira. `bolt.ts` es el único archivo que importa `@slack/bolt` y `@slack/web-api`. Las cargas de `slack/fixtures/` no son grabaciones reales: se armaron con el formato documentado por Slack. Las reglas de texto y el manifiesto están en `packages/core/src/slack.ts`.
 
 `SlackManager` mantiene un listener por agente activo con sus dos tokens. Toda ruta que cambie un agente o el valor de un secreto termina con `void slack?.sync()`.
 

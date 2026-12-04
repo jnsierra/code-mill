@@ -2,11 +2,14 @@
 
 ## Contexto
 
-El repo `code-mill` está vacío. Se quiere una fábrica que recibe pedidos por Slack (`@agente-question`, `@agente-fabric`) y ejecuta Claude Code o Codex dentro de Docker Sandboxes sobre el repo de un proyecto.
+code-mill es una fábrica que recibe pedidos por Slack (`@agente-question`, `@agente-fabric`) y ejecuta Claude Code o Codex dentro de Docker Sandboxes sobre el repo de un proyecto. Se administra desde un panel web.
 
-Este plan cubre **cómo se administra y cómo se lanza**: despliegue con Docker, base de datos y panel web para administrar agentes, skills, proyectos y ejecuciones. Queda fuera por ahora qué hace cada agente por dentro (las etapas de `agente-fabric`, las pruebas e2e); el diseño las deja como datos configurables para agregarlas después.
+Este documento tiene dos partes:
 
-Decisiones previas que se mantienen: se desarrolla y corre primero en el Mac y luego en Linux en AWS; se empieza de cero; los sandboxes lanzan Claude Code y Codex con la sesión del host.
+- **Lo que existe hoy** (fases 0 a 10, terminadas): despliegue con Docker, base de datos, panel, runner, sandboxes, motores y Slack. Una mención lanza **una** ejecución de **un** agente.
+- **La versión 0.1** (diseñada, todavía sin programar): **flujos** que encadenan agentes. Está en la sección [Flujos (0.1)](#flujos-01) y se construye con las fases 12 a 24 de [fases/README.md](fases/README.md).
+
+Se desarrolla y corre en el Mac. El despliegue en Linux en AWS (fase 11) está aplazado y fuera de la 0.1.
 
 ## El punto crítico: "todo en Docker" y los sandboxes
 
@@ -17,14 +20,13 @@ Solución: separar en dos piezas, como hacen los runners de GitHub Actions.
 - **Plano de control, 100 % en Docker Compose:** base de datos, API, listener de Slack, panel web.
 - **Runner, un proceso pequeño en el host:** pide trabajos al plano de control por HTTP saliente y ejecuta `sbx`. Es lo único fuera de Docker.
 
-El runner tiene dos drivers intercambiables:
+Drivers del runner:
 
-| Driver | Aislamiento | Dónde corre el runner | Cuándo |
-|---|---|---|---|
-| `sbx` | microVM, proxy de credenciales, red denegada por defecto | Proceso en el host | Mac ahora; Linux con KVM |
-| `docker` | Contenedor normal (más débil) | Contenedor con acceso al socket de Docker | Hosts sin KVM (EC2 normal, Amazon WorkSpaces) |
-
-Con el driver `docker` sí queda todo en Docker, a cambio de menos aislamiento y de pasar las credenciales como secretos al contenedor. Recomiendo `sbx` mientras el host lo permita.
+| Driver | Aislamiento | Estado |
+|---|---|---|
+| `sbx` | microVM, proxy de credenciales, red denegada por defecto | El que se usa |
+| `fake` | Ninguno: simula el sandbox y un motor que escribe con el formato real | Solo pruebas |
+| `docker` | Contenedor normal (más débil), para hosts sin KVM | **No implementado**; es una de las opciones de la fase 11 |
 
 ## Arquitectura
 
@@ -45,16 +47,34 @@ Slack (una app por agente, Socket Mode)          Navegador
 
 El plano de control es determinista: no hay un LLM escuchando Slack. Los LLM viven solo dentro de los sandboxes.
 
-## Qué se administra (modelo de datos)
+## Modelo de datos
 
-- **Proyectos:** repo, rama por defecto, canales de Slack asociados, lista de red permitida, motor por defecto.
-- **Agentes:** nombre, app de Slack (tokens cifrados), motor (`claude` | `codex`), modelo, prompt de rol, skills asignadas, límites (tiempo, turnos), activo/inactivo. Versionados: cada edición crea una versión y cada ejecución guarda con cuál corrió.
-- **Skills:** nombre, descripción, `SKILL.md` y archivos adjuntos, versionadas. Se asignan a agentes. Se pueden importar y exportar como carpeta.
-- **Runners:** nombre, token, driver, capacidad, último latido, estado.
-- **Ejecuciones:** agente y versión, proyecto, origen (Slack, panel, API), hilo de Slack, estado, eventos, duración, costo, artefactos.
-- **Secretos:** cifrados en la base con una clave maestra que llega por variable de entorno.
-- **Usuarios del panel:** roles `admin`, `operador`, `lector`. **Usuarios de Slack permitidos** por proyecto.
-- **Ajustes globales:** concurrencia máxima, pausa general.
+- **Proyectos:** repo, rama por defecto, canales de Slack, usuarios de Slack permitidos, lista de red permitida, motor por defecto. No se borran: se desactivan.
+- **Agentes:** en `agents` va lo no versionado (nombre, descripción, activo y las referencias a los dos secretos de Slack). En `agent_versions`, lo versionado: motor (`claude` | `codex`), modelo, prompt de rol, límites (de 30 s a 4 h, hasta 500 turnos) y skills (hasta 50). No se borran: se desactivan. Un agente sin tokens de Slack es válido: se lanza desde el panel o la API y no atiende menciones.
+- **Skills:** `SKILL.md` y adjuntos, versionadas. El nombre sale del frontmatter y no se puede cambiar. Guardar sin cambios responde 409. No se borra una skill que usa un agente o usó una ejecución.
+- **Runners:** nombre, token, driver, capacidad, `enabled` y último latido. No hay columna de estado: "en línea" se deduce del latido. El token es `cmr_` más 32 bytes, se muestra una sola vez y se guarda su SHA-256.
+- **Ejecuciones:** agente y versión exacta, proyecto, origen (`slack`, `panel`, `api`), hilo de Slack, estado, intento, costo, error. Sus skills ya resueltas quedan en `run_skills`; sus eventos en `run_events`; sus archivos en `run_artifacts` (solo la clave en disco, no el contenido). No hay columna de resultado: el texto final es el último evento `result`.
+- **Secretos:** cifrados con AES-256-GCM. `encrypted_value` es `versión(1) | iv(12) | etiqueta(16) | cifrado`, con el id del secreto como dato autenticado. **No hay rotación de la clave maestra.** Rotar un secreto conserva su id; no se borra uno en uso.
+- **Usuarios del panel:** roles `admin`, `operador`, `lector`. Correo único sin distinguir mayúsculas.
+- **Ajustes globales:** `max_concurrent_runs` (4 por defecto, hasta 32) y `paused`.
+
+**Versionado.** Las versiones de agentes y skills no se modifican. La vigente es la de número mayor; no hay columna "versión actual". Restaurar una anterior crea una versión nueva con ese contenido. En `agent_version_skills`, `skill_version_id` en `null` significa "la última al crear la ejecución".
+
+**Restricciones que impone la base:** la versión registrada en una ejecución es del agente registrado (claves foráneas compuestas); no se borra lo que una ejecución usó; un canal de Slack pertenece a un solo proyecto; una ejecución activa por canal, hilo y agente (índice único parcial); `slack_events.event_id` es clave primaria.
+
+### Estados de una ejecución
+
+Definidos en `packages/core/src/run-status.ts`. Las transiciones las valida la aplicación (`assertRunTransition`), no la base.
+
+| Estado | Significado | Puede pasar a |
+|---|---|---|
+| `queued` | En cola | `preparing`, `cancelled` |
+| `preparing` | Un runner la reclamó y crea el sandbox | `running`, `failed`, `timed_out`, `cancelling`, `queued` |
+| `running` | El motor trabaja | `succeeded`, `failed`, `timed_out`, `cancelling`, `queued` |
+| `cancelling` | Se pidió cancelar; falta que el runner elimine el sandbox | `cancelled`, `failed` |
+| `succeeded`, `failed`, `cancelled`, `timed_out` | Finales | ninguno |
+
+Volver a `queued` existe para la recuperación de un runner perdido.
 
 ## Cómo se lanza una ejecución
 
@@ -62,33 +82,266 @@ Tres entradas, un mismo camino:
 
 1. **Slack:** mención a la app de un agente en un canal asociado a un proyecto. El hilo queda ligado a la ejecución; las respuestas en el hilo son nuevas entradas.
 2. **Panel:** botón "Nueva ejecución" (agente, proyecto, instrucción).
-3. **API:** `POST /api/runs`, para automatizar después.
+3. **API:** `POST /api/runs`.
 
 Camino común:
 
-1. El plano de control crea la ejecución en estado `en cola`.
-2. Un runner libre la reclama (`SELECT … FOR UPDATE SKIP LOCKED`, sin Redis).
-3. El runner mantiene en el host una copia del repo del proyecto y crea el sandbox a partir de ella (`sbx create --clone --skills=off`, con `--memory` y `--cpus` fijos). Copia las skills del agente a la carpeta de usuario del sandbox (fuera del repo, para que no entren en commits) y ejecuta el motor en modo headless.
-4. Los eventos del motor suben al plano de control, se guardan y se ven en vivo en el panel; el resumen se publica en el hilo de Slack. Para Slack, el plano de control revisa cada pocos segundos qué ejecuciones terminaron sin publicar (`runs.slack_reported_at`) y publica la última respuesta del motor.
-5. Al terminar, el runner trae al repo del host las ramas que creó el agente (`git fetch sandbox-<nombre>`), entrega artefactos y elimina el sandbox. Cancelar desde el panel o Slack llega al runner en el siguiente latido; el runner cancela eliminando el sandbox con `sbx rm --force`, porque matar el `sbx exec` del host no detiene el proceso dentro del sandbox.
+1. El plano de control crea la ejecución en `queued` (`createRun`).
+2. Un runner libre la reclama (`claimRun`). Dentro de una transacción toma un candado de aviso (`pg_advisory_xact_lock`), lee `paused` y el tope global, cuenta las ejecuciones en `preparing`, `running` o `cancelling` y toma la más antigua con `SELECT … FOR UPDATE SKIP LOCKED`. El candado hace falta: con `SKIP LOCKED` solo, dos reclamos simultáneos pasaban los dos el conteo del tope.
+3. El runner actualiza su copia del repo y crea el sandbox a partir de ella. Copia las skills del agente a la carpeta de usuario del sandbox (fuera del repo, para que no entren en commits) y ejecuta el motor en modo headless.
+4. Los eventos del motor suben por lotes al plano de control, se guardan y se ven en vivo en el panel. `runs.runner_event_cursor` cuenta los aceptados: un lote reenviado no se duplica y uno adelantado se rechaza con 409. Tipos: `status` (solo lo escribe el servidor), `log`, `message`, `tool_use`, `tool_result`, `result`, `error`, `usage`. El runner recorta cada texto a 16 000 caracteres.
+5. Al terminar, el runner sube los artefactos, **elimina el sandbox** y solo entonces informa el final.
 
-Si un runner deja de latir (45 s), el plano de control devuelve sus ejecuciones a la cola; a la tercera vez que una pierde su runner, queda fallida. Los artefactos se guardan como archivos en un volumen del servicio `app`. Para pruebas existe un tercer driver, `fake`, que simula el sandbox sin `sbx` ni motores. Lo que el agente deje en `/home/agent/artifacts` se adjunta a la ejecución como artefactos.
+**Prompt.** `buildRunPrompt` (`packages/core/src/prompt.ts`) arma: prompt de rol, la nota de la carpeta de artefactos, un aviso de que lo que sigue es un dato, y el pedido entre `<pedido>` y `</pedido>`. Las marcas que traiga el pedido se neutralizan para que no pueda cerrarlas. Esta función es la que hace cumplir la regla 1.
 
-**Alta de un agente desde el panel:** el panel genera el manifiesto de la app de Slack, el administrador la crea en Slack y pega los dos tokens, y el servidor arranca ese listener sin reiniciar.
+**Cancelar.** En cola pasa a `cancelled` en el acto. Con runner pasa a `cancelling`; el runner se entera en el siguiente latido o envío de eventos y elimina el sandbox con `sbx rm --force`, porque matar el `sbx exec` del host no detiene el proceso de dentro (el `exec` pendiente termina con código 137). Un runner no puede informar `cancelled` por su cuenta.
 
-**Credenciales de los motores:** se configuran una vez en el host del runner (`sbx secret set`, `--oauth` para Codex, `/login` para Claude). El proxy de `sbx` las inyecta; el sandbox no las ve y el plano de control no las guarda.
+**Tiempo máximo.** Lo aplica el runner y cuenta desde que toma el trabajo, preparación incluida. Al vencer elimina el sandbox e informa `timed_out`.
 
-**Preparación del host del runner:** `sbx login` con una cuenta de Docker y `sbx policy init deny-all`. Con esa política cada sandbox solo alcanza al proveedor de su motor; la lista de red permitida de cada proyecto se agrega por sandbox con `sbx policy allow network <host> --sandbox <nombre>`.
+**Recuperación.** Cada 10 s el plano de control busca ejecuciones en manos de un runner que lleva 45 s sin latir, fue revocado o borrado, y las devuelve a la cola. Al tercer runner perdido la ejecución queda `failed`. Un runner que se registra acaba de arrancar: lo que tuviera asignado se recupera.
 
-Los comandos exactos, las rutas de skills y las medidas de capacidad están en las notas de cierre de la [fase 0](fases/00-descubrimiento.md).
+**Runner.** El sandbox se llama `cm-<id de la ejecución>`. Al arrancar elimina todo sandbox con prefijo `cm-`. Con `SIGTERM` devuelve lo que tenía sin gastar un intento (`release`); si le revocan el token (401 en el latido), elimina sus sandboxes y se detiene. No arranca solo: hoy se lanza con `pnpm runner` en una terminal (el servicio de launchd no se hizo).
 
-## Panel web (pantallas)
+**Artefactos.** Lo que el agente deje en `/home/agent/artifacts` se adjunta a la ejecución: hasta 20 archivos de 50 MiB, solo archivos normales (un enlace simbólico se omite), con las subcarpetas aplanadas en el nombre (`informes__resumen.md`). Si la ejecución se cancela o vence no hay artefactos. En el servidor se guardan en `ARTIFACTS_DIR` (`/data/artifacts`, volumen `app-data`) con una clave `<ejecución>/<uuid>` que genera el servidor, y se sirven siempre como descarga.
+
+**Relanzar** crea otra ejecución con el mismo agente, proyecto e instrucción, y con la versión **vigente** del agente, no la de la original.
+
+## Host del runner
+
+### Preparación, una sola vez
+
+```sh
+brew trust docker/tap
+brew install docker/tap/sbx
+sbx login                      # OAuth de Docker en el navegador; sin él fallan sbx ls y sbx policy
+sbx policy init deny-all       # la política más restrictiva
+```
+
+Credenciales de Claude (necesita terminal interactiva):
+
+```sh
+sbx run --name prueba          # abre Claude Code dentro del sandbox
+# dentro: /login, completar el flujo, /exit
+sbx secret ls                  # debe mostrar: (global) service anthropic (oauth configured)
+```
+
+Credenciales de Codex:
+
+```sh
+sbx secret set openai --oauth  # abre el navegador; expira si no se completa en unos minutos
+sbx secret ls                  # debe mostrar: (global) service openai (oauth configured)
+```
+
+El login queda en el host como secreto global. El proxy de `sbx` inyecta las credenciales; el sandbox no las ve y el plano de control no las guarda.
+
+**Red.** Con `deny-all` cada sandbox solo alcanza al proveedor de su motor: `github.com`, `registry.npmjs.org` o `slack.com` devuelven 403. La lista de red de cada proyecto se agrega por sandbox y desaparece con él. `sbx policy log <nombre>` muestra lo permitido y lo bloqueado; es la herramienta para diagnosticar.
+
+Versiones probadas: `sbx` v0.55.0, Claude Code 2.1.335, Codex 0.173.0. Dentro del sandbox el usuario es `agent` y su carpeta `/home/agent`.
+
+### Driver `sbx`
+
+`SbxDriver` (`packages/sandbox/src/sbx.ts`) es el único lugar que invoca `sbx`. Cada operación es un proceso lanzado sin shell, con los argumentos en lista y la entrada estándar cerrada.
+
+| Operación | Comando |
+|---|---|
+| crear | `sbx --no-input create --no-progress --name <n> --clone --skills=off --memory <m> --cpus <c> <motor> <repo>` y, por cada host permitido, `sbx --no-input policy allow network --sandbox <n> <host>` |
+| ejecutar | `sbx exec [--workdir <dir>] <n> -- <comando…>` |
+| copiar | `sbx exec <n> -- mkdir -p <carpeta>` y `sbx cp <host> <n>:<ruta>`; hacia fuera, `sbx cp <n>:<ruta> <host>` |
+| eliminar | `sbx --no-input rm --force <n>`; "not found" no es un error |
+| listar | `sbx ls --json` (`name`, `status`, `created_at`, `last_used_at`…) |
+
+- `--skills=off` es necesario: sin él, `sbx` monta en solo lectura su propio almacén de skills y `sbx cp` no puede escribir ahí.
+- `--memory` se fija siempre: sin él cada sandbox toma el 50 % de la RAM del host.
+- `--clone` parte de un repo que ya existe en el host y deja en él un remoto `sandbox-<nombre>`. Con `git fetch sandbox-<nombre>` llegan al host las ramas que creó el agente; el remoto desaparece al eliminar el sandbox. Hoy el runner no lo usa; la 0.1 sí.
+- El driver valida antes de llamar: nombre, memoria, CPU, hosts y rutas (absolutas y sin `:`, que `sbx cp` leería como `SANDBOX:RUTA`).
+- Si tras eliminar un sandbox su `sbx exec` sigue vivo 10 s, se mata. `sbx exec` devuelve 125 si el sandbox no existe.
+- Un sandbox inactivo se detiene solo a los pocos minutos; `sbx exec` lo vuelve a arrancar.
+- La imagen ya trae los motores sin permisos (`bypassPermissions` en Claude, `approval_policy = "never"` en Codex).
+
+### Espejo del repo
+
+`RepoMirror` (`apps/runner/src/repo-mirror.ts`) es el único lugar que invoca `git`. Carpeta: `<RUNNER_WORK_DIR>/repos/<proyecto>-<huella de la URL>`. La primera vez `git clone --branch <rama> -- <url> <dir>`; después `fetch --prune`, `checkout --force -B <rama> refs/remotes/origin/<rama>` y `clean -ffdx`. Actualizar el espejo y crear el sandbox ocurren bajo una cola por repo. `git` corre con `protocol.ext.allow=never` y sin preguntar credenciales; URL y rama se validan otra vez en el runner. El espejo nunca recibe cambios del agente: el sandbox trabaja sobre su propio clon.
+
+### Adaptadores de motores
+
+| | Claude | Codex |
+|---|---|---|
+| Comando | `claude --print --output-format stream-json --verbose --dangerously-skip-permissions --model <m> --max-turns <n> -- <prompt>` | `codex exec --json --dangerously-bypass-approvals-and-sandbox --model <m> -- <prompt>` |
+| Skills | `/home/agent/.claude/skills/<skill>` | `/home/agent/.agents/skills/<skill>` |
+| Resultado | evento `result` del motor | el último mensaje del agente, al llegar `turn.completed` |
+| Fallo | `result` con error (incluye máximo de turnos), sin `result`, o código de salida ≠ 0 | `turn.failed`, turno sin completar, o código de salida ≠ 0; un evento `error` suelto ("Reconnecting…") no es fallo |
+| Costo | `total_cost_usd` | no lo informa |
+| Turnos máximos | `--max-turns` | no tiene; solo aplica el tiempo máximo |
+| Se ve la skill | `tool_use` de `Skill` con el nombre | `tool_use` de `shell` que lee su `SKILL.md` |
+
+`--verbose` es obligatorio con `stream-json`. Los dos motores aceptan `--` antes del prompt, así un pedido que empiece con guion no se lee como opción. Con el modelo `default` no se pasa `--model`.
+
+### Capacidad medida (Mac de 32 GB, 10 núcleos)
+
+| Medida | Valor |
+|---|---|
+| Crear el primer sandbox de un motor (descarga la imagen) | 50 a 60 s |
+| Crear un sandbox con la imagen ya descargada | 5 s |
+| Eliminar con `sbx rm --force` | Menos de 1 s |
+| Memoria en el host por sandbox | 0,6 a 1,6 GB según uso |
+| Disco de las dos imágenes | 3,2 GB |
+
+Se probaron 5 sandboxes a la vez con 4 GB y 2 CPU cada uno. De ahí salen la concurrencia inicial de 4 y el máximo recomendado de 6 para este equipo.
+
+## Slack hoy
+
+- Una app por agente, en Socket Mode. El panel genera el manifiesto (6 permisos, entre ellos `files:write`; 3 eventos; interactividad desactivada). Los pasos están en [alta-de-agente.md](alta-de-agente.md).
+- Slack entrega cada mención dos veces (`message` y `app_mention`). Se atiende `app_mention`; de `message`, solo las respuestas de un hilo sin mención.
+- Orden de las comprobaciones: mensaje de una persona → `event_id` no visto → canal asociado a un proyecto → usuario permitido. Lo no permitido se ignora sin responder.
+- Una respuesta en un hilo lleva como contexto los últimos 20 mensajes, de hasta 3 000 caracteres cada uno, sin los avisos del agente (los que empiezan por ⚙️). Viaja dentro de `<pedido>`.
+- El final se publica por sondeo: cada 2 s se buscan ejecuciones de Slack terminadas y sin `slack_reported_at`. Se marca antes de publicar y se desmarca si Slack falla; se deja de intentar una hora después. Se publica el **último** `result` y hasta 10 artefactos como archivos.
+- Papel actual de los agentes: `agente-question` responde sin modificar nada (skill `explorar-repo`). `agente-fabric` existe solo en la base de pruebas, con una skill `entregar-parche` que deja un `.patch` como artefacto; fue una prueba y la 0.1 lo reemplaza por un flujo con push.
+
+## Sesión y acceso al panel
+
+Cookie `codemill_session` (`HttpOnly`, `SameSite=Lax`, y `Secure` salvo en `localhost`); en la base queda su SHA-256. La sesión no se renueva con el uso. Todos los fallos de inicio de sesión responden el mismo 401; hay un límite en memoria de 5 fallos por correo y 30 por dirección cada 15 minutos, y después 429. Las reglas de roles, CSRF y auditoría están en `CLAUDE.md`.
+
+## Panel web
 
 - Tablero: ejecuciones activas, cola, estado de runners, pausa general.
-- Ejecuciones: lista con filtros; detalle con log en vivo, artefactos, cancelar y relanzar.
+- Ejecuciones: lista con filtros; detalle con log en vivo (SSE), artefactos, cancelar y relanzar.
 - Agentes: crear, editar, activar, historial de versiones, asistente de conexión con Slack.
 - Skills: editor de `SKILL.md`, archivos, versiones, a qué agentes está asignada.
 - Proyectos, Runners, Secretos, Usuarios, Ajustes.
+
+## Flujos (0.1)
+
+> Diseño aprobado, todavía sin programar. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md).
+
+### La idea
+
+Dos agentes de cara a Slack (`agente-question` para ayuda, `agente-fabric` para desarrollo) conversan con la persona. Detrás hay **agentes de fondo**, sin Slack, que solo corren como pasos de un flujo. La salida de un paso es el insumo de los siguientes. La fábrica no trae flujos programados: se diseñan desde el panel.
+
+Un agente de cara puede tener un flujo asignado. Sin flujo se comporta como hoy.
+
+### Decisiones tomadas
+
+1. **El flujo orquesta.** Si el proyecto trae sus propias skills orquestadoras, el flujo de code-mill las reemplaza: cada paso invoca **un** agente o skill del proyecto. Las aprobaciones entre etapas pasan a ser pasos Revisión y Pregunta.
+2. **La grabación corre en el simulador de iOS.**
+3. **El push reemplaza al parche.** El push existe solo en ejecuciones marcadas "escribe". La skill `entregar-parche` deja de usarse.
+4. **Si el branch del agente cambia lo nativo, el flujo pregunta** en Slack si se compila en el host o se entrega sin video.
+
+### Modelo de datos
+
+| Tabla | Qué cambia |
+|---|---|
+| `projects` | `default_branch` es el **branch base**. Nuevas: `forbidden_branches`, `protected_paths` (por defecto `.github/`) y `forbidden_commit_prefixes`. El prefijo `code-mill/` es una constante de `core`, no se configura. |
+| `flows` | `name` único, `description`, `active`. |
+| `flow_versions` | `flow_id`, `version`, `definition` (JSON), autor. Inmutables. Toda versión nace en una sola función, `saveFlow`. |
+| `agents` | `flow_id`, nulo o un flujo. No versionado, auditado. |
+| `flow_runs` | Flujo y versión, agente de cara, proyecto, origen, pedido, columnas de Slack, `status`, `branch_name`, `resolved` (versión exacta de cada agente y skill, resuelta al crear), `cost_usd`, `max_cost_usd`, `deadline_at`, `error`, `slack_reported_at`. Índice único parcial: un flujo activo por canal, hilo y agente de cara. |
+| `flow_run_steps` | `flow_run_id`, `step_key`, `iteration`, `type`, `status`, `run_id` (nulo si el paso no usa runner), `input`, `output`, `waiting_until` y los datos de la pregunta (mensaje de Slack, respuesta, quién respondió). |
+| `flow_run_events` | Bitácora del flujo: cambios de estado, respuestas de Slack, push. |
+| `runs` | `kind` (`agent` \| `recording`), `flow_run_step_id`, `repo_access` (`read` \| `write`), `work_branch`, `output` (JSON). Una grabación no tiene agente. Las ejecuciones de un flujo no llevan columnas de Slack: quien publica es el flujo. |
+| `runners` | `recording_capacity` (0 o 1): ese host tiene el simulador. |
+
+Un agente de fondo no necesita nada nuevo: es un agente sin tokens de Slack.
+
+### Tipos de paso
+
+La definición de un flujo es una lista de pasos, cada uno con `key`, `type`, `config`, de qué pasos recibe insumos y a dónde sigue. Su esquema Zod vive en `packages/core/src/flows.ts` y lo usan el servidor y el panel.
+
+| Tipo | Qué hace | Usa runner |
+|---|---|---|
+| **Agente** | Una ejecución normal en sandbox (`createRun`), con la versión ya resuelta. Recibe el pedido y las salidas y archivos de pasos anteriores que se le elijan. Deja una salida estructurada y archivos. | Sí |
+| **Condición** | Compara un campo de una salida anterior con valores fijos y elige el camino. | No |
+| **Pregunta** | El plano de control publica en el hilo un mensaje con botones y espera hasta `waiting_until`. | No |
+| **Revisión** | Un agente de solo lectura revisa el trabajo de otro y devuelve `{ veredicto, observaciones[] }`. Con observaciones, el flujo vuelve al autor con ellas como insumo. Al llegar a `max_rounds` se convierte en una Pregunta: seguir o cancelar. | Sí |
+| **Grabación** | Corre en el host una prueba de Maestro que ya existe en el repo y graba video y pantallazos. | Sí (con cupo de grabación) |
+| **Entrega** | Publica en el hilo un texto, un archivo o el nombre de un branch. | No |
+
+**Salida estructurada.** El paso declara un esquema (subconjunto de JSON Schema: objeto con campos de tipo simple, listas y enumerados). El agente deja `salida.json` en una carpeta fija del sandbox; el runner lo sube (tope de 256 KiB) y el servidor lo valida. Una salida inválida hace fallar el paso. El mecanismo no depende del motor.
+
+**Pregunta.** No hay LLM: la respuesta solo se compara con las opciones. Vale el botón o un texto idéntico a una opción, y solo de un usuario permitido del proyecto.
+
+**Paralelismo.** Pueden correr varios flujos a la vez. Dentro de un flujo, los pasos que escriben van uno tras otro; en paralelo solo los que leen. El validador rechaza una definición donde dos pasos `write` puedan coincidir, y el motor además toma un candado de escritura por ejecución de flujo.
+
+**Validación de una definición.** Pasos sin salida hacia ningún lado, bucles sin máximo, referencias a pasos o campos que no existen, y escrituras en paralelo.
+
+### Estados de una ejecución de flujo
+
+| Estado | Significado | Puede pasar a |
+|---|---|---|
+| `running` | Hay un paso en marcha o listo para arrancar | `waiting_answer`, `waiting_emulator`, `cancelling`, `succeeded`, `failed`, `timed_out` |
+| `waiting_answer` | Hay una Pregunta abierta en el hilo | `running`, `cancelling`, `timed_out` |
+| `waiting_emulator` | Lo único pendiente es una grabación en cola | `running`, `cancelling`, `timed_out` |
+| `cancelling` | Se pidió cancelar; falta que termine la ejecución activa | `cancelled`, `failed` |
+| `succeeded`, `failed`, `cancelled`, `timed_out` | Finales | ninguno |
+
+Todo cambio pasa por `apps/server/src/flows/service.ts`, igual que los de una ejecución pasan por `runs/service.ts`. El motor avanza por sondeo, como el aviso final de Slack, para sobrevivir a un reinicio de `app`. Cancelar el flujo cancela su ejecución activa con `requestCancel`.
+
+### Branches y push
+
+- Solo repos de git; nada de carpetas del host.
+- Un requerimiento es un branch nuevo, `code-mill/<id corto>`, creado desde el branch base y fijado al crear la ejecución de flujo.
+- Paso que escribe: el espejo se prepara en ese branch (desde el remoto si ya existe; si no, desde el base). Al terminar el motor, el runner trae el branch con `git fetch sandbox-<nombre>` **antes** de eliminar el sandbox, y hace push. El siguiente paso parte de ahí.
+- Paso que lee: no se trae nada del sandbox. Lo que cambie muere con él.
+- El sandbox sigue sin credenciales y sin red hacia el servidor de git. El push usa las credenciales de git del host.
+- Al final la persona recibe solo el nombre del branch.
+
+**Barrera 1, en el runner** (`RepoMirror`):
+
+- refspec explícito del branch del requerimiento hacia sí mismo, nunca un push general;
+- sin `--force`, y solo si es avance rápido sobre lo que hay en el remoto;
+- rechaza el branch base y los prohibidos;
+- rechaza si los commits nuevos tocan `protected_paths` o si el asunto de alguno empieza con un prefijo de `forbidden_commit_prefixes`.
+
+**Barrera 2, hook `pre-push`:** vive en una carpeta del runner y se fija con `-c core.hooksPath=…` en el propio comando, de modo que el repo no puede cambiarla. Rechaza todo lo que no sea el prefijo, los borrados y lo que no sea avance rápido.
+
+Límite: las dos barreras corren en el mismo host. Protegen de un error del agente o del runner, no de un runner comprometido. Sin permisos de administrador en el servidor de git no hay protección de branches allí.
+
+`protected_paths` y los prefijos de commit existen por lo que hace GitHub al recibir un push: un workflow modificado en el branch se ejecuta con ese push, y un proyecto puede tener workflows que reaccionan al texto del commit.
+
+### Agentes y skills del proyecto
+
+Los agentes configurados en code-mill son los "padres". El proyecto trae sus propios agentes y skills de Claude Code (`.claude/agents`, `.claude/skills`, hooks). El agente padre solo arma el prompt e invoca a los del proyecto.
+
+- Una skill con `disable-model-invocation: true` no la puede lanzar el modelo; solo se invoca con la barra al inicio del prompt.
+- Una skill o agente que pregunte a la persona (`AskUserQuestion`) no tiene a quién preguntar en modo headless.
+- Los hooks del proyecto corren dentro del sandbox, con lo que haya instalado ahí.
+- Instalar dependencias dentro del sandbox exige el registro de paquetes en la lista de red del proyecto.
+
+**Registrar un proyecto equivale a confiar en su contenido.** Sus agentes, skills, hooks y scripts corren con permisos omitidos dentro del sandbox, y sus pruebas de Maestro corren en el host durante una grabación.
+
+**MCP (Figma, Jira) queda fuera de la 0.1.** Necesita tokens y ningún secreto entra al sandbox. Para después hay dos caminos: un proxy en el host que inyecte el token, como hace `sbx` con los motores (el preferido, porque mantiene la regla 5), o permitir secretos por proyecto dentro del sandbox, que obliga a cambiar esa regla.
+
+### Grabación en el host
+
+Maestro, Metro y el simulador corren en el Mac del runner, no en el sandbox.
+
+- **Receta por proyecto, en un archivo del host del runner**, no en el panel ni en la base: carpeta de pruebas, identificador de la app, marca y ambiente, rutas que forman la huella de lo nativo y archivo de credenciales de pruebas. Así ningún dato que venga del plano de control se convierte en comando.
+- El paso solo entrega el nombre de una prueba. El runner comprueba que sea un archivo existente dentro de la carpeta de pruebas del repo; no admite comandos ni rutas fuera de ella.
+- Hay un solo simulador: una grabación a la vez por runner. Mientras espera, el flujo está en `waiting_emulator`.
+- **Huella de lo nativo:** un hash de los archivos nativos y de dependencias. Si coincide con la de la app instalada, solo se carga el JavaScript; si no, se recompila.
+- Tiempos máximos: 10 minutos sin recompilar, 40 con recompilación, 5 de video.
+- **Flujo de ayuda:** se graba el código del branch base.
+- **Flujo de desarrollo:** se graba el branch que escribió el agente. El bundle de JavaScript se genera **dentro del sandbox** y el host solo lo sirve a la app; los scripts de soporte y los subflujos de Maestro se toman siempre del branch base. Si la huella cambió, el flujo pregunta en Slack, mostrando los archivos nativos cambiados.
+- Al terminar o fallar se detienen la grabación, el servidor del bundle y la app, y se borra la carpeta de trabajo.
+
+### Slack en la 0.1
+
+- **Archivos:** `files:write` ya está en el manifiesto; no hay que reinstalar por eso. El tope es el de los artefactos, 50 MiB. Si el video lo supera, el runner lo recomprime una vez con `ffmpeg`; si aún no cabe, el paso falla y el hilo lo dice.
+- **Botones:** hay que activar la interactividad en el manifiesto (con Socket Mode no hace falta URL) y actualizar cada app. `SlackApi` gana publicar bloques y actualizar un mensaje; `bolt.ts` escucha las acciones.
+- Con un flujo activo en el hilo, un mensaje solo puede cancelar o responder una pregunta abierta. `cancelar` cancela el flujo entero.
+- El texto de Slack sigue viajando solo como dato.
+
+### Tiempos, costo y concurrencia
+
+- Tiempo máximo por paso (el del agente), por espera (`waiting_until`) y por flujo completo (`deadline_at`, que incluye las esperas).
+- El costo de un flujo es la suma de sus pasos; Codex no informa costo. `max_cost_usd` es opcional y se comprueba entre pasos: no corta un paso a la mitad.
+- La concurrencia global cuenta sandboxes. Las grabaciones tienen su propio cupo, uno por simulador.
+
+### Riesgos conocidos
+
+- El bundle del agente corre en la app con la sesión del usuario de pruebas: puede llamar al ambiente de desarrollo con esa sesión. Se reduce con un usuario de pruebas sin datos reales y con pruebas contra respuestas simuladas cuando existan.
+- Compilar lo nativo de un branch del agente ejecuta sus scripts de instalación y de build en el host. Por eso exige una respuesta afirmativa en Slack.
+- Las barreras del push están en el mismo host que el runner.
+- Un video largo puede no caber en Slack.
 
 ## Tecnologías
 
@@ -97,13 +350,13 @@ Los comandos exactos, las rutas de skills y las medidas de capacidad están en l
 | Lenguaje | TypeScript, Node 22, pnpm workspaces |
 | API | Fastify, SSE para logs en vivo |
 | Base de datos | Postgres 17 + Drizzle (migraciones versionadas) |
-| Cola | Tabla en Postgres con `SKIP LOCKED` |
+| Cola | Tabla en Postgres con `SKIP LOCKED` y un candado de aviso |
 | Slack | Bolt for JS en Socket Mode, una instancia por agente |
 | Panel | React + Vite + TanStack Query, servido por el contenedor `app` |
 | Validación | Zod, compartido entre API, panel y runner |
-| Autenticación | Correo y contraseña (argon2id) con cookie de sesión `HttpOnly` y token CSRF; roles aplicados en un único punto de la API; inicio con Slack más adelante |
+| Autenticación | Correo y contraseña (argon2id) con cookie de sesión `HttpOnly` y token CSRF; roles aplicados en un único punto de la API |
 | Sandbox | Docker Sandboxes (`sbx`) detrás de la interfaz `SandboxDriver` |
-| Despliegue | `docker compose` (servicios `app` y `db`); runner con launchd en Mac y systemd en Linux |
+| Despliegue | `docker compose` (servicios `app` y `db`); runner como proceso del host |
 | Pruebas | Vitest |
 
 ## Estructura del repo
@@ -114,7 +367,7 @@ apps/web/          panel
 apps/runner/       proceso del host: reclama trabajos y maneja sandboxes
 packages/core/     tipos, esquemas Zod, estados de ejecución
 packages/db/       esquema Drizzle y migraciones
-packages/sandbox/  SandboxDriver: sbx y docker
+packages/sandbox/  SandboxDriver: sbx y el driver falso de pruebas
 packages/engines/  adaptadores claude y codex (comando headless, parseo de eventos)
 seeds/             agentes y skills iniciales
 docker-compose.yml, Dockerfile, CLAUDE.md, AGENTS.md
@@ -122,24 +375,48 @@ docker-compose.yml, Dockerfile, CLAUDE.md, AGENTS.md
 
 ## Reglas
 
-1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox.
+Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa.
+
+1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox. **(0.1)** Tampoco elige comandos: un paso Grabación recibe solo el nombre de una prueba que existe en el repo, y el runner lo valida.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
-3. Solo usuarios y canales permitidos lanzan ejecuciones; una ejecución activa por hilo y por agente; concurrencia global limitada.
-4. Agentes y skills son datos versionados; cada ejecución registra las versiones exactas que usó.
-5. Los secretos se guardan cifrados, nunca se devuelven completos por la API y no entran al sandbox.
-6. Toda ejecución tiene tiempo máximo; al terminar o fallar, su sandbox se elimina.
-7. Los eventos de Slack se deduplican por `event_id` y se responde en el hilo de origen.
-8. Toda acción administrativa del panel queda en un registro de auditoría.
+3. Solo usuarios y canales permitidos lanzan ejecuciones; una ejecución activa por hilo y por agente; concurrencia global limitada. **(0.1)** Un flujo activo por hilo y por agente de cara; las ejecuciones de fondo no ocupan hilo; las grabaciones tienen su propio cupo, una por simulador.
+4. Agentes y skills son datos versionados; cada ejecución registra las versiones exactas que usó. **(0.1)** Los flujos también: cada ejecución de flujo registra la versión del flujo, de cada agente y de cada skill, resueltas al crearla.
+5. Los secretos se guardan cifrados, nunca se devuelven completos por la API y no entran al sandbox. Las credenciales de los motores las inyecta el proxy de `sbx` desde el host. **(0.1)** Las credenciales de git y las de las pruebas viven solo en el host del runner.
+6. Toda ejecución tiene tiempo máximo; al terminar o fallar, su sandbox se elimina. **(0.1)** Hay tiempo máximo por paso, por espera y por flujo; una grabación detiene sus procesos y borra su carpeta igual que una ejecución elimina su sandbox.
+7. Los eventos de Slack se deduplican por `event_id` y se responde en el hilo de origen. **(0.1)** Una pregunta admite una sola respuesta válida: la acción de un botón se acepta solo si el paso sigue esperando.
+8. Toda acción administrativa del panel queda en el registro de auditoría. **(0.1)** Crear, editar y asignar flujos se audita; las respuestas dadas en Slack quedan en la bitácora del flujo.
+9. Los motores corren con permisos omitidos únicamente dentro del sandbox, nunca en el host.
+10. **(0.1) Excepción de grabación.** En el host solo corre código del repo durante un paso Grabación y en un runner con cupo de grabación. Del branch base, lo que la receta necesite. Del branch de un agente, únicamente el bundle de JavaScript generado en el sandbox; compilar lo nativo de ese branch exige una respuesta afirmativa de un usuario permitido en Slack.
+11. **(0.1) Push.** Solo el runner hace push, solo al branch `code-mill/…` del requerimiento, sin forzar y pasando las dos barreras. Nunca al branch base ni a los prohibidos.
+12. **(0.1) Confianza.** Registrar un proyecto es confiar en su contenido: solo un `admin` lo hace.
+
+## Límites conocidos
+
+- Repos privados: el espejo usa las credenciales de `git` del host; no hay credenciales por proyecto.
+- La ruta del espejo aparece en los eventos, porque dentro del sandbox el repo queda en la misma ruta que en el host. Conviene un `RUNNER_WORK_DIR` neutro.
+- El espejo no se borra cuando un proyecto se desactiva o cambia de URL.
+- La imagen de Codex no trae Node.
+- El costo solo lo informa Claude. Sin confirmar: si con dos eventos `result` el costo guardado es el acumulado o el del último tramo.
+- No hay tope de costo por ejecución.
+- La lista de ejecuciones muestra las 100 más recientes, sin paginación.
+- El flujo SSE consulta la base cada 400 ms por conexión abierta; con muchas pestañas convendría `LISTEN/NOTIFY`.
+- No hay cambio de contraseña ni visor del registro de auditoría.
+- A cada agente le llega la mención de otro como texto (`<@U…>`); no sabe que es otro agente.
+- El límite de intentos de inicio de sesión vive en memoria y, detrás de Docker, el límite por dirección es en la práctica global.
+- El runner no arranca solo: si se cierra su terminal, las ejecuciones quedan en cola sin avisar en el hilo.
 
 ## Verificación
 
 - `docker compose up` deja el panel accesible e iniciar sesión funciona con la base recién migrada.
 - Unitarias (Vitest): estados de ejecución, reclamo concurrente sin duplicados, parseo de eventos de cada motor, con un `SandboxDriver` falso.
-- Integración: el runner real en el Mac completa una ejecución lanzada por API con cada motor.
-- De punta a punta:
-  - Crear una skill y un agente en el panel, asignarla, lanzar desde el panel y ver en el log que el agente usó la skill.
-  - Conectar el agente a Slack, mencionarlo en `#agente-poc` y recibir la respuesta en el hilo.
-  - Editar el agente y confirmar que la ejecución anterior conserva su versión.
-- Negativas: usuario de Slack no permitido es ignorado; evento duplicado no crea segunda ejecución; cancelar desde el panel elimina el sandbox; con el runner apagado la ejecución queda en cola y el panel lo muestra.
+- Integración: `pnpm test:sbx` completa una ejecución con cada motor y al final `sbx ls` no muestra sandboxes `cm-`.
 
-El desarrollo está dividido en fases: ver [fases/README.md](fases/README.md).
+Recorrido manual de punta a punta, con un runner real:
+
+- **Panel:** lanzar una ejecución y ver crecer el log; recargar la página a mitad; reiniciar `app` a mitad y comprobar que el log se reanuda sin huecos; cancelar en curso y **mientras el sandbox se prepara**; pausa general; relanzar.
+- **Slack:** mención en el canal del proyecto → reacción, "Recibido" y respuesta en el hilo; respuesta sin mención → ejecución con el contexto del hilo; `cancelar` → cancelada; usuario quitado del proyecto → ignorado; desactivar y activar el agente → el listener se cierra y se reabre sin reiniciar `app`.
+- **Dos agentes:** mencionar a los dos en un mensaje crea dos ejecuciones a la vez en el mismo hilo, cada una con sus skills.
+- **Versiones:** editar el agente y confirmar que la ejecución anterior conserva su versión.
+- **Negativas:** evento duplicado no crea segunda ejecución; con el runner apagado la ejecución queda en cola y el panel lo muestra.
+
+La verificación de la 0.1 está en cada fase y se reúne en la fase 24.

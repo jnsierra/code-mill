@@ -26,6 +26,8 @@ Cada agente tiene su propia app: así Slack entrega cada mención solo al agente
 
 Si dice "error", el motivo aparece debajo. Lo habitual es haber cruzado los dos tokens.
 
+El nombre que aparece tras "conectado como" es el nombre de usuario interno del bot. Slack no lo cambia al renombrar la app y le quita los guiones (`@agentefabric`). En el canal se ve el nombre correcto.
+
 ## 4. Canal y personas
 
 En **Proyectos**, en el proyecto sobre el que debe trabajar:
