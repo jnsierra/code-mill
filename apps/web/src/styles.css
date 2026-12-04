@@ -951,6 +951,26 @@ a.stretched:focus-visible::after {
   border-bottom: 0;
 }
 
+/* Vueltas de una Revisión y de su autor, dentro de la celda de resultado */
+
+.rounds {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rounds > li {
+  display: grid;
+  gap: var(--s-1);
+}
+
+.rounds .observations {
+  margin: 0;
+  padding-left: var(--s-4);
+}
+
 /* Pestañas */
 
 .tabs {

@@ -601,6 +601,9 @@ describe('App', () => {
       answeredBySlackUserId: null,
       startedAt: null,
       finishedAt: null,
+      rounds: [] as object[],
+      maxRounds: null,
+      reviewQuestion: null,
       ...changes,
     });
     const steps = [
@@ -838,6 +841,188 @@ describe('App', () => {
 
         const closed = view(question({ status: 'cancelled' }), { status: 'cancelled' });
         expect(closed).toContain('Se cerró sin respuesta.');
+      });
+    });
+
+    describe('paso Revisión', () => {
+      const secondRunId = '99999999-9999-4999-8999-999999999999';
+      const round = (iteration: number, changes: object = {}) => ({
+        iteration,
+        status: 'succeeded',
+        runId,
+        runStatus: 'succeeded',
+        costUsd: 0.05,
+        input: null,
+        output: null,
+        error: null,
+        startedAt: now,
+        finishedAt: new Date(now.getTime() + 30_000),
+        ...changes,
+      });
+      const author = (rounds: object[]) =>
+        step('hacer', {
+          agentName: 'constructor',
+          repoAccess: 'write',
+          status: 'succeeded',
+          runId: secondRunId,
+          runStatus: 'succeeded',
+          startedAt: now,
+          finishedAt: now,
+          rounds,
+        });
+      const review = (changes: object = {}) =>
+        step('revisar', {
+          type: 'review',
+          agentName: 'revisor',
+          repoAccess: 'read',
+          status: 'succeeded',
+          runId,
+          runStatus: 'succeeded',
+          maxRounds: 2,
+          startedAt: now,
+          finishedAt: now,
+          ...changes,
+        });
+      const observed = {
+        veredicto: 'observaciones',
+        observaciones: ['Falta la prueba del caso vacío', 'Sobra el <console.log>'],
+      };
+      const view = (steps: object[], changes: object = {}, log: object[] = events) =>
+        render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+          [['flow-runs', id], { flowRun: { ...flowRun, ...changes }, steps, events: log }],
+        ]);
+
+      it('muestra cada vuelta con su veredicto, sus observaciones y su ejecución', () => {
+        const html = view(
+          [
+            author([
+              round(1),
+              round(2, {
+                runId: secondRunId,
+                input: { review: { step: 'revisar', round: 1, observations: ['a', 'b'] } },
+              }),
+            ]),
+            review({
+              rounds: [
+                round(1, { output: observed }),
+                round(2, {
+                  runId: secondRunId,
+                  output: { veredicto: 'aprobado', observaciones: [] },
+                }),
+              ],
+            }),
+          ],
+          {},
+          [
+            {
+              id: 1,
+              type: 'step',
+              payload: {
+                step: 'revisar',
+                status: 'succeeded',
+                verdict: 'observaciones',
+                observations: 2,
+              },
+              createdAt: now,
+            },
+            {
+              id: 2,
+              type: 'step',
+              payload: { step: 'hacer', status: 'running', iteration: 2 },
+              createdAt: now,
+            },
+          ],
+        );
+        expect(html).toContain('Revisión');
+        expect(html).toMatch(/Vuelta <!-- -->1<!-- --> de 2.*Con observaciones/s);
+        expect(html).toContain('<li>Falta la prueba del caso vacío</li>');
+        // Lo que escribió el revisor se pinta como texto.
+        expect(html).toContain('<li>Sobra el &lt;console.log&gt;</li>');
+        expect(html).toMatch(/Vuelta <!-- -->2<!-- --> de 2.*Aprobado/s);
+        expect(html).toContain(`href="/ejecuciones/${secondRunId}"`);
+        // El autor: cuántas vueltas dio y por qué.
+        expect(html).toContain('Primer trabajo');
+        expect(html).toContain('Atendió 2 observaciones de la revisión');
+        // La bitácora nombra la vuelta y el veredicto.
+        expect(html).toMatch(/veredicto <span class="mono">observaciones<\/span>/);
+        expect(html).toContain('vuelta <!-- -->2');
+        expect(html).not.toContain('Llegó al máximo de vueltas');
+      });
+
+      it('en curso: la vuelta dice que está revisando', () => {
+        const html = view([
+          review({
+            status: 'running',
+            runStatus: 'running',
+            finishedAt: null,
+            rounds: [round(1, { status: 'running', runStatus: 'running', finishedAt: null })],
+          }),
+        ]);
+        expect(html).toMatch(/Vuelta <!-- -->1<!-- --> de 2.*Revisando/s);
+      });
+
+      it('al llegar al máximo con observaciones muestra la pregunta, y el paso sigue abierto', () => {
+        const question = {
+          status: 'running',
+          input: {
+            text: 'La revisión &quot;revisar&quot; llegó a su máximo. ¿Sigo con el flujo así, o lo cancelo?',
+            options: [
+              { value: 'seguir', label: 'Seguir' },
+              { value: 'cancelar', label: 'Cancelar' },
+            ],
+          },
+          output: null,
+          error: null,
+          waitingUntil: new Date(Date.now() + 2 * 3_600_000 + 30 * 60_000 + 30_000),
+          answeredBySlackUserId: null,
+          startedAt: now,
+          finishedAt: null,
+        };
+        const rounds = [round(1, { output: observed }), round(2, { output: observed })];
+        const open = view([review({ rounds, reviewQuestion: question })], {
+          status: 'waiting_answer',
+        });
+        expect(open).toContain('Llegó al máximo de vueltas con observaciones');
+        expect(open).toContain('Seguir · Cancelar');
+        expect(open).toMatch(/quedan 2 h 30 min/);
+        // El estado del paso es el de su pregunta: sigue en curso aunque la última vuelta cerró.
+        expect(open).toMatch(/En curso/);
+
+        const answered = view(
+          [
+            review({
+              rounds,
+              reviewQuestion: {
+                ...question,
+                status: 'succeeded',
+                output: { respuesta: 'cancelar', via: 'text' },
+                answeredBySlackUserId: 'U0USUARIA1',
+                finishedAt: now,
+              },
+            }),
+          ],
+          { status: 'cancelled', finishedAt: now },
+        );
+        expect(answered).toMatch(/Respuesta:.*<strong>Cancelar<\/strong>/s);
+        expect(answered).toContain('Respondió U0USUARIA1 en Slack con un texto en el hilo.');
+
+        const failed = view(
+          [
+            review({
+              rounds,
+              reviewQuestion: {
+                ...question,
+                status: 'failed',
+                error: 'No hay un hilo de Slack donde preguntar si se sigue',
+                waitingUntil: null,
+                finishedAt: now,
+              },
+            }),
+          ],
+          { status: 'failed', finishedAt: now },
+        );
+        expect(failed).toContain('No hay un hilo de Slack donde preguntar si se sigue');
+        expect(failed).toContain('Fallido');
       });
     });
 

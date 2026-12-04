@@ -1,4 +1,9 @@
-import type { FlowRunStatus, FlowRunSummary, FlowStepStatus } from '@code-mill/core';
+import type {
+  FlowRunStatus,
+  FlowRunStepView,
+  FlowRunSummary,
+  FlowStepStatus,
+} from '@code-mill/core';
 import { formatDuration, type StatusTone } from './runs.js';
 
 export const FLOW_RUN_STATUS_LABELS: Record<FlowRunStatus, string> = {
@@ -51,4 +56,14 @@ export function flowRunDuration(flowRun: FlowRunSummary, now: number): string {
  */
 export function idleStepLabel(flowFinished: boolean): string {
   return flowFinished ? 'No corrió' : 'Pendiente';
+}
+
+/**
+ * El estado con que se pinta un paso. Una Revisión que llegó a su máximo con observaciones
+ * sigue abierta mientras su pregunta lo esté, y termina como termine la pregunta.
+ */
+export function shownStepStatus(
+  step: Pick<FlowRunStepView, 'status' | 'reviewQuestion'>,
+): FlowStepStatus | null {
+  return step.reviewQuestion?.status ?? step.status;
 }

@@ -4,6 +4,7 @@ import {
   FLOW_STEP_TYPES,
   FLOW_TEXT_MAX_VALUE_CHARS,
   FLOW_TEXT_MISSING_VALUE,
+  REVIEW_OUTPUT_SCHEMA,
   buildFlowStepInstruction,
   describeFlowProblem,
   exampleFlowOutput,
@@ -323,6 +324,47 @@ describe('problemas que detecta el validador', () => {
         message: 'Una Revisión necesita su máximo de vueltas (maxRounds)',
       },
     ]);
+  });
+
+  it('una Revisión cuyo autor no escribe', () => {
+    const message = expectOnly(
+      {
+        steps: [
+          agent('leer', { next: ['revisar'] }),
+          {
+            key: 'revisar',
+            type: 'review',
+            config: { agent: 'revisor', reviews: 'leer', maxRounds: 2 },
+          },
+        ],
+      },
+      'review_author',
+      'revisar',
+      'config.reviews',
+    );
+    expect(message).toContain('"leer", que no escribe');
+  });
+
+  it('dos Revisiones del mismo autor: un paso admite un solo revisor', () => {
+    const review = (key: string, next: string[] = []) => ({
+      key,
+      type: 'review',
+      config: { agent: 'revisor', reviews: 'escribir', maxRounds: 2 },
+      next,
+    });
+    const message = expectOnly(
+      {
+        steps: [
+          writer('escribir', { next: ['revisar'] }),
+          review('revisar', ['otra']),
+          review('otra'),
+        ],
+      },
+      'review_author',
+      'otra',
+      'config.reviews',
+    );
+    expect(message).toContain('ya tiene una Revisión ("revisar")');
   });
 
   it('una Revisión con un máximo fuera de rango', () => {
@@ -764,7 +806,7 @@ describe('lo que necesita el motor', () => {
     const problems = flowExecutionProblems(definitionOf(complete()));
     expect(problems.every((problem) => problem.code === 'not_runnable')).toBe(true);
     expect(problems.map((problem) => problem.step).sort()).toEqual(
-      ['entregar-video', 'grabar', 'revisar'].sort(),
+      ['entregar-video', 'grabar'].sort(),
     );
     // De las entregas, solo la de archivos sigue sin poder ejecutarse.
     expect(problems.find((problem) => problem.step === 'entregar-video')).toMatchObject({
@@ -977,8 +1019,83 @@ describe('insumos de un paso', () => {
     expect(text).toContain('Salida del paso "otro": ese paso no corrió en esta ejecución.');
   });
 
+  it('la vuelta de un autor recibe las observaciones de la revisión, numeradas', () => {
+    const text = buildFlowStepInstruction({
+      request: 'Arregla el pago',
+      outputs: [],
+      review: {
+        step: 'revisar',
+        round: 1,
+        maxRounds: 3,
+        observations: ['Falta la prueba del caso vacío', ' El nombre no dice qué hace '],
+      },
+    });
+    expect(text.startsWith('Pedido original de la persona:\n\nArregla el pago\n\n')).toBe(true);
+    expect(text).toContain('la revisión "revisar" (vuelta 1 de 3) dejó estas observaciones');
+    expect(text).toContain('1. Falta la prueba del caso vacío\n2. El nombre no dice qué hace');
+  });
+
+  it('una Revisión recibe qué revisa, la vuelta y lo que observó en la anterior', () => {
+    const first = buildFlowStepInstruction({
+      request: 'Arregla el pago',
+      outputs: [],
+      reviewing: { step: 'escribir', round: 1, maxRounds: 2, previous: [] },
+    });
+    expect(first).toContain('Pedido original de la persona:\n\nArregla el pago');
+    expect(first).toContain('Revisas el trabajo del paso "escribir"');
+    expect(first).toContain('Es la vuelta 1 de 2');
+    expect(first).not.toContain('vuelta anterior');
+
+    const second = buildFlowStepInstruction({
+      request: null,
+      outputs: [],
+      reviewing: { step: 'escribir', round: 2, maxRounds: 2, previous: ['Falta la prueba'] },
+    });
+    expect(second).not.toContain('Pedido original');
+    expect(second).toContain('Es la vuelta 2 de 2');
+    expect(second).toContain(
+      'en la vuelta anterior; el autor ya trabajó sobre ellas:\n\n1. Falta la prueba',
+    );
+  });
+
   it('sin pedido ni salidas, el paso lo dice', () => {
     expect(buildFlowStepInstruction({ request: null, outputs: [] })).toMatch(/no recibe el pedido/);
+  });
+});
+
+describe('salida fija de una Revisión', () => {
+  it('se valida como cualquier salida estructurada', () => {
+    expect(flowOutputSchema.safeParse(REVIEW_OUTPUT_SCHEMA).success).toBe(true);
+    expect(
+      parseFlowOutput(
+        REVIEW_OUTPUT_SCHEMA,
+        JSON.stringify({
+          veredicto: 'observaciones',
+          observaciones: ['Falta la prueba'],
+          extra: 1,
+        }),
+      ),
+    ).toEqual({
+      ok: true,
+      output: { veredicto: 'observaciones', observaciones: ['Falta la prueba'] },
+    });
+    expect(
+      validateFlowOutput(REVIEW_OUTPUT_SCHEMA, { veredicto: 'aprobado', observaciones: [] }),
+    ).toMatchObject({ ok: true });
+  });
+
+  it('rechaza un veredicto que no es uno de los dos, y una salida sin sus campos', () => {
+    for (const output of [
+      { veredicto: 'casi', observaciones: [] },
+      { veredicto: 'aprobado' },
+      { observaciones: ['x'] },
+      { veredicto: 'observaciones', observaciones: 'una sola' },
+      { veredicto: 'observaciones', observaciones: [1] },
+    ]) {
+      expect(validateFlowOutput(REVIEW_OUTPUT_SCHEMA, output).ok, JSON.stringify(output)).toBe(
+        false,
+      );
+    }
   });
 });
 

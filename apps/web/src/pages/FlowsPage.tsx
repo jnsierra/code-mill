@@ -286,8 +286,11 @@ function FormatHelp() {
           <li>
             <span>
               <span className="mono">review</span> · <span className="mono">agent</span> (el
-              revisor), <span className="mono">reviews</span> (el paso Agente que revisa) y{' '}
-              <span className="mono">maxRounds</span>.
+              revisor, que solo lee), <span className="mono">reviews</span> (el paso Agente que
+              revisa, que debe escribir) y <span className="mono">maxRounds</span> (cuántas veces
+              revisa como mucho). Deja <span className="mono">veredicto</span> y{' '}
+              <span className="mono">observaciones</span>; con observaciones, el trabajo vuelve a su
+              autor y, al llegar al máximo, pregunta en el hilo si se sigue.
             </span>
           </li>
           <li>

@@ -869,6 +869,383 @@ describe('cancelar', () => {
   });
 });
 
+describe('paso Revisión', () => {
+  /** Un autor que escribe, su revisor y un paso final que solo corre si la revisión deja seguir. */
+  const reviewed = (maxRounds = 2, extra: Record<string, unknown> = {}) => ({
+    steps: [
+      {
+        key: 'hacer',
+        type: 'agent',
+        config: { agent: 'constructor', repoAccess: 'write' },
+        next: ['revisar'],
+      },
+      {
+        key: 'revisar',
+        name: 'Revisar el cambio',
+        type: 'review',
+        config: { agent: 'clasificador', reviews: 'hacer', maxRounds },
+        next: ['cerrar'],
+      },
+      {
+        key: 'cerrar',
+        type: 'agent',
+        config: { agent: 'arreglador' },
+        inputs: { outputs: [{ step: 'revisar' }] },
+      },
+    ],
+    ...extra,
+  });
+  const observed = (...observaciones: string[]) => ({ veredicto: 'observaciones', observaciones });
+  const approved = { veredicto: 'aprobado', observaciones: [] };
+
+  const rowsOf = async (flowRunId: string) =>
+    (
+      await ctx.database.db
+        .select()
+        .from(flowRunSteps)
+        .where(eq(flowRunSteps.flowRunId, flowRunId))
+        .orderBy(asc(flowRunSteps.stepKey), asc(flowRunSteps.iteration))
+    ).map((row) => [row.stepKey, row.iteration, row.type, row.status]);
+
+  it('con observaciones vuelve al autor y revisa otra vez: aprueba a la segunda', async () => {
+    const id = await launch(reviewed());
+    const runner = await createRunner();
+    const branch = (await detailOf(id)).flowRun.branchName;
+
+    const first = await runner.work({ costUsd: 0.2 });
+    expect(first).toMatchObject({ agentName: 'constructor', repoAccess: 'write' });
+    await advance();
+
+    // La revisión corre con su agente, solo lee y deja la salida fija.
+    const review1 = await runner.work({
+      output: { ...observed('Falta la prueba del caso vacío', 'Sobra el console.log'), nota: 'x' },
+      costUsd: 0.05,
+    });
+    expect(review1).toMatchObject({
+      agentName: 'clasificador',
+      repoAccess: 'read',
+      workBranch: branch,
+      structuredOutput: true,
+    });
+    expect(review1.prompt.startsWith('Eres clasificador.')).toBe(true);
+    expect(review1.prompt).toContain('/home/agent/salida/salida.json');
+    expect(review1.prompt).toContain('"veredicto"');
+    expect(review1.prompt).toContain('"aprobado"');
+    const asked = review1.prompt.slice(review1.prompt.indexOf('<pedido>'));
+    expect(asked).toContain('Pedido original de la persona:\n\nEl botón de pagar no responde');
+    expect(asked).toContain('Revisas el trabajo del paso "hacer"');
+    expect(asked).toContain('Es la vuelta 1 de 2');
+    await advance();
+
+    // El paso final no arrancó: el trabajo volvió a su autor, con las observaciones como dato.
+    let detail = await detailOf(id);
+    expect(stepOf(detail, 'cerrar').status).toBeNull();
+    expect(stepOf(detail, 'hacer')).toMatchObject({ status: 'running', runStatus: 'queued' });
+    const second = await runner.work({ costUsd: 0.3 });
+    expect(second).toMatchObject({ agentName: 'constructor', repoAccess: 'write' });
+    expect(second.workBranch).toBe(branch);
+    expect(second.runId).not.toBe(first.runId);
+    const redo = second.prompt.slice(second.prompt.indexOf('<pedido>'));
+    expect(redo).toContain('Pedido original de la persona:\n\nEl botón de pagar no responde');
+    expect(redo).toContain('la revisión "revisar" (vuelta 1 de 2) dejó estas observaciones');
+    expect(redo).toContain('1. Falta la prueba del caso vacío\n2. Sobra el console.log');
+    expect(second.prompt.indexOf('Falta la prueba')).toBeGreaterThan(
+      second.prompt.indexOf('<pedido>'),
+    );
+    await advance();
+
+    const review2 = await runner.work({ output: approved, costUsd: 0.05 });
+    expect(review2).toMatchObject({ agentName: 'clasificador', repoAccess: 'read' });
+    const again = review2.prompt.slice(review2.prompt.indexOf('<pedido>'));
+    expect(again).toContain('Es la vuelta 2 de 2');
+    expect(again).toContain('1. Falta la prueba del caso vacío\n2. Sobra el console.log');
+    await advance();
+
+    // Aprobada, el flujo sigue; quien venga después recibe la salida de la última vuelta.
+    const last = await runner.work({});
+    expect(last.agentName).toBe('arreglador');
+    expect(last.prompt).toContain('Salida del paso "revisar" (JSON):');
+    expect(last.prompt).toContain('"veredicto": "aprobado"');
+    expect((await advance()).finished).toBe(1);
+
+    expect(await rowsOf(id)).toEqual([
+      ['cerrar', 1, 'agent', 'succeeded'],
+      ['hacer', 1, 'agent', 'succeeded'],
+      ['hacer', 2, 'agent', 'succeeded'],
+      ['revisar', 1, 'review', 'succeeded'],
+      ['revisar', 2, 'review', 'succeeded'],
+    ]);
+    // Cada vuelta del autor es otra ejecución que escribe en el mismo branch; el revisor solo lee.
+    expect(
+      (await runsOf(id)).map(({ run, stepKey }) => [stepKey, run.repoAccess, run.workBranch]),
+    ).toEqual([
+      ['hacer', 'write', branch],
+      ['revisar', 'read', branch],
+      ['hacer', 'write', branch],
+      ['revisar', 'read', branch],
+      ['cerrar', 'read', branch],
+    ]);
+
+    detail = await detailOf(id);
+    expect(detail.flowRun).toMatchObject({ status: 'succeeded', error: null });
+    expect(detail.flowRun.costUsd).toBeCloseTo(0.6, 6);
+    const review = stepOf(detail, 'revisar');
+    expect(review).toMatchObject({
+      status: 'succeeded',
+      agentName: 'clasificador',
+      repoAccess: 'read',
+      maxRounds: 2,
+      reviewQuestion: null,
+      runId: review2.runId,
+      output: approved,
+    });
+    expect(review.costUsd).toBeCloseTo(0.1, 6);
+    expect(review.rounds.map((round) => [round.iteration, round.status, round.output])).toEqual([
+      [
+        1,
+        'succeeded',
+        observed('Falta la prueba del caso vacío', 'Sobra el console.log'), // sin el campo de más
+      ],
+      [2, 'succeeded', approved],
+    ]);
+    const author = stepOf(detail, 'hacer');
+    expect(author.costUsd).toBeCloseTo(0.5, 6);
+    expect(author.rounds.map((round) => [round.iteration, round.runId])).toEqual([
+      [1, first.runId],
+      [2, second.runId],
+    ]);
+    expect(author.rounds[1]?.input).toMatchObject({
+      review: {
+        step: 'revisar',
+        round: 1,
+        maxRounds: 2,
+        observations: ['Falta la prueba del caso vacío', 'Sobra el console.log'],
+      },
+    });
+    // La bitácora distingue las vueltas y deja el veredicto de cada una.
+    const stepEvents = detail.events
+      .filter((event) => event.type === 'step' && event.payload.status === 'succeeded')
+      .map(({ payload }) => [payload.step, payload.iteration ?? 1, payload.verdict ?? null]);
+    expect(stepEvents).toEqual([
+      ['hacer', 1, null],
+      ['revisar', 1, 'observaciones'],
+      ['hacer', 2, null],
+      ['revisar', 2, 'aprobado'],
+      ['cerrar', 1, null],
+    ]);
+  });
+
+  it('una revisión que aprueba a la primera no da vueltas', async () => {
+    const id = await launch(reviewed());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    await runner.work({ output: approved });
+    await advance();
+    expect((await runner.work({})).agentName).toBe('arreglador');
+    await advance();
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('succeeded');
+    expect(stepOf(detail, 'hacer').rounds).toHaveLength(1);
+    expect(stepOf(detail, 'revisar').rounds).toHaveLength(1);
+  });
+
+  it('un revisor que nunca aprueba: al llegar al máximo, un flujo del panel falla con ese motivo', async () => {
+    const id = await launch(reviewed());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    await runner.work({ output: observed('Primera') });
+    await advance();
+    await runner.work({});
+    await advance();
+    await runner.work({ output: observed('Sigue faltando la prueba') });
+    const result = await advance();
+    expect(result.finished).toBe(1);
+
+    // No hubo tercera vuelta del autor ni corrió lo que seguía.
+    expect(await ctx.database.db.select().from(runs)).toHaveLength(4);
+    expect(await rowsOf(id)).toEqual([
+      ['hacer', 1, 'agent', 'succeeded'],
+      ['hacer', 2, 'agent', 'succeeded'],
+      ['revisar', 1, 'review', 'succeeded'],
+      ['revisar', 2, 'review', 'succeeded'],
+      ['revisar', 3, 'question', 'failed'],
+    ]);
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toBe(
+      'El paso "revisar" falló: La revisión "revisar" llegó a su máximo de 2 vueltas y todavía tiene observaciones, y no hay un hilo de Slack donde preguntar si se sigue: este flujo no se lanzó desde Slack',
+    );
+    const review = stepOf(detail, 'revisar');
+    expect(review.rounds).toHaveLength(2);
+    expect(review.reviewQuestion).toMatchObject({
+      status: 'failed',
+      input: {
+        text: expect.stringContaining('• Sigue faltando la prueba') as string,
+        options: [
+          { value: 'seguir', label: 'Seguir' },
+          { value: 'cancelar', label: 'Cancelar' },
+        ],
+      },
+    });
+    expect(stepOf(detail, 'cerrar').status).toBeNull();
+  });
+
+  it('con una sola vuelta de máximo, las primeras observaciones ya no vuelven al autor', async () => {
+    const id = await launch(reviewed(1));
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    await runner.work({ output: observed('No compila') });
+    await advance();
+    expect(await ctx.database.db.select().from(runs)).toHaveLength(2);
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toContain('llegó a su máximo de 1 vuelta y todavía');
+  });
+
+  it('la salida del revisor se valida: sin veredicto válido, o con "observaciones" vacías, el paso falla', async () => {
+    const runner = await createRunner();
+    const invalid = await launch(reviewed());
+    await runner.work({});
+    await advance();
+    await runner.work({ output: { veredicto: 'casi', observaciones: [] } });
+    await advance();
+    let detail = await detailOf(invalid);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toMatch(
+      /El paso "revisar" falló: Salida estructurada inválida \(salida\.json\)/,
+    );
+
+    const empty = await launch(reviewed());
+    await runner.work({});
+    await advance();
+    await runner.work({ output: observed() });
+    await advance();
+    detail = await detailOf(empty);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toBe(
+      'El paso "revisar" falló: La revisión dio el veredicto "observaciones" sin dejar ninguna observación',
+    );
+    // Sin observaciones no hay vuelta del autor.
+    expect(stepOf(detail, 'hacer').rounds).toHaveLength(1);
+  });
+
+  it('si el autor falla en su segunda vuelta, el flujo falla y no se vuelve a revisar', async () => {
+    const id = await launch(reviewed(3));
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    await runner.work({ output: observed('Falta la prueba') });
+    await advance();
+    await runner.work({ status: 'failed', error: 'El motor se cayó' });
+    await advance();
+    const detail = await detailOf(id);
+    expect(detail.flowRun).toMatchObject({
+      status: 'failed',
+      error: 'El paso "hacer" falló: El motor se cayó',
+    });
+    expect(stepOf(detail, 'hacer')).toMatchObject({ status: 'failed' });
+    expect(stepOf(detail, 'revisar').rounds).toHaveLength(1);
+  });
+
+  it('cancelar durante la vuelta del autor cancela su ejecución y cierra el flujo', async () => {
+    const id = await launch(reviewed(3));
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    await runner.work({ output: observed('Falta la prueba') });
+    await advance();
+    const cancelled = await operador.request({
+      method: 'POST',
+      url: `/api/flow-runs/${id}/cancel`,
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    // La segunda vuelta estaba en cola: se cancela en el acto.
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('cancelled');
+    expect(stepOf(detail, 'hacer').rounds.map((round) => round.status)).toEqual([
+      'succeeded',
+      'cancelled',
+    ]);
+  });
+
+  it('el tope de costo también frena las vueltas', async () => {
+    const id = await launch(reviewed(3, { maxCostUsd: 1 }));
+    const runner = await createRunner();
+    await runner.work({ costUsd: 0.9 });
+    await advance();
+    await runner.work({ output: observed('Falta la prueba'), costUsd: 0.2 });
+    await advance();
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toMatch(/llegó a su tope de costo/);
+    expect(stepOf(detail, 'hacer').rounds).toHaveLength(1);
+  });
+
+  it('otra instancia de la aplicación retoma las vueltas donde estaban', async () => {
+    const id = await launch(reviewed());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    await runner.work({ output: observed('Falta la prueba') });
+
+    // La aplicación "se reinicia" con la revisión ya cerrada y la vuelta del autor sin arrancar.
+    const restarted = await buildApp({
+      db: ctx.database.db,
+      secretsKey: randomBytes(32),
+      artifactsDir: '/tmp',
+      pingDatabase: () => ctx.database.ping(),
+    });
+    const stop = startFlowEngine(ctx.database.db, restarted.log);
+    try {
+      await expect
+        .poll(async () => stepOf(await detailOf(id), 'hacer').rounds.length, {
+          timeout: 10_000,
+          interval: 200,
+        })
+        .toBe(2);
+    } finally {
+      stop();
+      await restarted.close();
+    }
+    const second = await runner.work({});
+    expect(second.prompt).toContain('1. Falta la prueba');
+    await advance();
+    await runner.work({ output: approved });
+    await advance();
+    expect(await rowsOf(id)).toEqual([
+      ['cerrar', 1, 'agent', 'running'],
+      ['hacer', 1, 'agent', 'succeeded'],
+      ['hacer', 2, 'agent', 'succeeded'],
+      ['revisar', 1, 'review', 'succeeded'],
+      ['revisar', 2, 'review', 'succeeded'],
+    ]);
+  });
+
+  it('no se puede guardar una Revisión cuyo autor no escribe', async () => {
+    const definition = reviewed();
+    const response = await admin.request({
+      method: 'POST',
+      url: '/api/flows',
+      payload: {
+        name: `flujo-lector-${(counter += 1)}`,
+        definition: {
+          steps: [
+            { ...definition.steps[0], config: { agent: 'constructor' } },
+            ...definition.steps.slice(1),
+          ],
+        },
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json<{ error: string }>().error).toMatch(
+      /Paso "revisar" \(config\.reviews\): Revisa "hacer", que no escribe/,
+    );
+  });
+});
+
 describe('tiempos y costo', () => {
   it('al vencer el tiempo del flujo cancela el paso en marcha y queda timed_out', async () => {
     const before = Date.now();
@@ -1016,18 +1393,14 @@ describe('lo que no se puede lanzar', () => {
   it('un flujo con pasos que el motor todavía no ejecuta, nombrando el paso', async () => {
     const face = await faceAgentWith({
       steps: [
-        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['revisar'] },
-        {
-          key: 'revisar',
-          type: 'review',
-          config: { agent: 'clasificador', reviews: 'hacer', maxRounds: 2 },
-        },
+        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['grabar'] },
+        { key: 'grabar', type: 'recording', config: { test: 'login/entrar.yaml' } },
       ],
     });
     const response = await launchRaw(face.agentId);
     expect(response.statusCode).toBe(409);
     expect(response.json<{ error: string }>().error).toMatch(
-      /no se puede ejecutar\. Paso "revisar" \(type\): Los pasos de tipo Revisión todavía no se pueden ejecutar/,
+      /no se puede ejecutar\. Paso "grabar" \(type\): Los pasos de tipo Grabación todavía no se pueden ejecutar/,
     );
     expect(await ctx.database.db.select().from(flowRuns)).toEqual([]);
   });

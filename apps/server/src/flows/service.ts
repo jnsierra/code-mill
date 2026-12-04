@@ -3,6 +3,8 @@ import {
   ACTIVE_FLOW_RUN_STATUSES,
   FLOW_LIMITS,
   FLOW_STEP_TYPE_LABELS,
+  REVIEW_QUESTION_ANSWERS,
+  REVIEW_QUESTION_TIMEOUT_SECONDS,
   assertFlowRunTransition,
   buildFlowStepInstruction,
   conditionStepOutputSchema,
@@ -14,6 +16,7 @@ import {
   isTerminalRunStatus,
   questionStepInputSchema,
   renderFlowText,
+  reviewStepOutputSchema,
   selectFlowStepInputs,
   shortIdOf,
   workBranchName,
@@ -25,10 +28,12 @@ import {
   type FlowRunResolved,
   type FlowRunStatus,
   type FlowStep,
+  type FlowStepInputData,
   type FlowStepStatus,
   type QuestionOption,
   type QuestionStepInput,
   type QuestionStepOutput,
+  type RepoAccess,
   type RunOrigin,
   type RunStatus,
 } from '@code-mill/core';
@@ -106,6 +111,7 @@ async function closeStep(
   row: StepRow,
   status: Exclude<FlowStepStatus, 'running'>,
   result: { output?: Record<string, unknown> | null; error?: string | null } = {},
+  detail: Record<string, unknown> = {},
 ): Promise<void> {
   const error = status === 'succeeded' ? null : (result.error ?? null);
   await tx
@@ -115,10 +121,16 @@ async function closeStep(
   await addEvent(tx, row.flowRunId, 'step', {
     step: row.stepKey,
     status,
+    ...roundOf(row),
     ...(row.runId === null ? {} : { runId: row.runId }),
     ...(error === null ? {} : { error }),
+    ...detail,
   });
 }
+
+/** La vuelta, para la bitácora. La primera no se nombra: casi ningún paso da más de una. */
+const roundOf = (row: Pick<StepRow, 'iteration'>): { iteration?: number } =>
+  row.iteration > 1 ? { iteration: row.iteration } : {};
 
 /**
  * Cierra una Pregunta solo si sigue abierta. La actualización es condicional: quien llega
@@ -226,7 +238,8 @@ async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<Flow
     // Regla 4: la versión de cada agente y de cada skill queda resuelta aquí.
     const resolved: FlowRunResolved = { agents: {} };
     for (const step of definition.steps) {
-      if (step.type !== 'agent' || Object.hasOwn(resolved.agents, step.config.agent)) continue;
+      if (step.type !== 'agent' && step.type !== 'review') continue;
+      if (Object.hasOwn(resolved.agents, step.config.agent)) continue;
       const [stepAgent] = await tx.select().from(agents).where(eq(agents.name, step.config.agent));
       const agentVersion = stepAgent ? await latestAgentVersion(tx, stepAgent.id) : undefined;
       if (!stepAgent || !agentVersion) {
@@ -629,25 +642,40 @@ async function startQuestion(
   });
 }
 
-/** Un paso Agente: una ejecución normal, con la versión que quedó registrada en el flujo. */
-async function startAgentStep(
-  tx: Tx,
-  flowRun: FlowRunRow,
-  step: Extract<FlowStep, { type: 'agent' }>,
-  outputs: ReadonlyMap<string, FlowOutputValue>,
-): Promise<void> {
-  const input = selectFlowStepInputs(step.inputs, flowRun.instruction, outputs);
+/** Lo que hace falta para correr un agente como paso: lo comparten Agente y Revisión. */
+interface AgentRun {
+  key: string;
+  type: 'agent' | 'review';
+  agent: string;
+  repoAccess: RepoAccess;
+  /** Vuelta del paso, desde 1. */
+  iteration: number;
+  input: FlowStepInputData;
+}
+
+/**
+ * Corre un agente como paso del flujo: una ejecución normal, con la versión que quedó
+ * registrada en el flujo. Sirve al paso Agente, a cada vuelta de una Revisión y a la vuelta de
+ * su autor.
+ */
+async function startAgentRun(tx: Tx, flowRun: FlowRunRow, step: AgentRun): Promise<void> {
   const [row] = await tx
     .insert(flowRunSteps)
-    .values({ flowRunId: flowRun.id, stepKey: step.key, type: step.type, input: { ...input } })
+    .values({
+      flowRunId: flowRun.id,
+      stepKey: step.key,
+      iteration: step.iteration,
+      type: step.type,
+      input: { ...step.input },
+    })
     .returning();
   if (!row) throw new Error('no se pudo registrar el paso');
-  const resolved = Object.hasOwn(flowRun.resolved.agents, step.config.agent)
-    ? flowRun.resolved.agents[step.config.agent]
+  const resolved = Object.hasOwn(flowRun.resolved.agents, step.agent)
+    ? flowRun.resolved.agents[step.agent]
     : undefined;
   if (resolved === undefined) {
     await closeStep(tx, row, 'failed', {
-      error: `La ejecución del flujo no registró la versión del agente ${step.config.agent}`,
+      error: `La ejecución del flujo no registró la versión del agente ${step.agent}`,
     });
     return;
   }
@@ -656,10 +684,10 @@ async function startAgentStep(
       agentId: resolved.agentId,
       projectId: flowRun.projectId,
       // Los insumos viajan como dato: `buildRunPrompt` los pone entre las marcas del pedido.
-      instruction: buildFlowStepInstruction(input),
+      instruction: buildFlowStepInstruction(step.input),
       origin: flowRun.origin,
       requestedByUserId: flowRun.requestedByUserId,
-      repoAccess: step.config.repoAccess,
+      repoAccess: step.repoAccess,
       workBranch: flowRun.branchName,
       resolved: {
         agentVersionId: resolved.agentVersionId,
@@ -668,12 +696,102 @@ async function startAgentStep(
       flowRunStepId: row.id,
     });
     await tx.update(flowRunSteps).set({ runId: run.id }).where(eq(flowRunSteps.id, row.id));
-    await addEvent(tx, flowRun.id, 'step', { step: step.key, status: 'running', runId: run.id });
+    await addEvent(tx, flowRun.id, 'step', {
+      step: step.key,
+      status: 'running',
+      ...roundOf(row),
+      runId: run.id,
+    });
   } catch (error) {
     // Agente o proyecto desactivados a mitad del flujo, o un branch que dejó de valer.
     if (!(error instanceof HttpError)) throw error;
     await closeStep(tx, row, 'failed', { error: error.message });
   }
+}
+
+type ReviewStep = Extract<FlowStep, { type: 'review' }>;
+type AgentStep = Extract<FlowStep, { type: 'agent' }>;
+
+/** Las observaciones que dejó una vuelta de una Revisión. Vacía si aprobó o no hay salida. */
+function observationsOf(row: StepRow | undefined): string[] {
+  const output = reviewStepOutputSchema.safeParse(row?.output);
+  return output.success ? output.data.observaciones : [];
+}
+
+/** La vuelta del autor que atendió las observaciones de una vuelta de la Revisión. */
+function authorRoundFor(rows: StepRow[], review: ReviewStep, round: number): StepRow | undefined {
+  return rows.find((row) => {
+    if (row.stepKey !== review.config.reviews || row.type !== 'agent') return false;
+    const from = (row.input as { review?: { step?: unknown; round?: unknown } } | null)?.review;
+    return from?.step === review.key && from.round === round;
+  });
+}
+
+const OBSERVATION_CHARS = 400;
+const OBSERVATIONS_IN_QUESTION = 10;
+
+/**
+ * La pregunta de una Revisión que llegó a su máximo de vueltas con observaciones: seguir con el
+ * flujo o cancelarlo. Es una fila `question` más, con la clave de la Revisión: publicarla,
+ * responderla, vencerla y cerrarla es lo mismo que con un paso Pregunta. Las observaciones las
+ * escribió un agente: entran escapadas, como dato. Sin hilo no hay a quién preguntar y el paso
+ * falla con ese motivo.
+ */
+async function startReviewQuestion(
+  tx: DbOrTx,
+  flowRun: FlowRunRow,
+  step: ReviewStep,
+  last: StepRow,
+  now: Date,
+): Promise<void> {
+  const observations = observationsOf(last);
+  const reached = `La revisión "${step.key}" llegó a su máximo de ${step.config.maxRounds} ${
+    step.config.maxRounds === 1 ? 'vuelta' : 'vueltas'
+  } y todavía tiene observaciones`;
+  const ask = '¿Sigo con el flujo así, o lo cancelo?';
+  const lines = observations.slice(0, OBSERVATIONS_IN_QUESTION).map((item) => {
+    const clean = item.replace(/\s+/g, ' ').trim();
+    return `• ${escapeSlackText(clean.length > OBSERVATION_CHARS ? `${clean.slice(0, OBSERVATION_CHARS)}…` : clean)}`;
+  });
+  if (observations.length > lines.length) {
+    lines.push(`… y ${observations.length - lines.length} más (están en el panel).`);
+  }
+  // Se recortan las observaciones, no la pregunta: lo último que se lee es qué hay que decidir.
+  const room = MAX_QUESTION_CHARS - reached.length - ask.length - 10;
+  let list = lines.join('\n');
+  if (list.length > room) list = `${list.slice(0, room)}…`;
+  const input: QuestionStepInput = {
+    text: `${reached}:\n${list}\n\n${ask}`,
+    options: [
+      { value: REVIEW_QUESTION_ANSWERS.continue, label: 'Seguir' },
+      { value: REVIEW_QUESTION_ANSWERS.cancel, label: 'Cancelar' },
+    ],
+  };
+  const waitingUntil = new Date(now.getTime() + REVIEW_QUESTION_TIMEOUT_SECONDS * 1000);
+  const [row] = await tx
+    .insert(flowRunSteps)
+    .values({
+      flowRunId: flowRun.id,
+      stepKey: step.key,
+      iteration: last.iteration + 1,
+      type: 'question',
+      input: { ...input },
+      waitingUntil,
+    })
+    .returning();
+  if (!row) throw new Error('no se pudo registrar el paso');
+  if (flowRun.slackThreadTs === null) {
+    await closeStep(tx, row, 'failed', {
+      error: `${reached}, y no hay un hilo de Slack donde preguntar si se sigue: este flujo no se lanzó desde Slack`,
+    });
+    return;
+  }
+  await addEvent(tx, flowRun.id, 'step', {
+    step: step.key,
+    status: 'running',
+    question: 'max_rounds',
+    waitingUntil: waitingUntil.toISOString(),
+  });
 }
 
 /**
@@ -740,6 +858,28 @@ async function advance(
         .where(eq(runs.id, row.runId));
       const status = run ? STEP_STATUS_OF_RUN[run.status] : 'failed';
       if (status === undefined) continue;
+      if (row.type === 'review' && status === 'succeeded') {
+        // La forma ya la validó `finishRun`; aquí, que unas "observaciones" traigan alguna.
+        const verdict = reviewStepOutputSchema.safeParse(run?.output);
+        if (verdict.success) {
+          await closeStep(
+            tx,
+            row,
+            'succeeded',
+            { output: verdict.data },
+            { verdict: verdict.data.veredicto, observations: verdict.data.observaciones.length },
+          );
+        } else {
+          await closeStep(tx, row, 'failed', {
+            output: run?.output ?? null,
+            error:
+              verdict.error.issues[0]?.message ??
+              'La revisión no dejó un veredicto que se pueda leer',
+          });
+        }
+        collected = true;
+        continue;
+      }
       await closeStep(tx, row, status, {
         output: run?.output ?? null,
         error: run ? run.error : 'La ejecución del paso ya no existe',
@@ -816,29 +956,86 @@ async function advance(
       return flowRun; // falta que el runner elimine los sandboxes
     }
 
-    // 3. Qué pasos están abiertos y cuáles pueden arrancar ya.
-    const done = new Set(rows.map((row) => row.stepKey));
+    // 3. Qué pasos están abiertos y cuáles pueden arrancar ya. De un paso que dio varias vueltas
+    // cuenta la última (`iteration`; `created_at` no las ordena dentro de una pasada).
+    const latest = new Map<string, StepRow>();
+    for (const row of rows) {
+      const current = latest.get(row.stepKey);
+      if (current === undefined || row.iteration > current.iteration) latest.set(row.stepKey, row);
+    }
+    const done = new Set(latest.keys());
     const outputs = new Map<string, FlowOutputValue>();
     const opened = new Set<string>([first.key]);
-    for (const row of rows) {
+    /** Lo que una Revisión con observaciones deja por arrancar: su autor, ella misma o su pregunta. */
+    const loops: (
+      | { kind: 'author'; review: ReviewStep; author: AgentStep; round: number; last: StepRow }
+      | { kind: 'review'; review: ReviewStep; round: number; last: StepRow }
+      | { kind: 'question'; review: ReviewStep; last: StepRow }
+    )[] = [];
+    let cancelledByAnswer: string | null = null;
+    for (const [key, row] of latest) {
       if (row.status !== 'succeeded') continue;
-      const step = byKey.get(row.stepKey);
+      const step = byKey.get(key);
       if (!step) continue;
       if (step.type === 'condition') {
-        for (const key of conditionStepOutputSchema.parse(row.output).next) opened.add(key);
-      } else {
-        for (const key of step.next) opened.add(key);
-        if (row.output !== null) outputs.set(row.stepKey, row.output);
+        for (const next of conditionStepOutputSchema.parse(row.output).next) opened.add(next);
+        continue;
       }
+      if (step.type === 'review') {
+        if (row.type === 'question') {
+          // La pregunta del máximo de vueltas ya tiene respuesta: seguir, o cancelar el flujo.
+          const answer = (row.output as { respuesta?: unknown } | null)?.respuesta;
+          if (answer !== REVIEW_QUESTION_ANSWERS.continue) {
+            cancelledByAnswer = key;
+            continue;
+          }
+          const last = rows.find(
+            (other) =>
+              other.stepKey === key &&
+              other.type === 'review' &&
+              other.iteration === row.iteration - 1,
+          );
+          for (const next of step.next) opened.add(next);
+          if (last?.output != null) outputs.set(key, last.output);
+          continue;
+        }
+        const verdict = reviewStepOutputSchema.safeParse(row.output);
+        if (verdict.success && verdict.data.veredicto === 'observaciones') {
+          // El trabajo vuelve a su autor; la Revisión todavía no abre lo que le sigue.
+          const author = byKey.get(step.config.reviews);
+          const again = authorRoundFor(rows, step, row.iteration);
+          if (row.iteration >= step.config.maxRounds || author?.type !== 'agent') {
+            loops.push({ kind: 'question', review: step, last: row });
+          } else if (again === undefined) {
+            loops.push({ kind: 'author', review: step, author, round: row.iteration, last: row });
+          } else if (again.status === 'succeeded') {
+            loops.push({ kind: 'review', review: step, round: row.iteration + 1, last: row });
+          }
+          continue;
+        }
+      }
+      for (const next of step.next) opened.add(next);
+      if (row.output !== null) outputs.set(key, row.output);
+    }
+    if (cancelledByAnswer !== null) {
+      flowRun = await transitionFlow(tx, flowRun, 'cancelling', {
+        reason: `se respondió cancelar a la pregunta de la revisión "${cancelledByAnswer}"`,
+      });
+      continue;
     }
     const waiting = definition.steps
       .map((step) => step.key)
       .filter((key, index, keys) => keys.indexOf(key) === index)
       .filter((key) => opened.has(key) && !done.has(key));
-    if (waiting.length === 0 && active.length === 0) {
+    if (waiting.length === 0 && active.length === 0 && loops.length === 0) {
       return transitionFlow(tx, flowRun, 'succeeded', { error: null });
     }
-    const live = [...waiting, ...active.map((row) => row.stepKey)];
+    // Una vuelta pendiente cuenta como paso vivo: lo que viene después la espera.
+    const live = [
+      ...waiting,
+      ...active.map((row) => row.stepKey),
+      ...loops.flatMap((loop) => [loop.review.key, loop.review.config.reviews]),
+    ];
     const startable = waiting.filter(
       (key) => !live.some((other) => other !== key && (reach.get(other)?.has(key) ?? false)),
     );
@@ -847,7 +1044,63 @@ async function advance(
     const overCost = flowRun.maxCostUsd !== null && (flowRun.costUsd ?? 0) >= flowRun.maxCostUsd;
     let started = false;
     let blockedByCost = false;
-    let writerActive = active.some((row) => writes(row.stepKey));
+    let writerActive = active.some((row) => row.type !== 'question' && writes(row.stepKey));
+    const reviewRun = (review: ReviewStep, round: number, previous: StepRow | undefined) =>
+      startAgentRun(tx, flowRun, {
+        key: review.key,
+        type: 'review',
+        agent: review.config.agent,
+        // Una Revisión siempre lee: lo que cambie en su sandbox muere con él.
+        repoAccess: 'read',
+        iteration: round,
+        input: {
+          ...selectFlowStepInputs(review.inputs, flowRun.instruction, outputs),
+          reviewing: {
+            step: review.config.reviews,
+            round,
+            maxRounds: review.config.maxRounds,
+            previous: observationsOf(previous),
+          },
+        },
+      });
+    for (const loop of loops) {
+      if (loop.kind === 'question') {
+        // Preguntar no cuesta: se hace aunque el flujo haya llegado a su tope de costo.
+        await startReviewQuestion(tx, flowRun, loop.review, loop.last, now);
+        started = true;
+        continue;
+      }
+      if (overCost) {
+        blockedByCost = true;
+        continue;
+      }
+      if (loop.kind === 'review') {
+        await reviewRun(loop.review, loop.round, loop.last);
+        started = true;
+        continue;
+      }
+      const { author, review } = loop;
+      if (author.config.repoAccess === 'write' && writerActive) continue;
+      const previous = latest.get(author.key);
+      await startAgentRun(tx, flowRun, {
+        key: author.key,
+        type: 'agent',
+        agent: author.config.agent,
+        repoAccess: author.config.repoAccess,
+        iteration: (previous?.iteration ?? 0) + 1,
+        input: {
+          ...selectFlowStepInputs(author.inputs, flowRun.instruction, outputs),
+          review: {
+            step: review.key,
+            round: loop.round,
+            maxRounds: review.config.maxRounds,
+            observations: observationsOf(loop.last),
+          },
+        },
+      });
+      writerActive ||= author.config.repoAccess === 'write';
+      started = true;
+    }
     for (const key of startable) {
       const step = byKey.get(key);
       if (!step) continue;
@@ -861,8 +1114,22 @@ async function advance(
         }
         // Candado de escritura: los pasos que escriben van uno tras otro.
         if (step.config.repoAccess === 'write' && writerActive) continue;
-        await startAgentStep(tx, flowRun, step, outputs);
+        await startAgentRun(tx, flowRun, {
+          key: step.key,
+          type: 'agent',
+          agent: step.config.agent,
+          repoAccess: step.config.repoAccess,
+          iteration: 1,
+          input: selectFlowStepInputs(step.inputs, flowRun.instruction, outputs),
+        });
         writerActive ||= step.config.repoAccess === 'write';
+        started = true;
+      } else if (step.type === 'review') {
+        if (overCost) {
+          blockedByCost = true;
+          continue;
+        }
+        await reviewRun(step, 1, undefined);
         started = true;
       } else if (step.type === 'delivery') {
         await runDelivery(tx, flowRun, step, outputs);

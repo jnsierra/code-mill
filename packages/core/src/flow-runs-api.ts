@@ -2,7 +2,13 @@ import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema } from './enums.js';
 import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
-import { FLOW_STEP_TYPES, QUESTION_OUTPUT_FIELD, flowProblemSchema } from './flows.js';
+import {
+  FLOW_STEP_TYPES,
+  QUESTION_OUTPUT_FIELD,
+  REVIEW_OUTPUT_FIELDS,
+  REVIEW_VERDICTS,
+  flowProblemSchema,
+} from './flows.js';
 import { runStatusSchema } from './run-status.js';
 
 /*
@@ -52,7 +58,39 @@ export const flowRunSummarySchema = z.object({
 });
 export type FlowRunSummary = z.infer<typeof flowRunSummarySchema>;
 
-/** Un paso de la definición con lo que le pasó en esta ejecución. */
+/** Una vuelta de un paso que corre un agente: su ejecución, lo que recibió y lo que dejó. */
+export const flowRunRoundViewSchema = z.object({
+  /** Vuelta del paso, desde 1. */
+  iteration: z.number().int(),
+  status: flowStepStatusSchema,
+  runId: z.uuid().nullable(),
+  runStatus: runStatusSchema.nullable(),
+  costUsd: z.number().nullable(),
+  input: z.record(z.string(), z.unknown()).nullable(),
+  output: z.record(z.string(), z.unknown()).nullable(),
+  error: z.string().nullable(),
+  startedAt: z.coerce.date(),
+  finishedAt: z.coerce.date().nullable(),
+});
+export type FlowRunRoundView = z.infer<typeof flowRunRoundViewSchema>;
+
+/** La pregunta que abre una Revisión al llegar a su máximo de vueltas con observaciones. */
+export const flowRunReviewQuestionViewSchema = z.object({
+  status: flowStepStatusSchema,
+  input: z.record(z.string(), z.unknown()).nullable(),
+  output: z.record(z.string(), z.unknown()).nullable(),
+  error: z.string().nullable(),
+  waitingUntil: z.coerce.date().nullable(),
+  answeredBySlackUserId: z.string().nullable(),
+  startedAt: z.coerce.date(),
+  finishedAt: z.coerce.date().nullable(),
+});
+export type FlowRunReviewQuestionView = z.infer<typeof flowRunReviewQuestionViewSchema>;
+
+/**
+ * Un paso de la definición con lo que le pasó en esta ejecución. Si el paso dio varias vueltas
+ * (una Revisión y su autor), los campos de arriba son los de la última y `rounds` las trae todas.
+ */
 export const flowRunStepViewSchema = z.object({
   key: z.string(),
   name: z.string(),
@@ -66,6 +104,7 @@ export const flowRunStepViewSchema = z.object({
   /** Ejecución que corrió el paso, con su estado y su costo. */
   runId: z.uuid().nullable(),
   runStatus: runStatusSchema.nullable(),
+  /** Costo del paso: la suma de sus vueltas. */
   costUsd: z.number().nullable(),
   /** Lo que recibió: el pedido y las salidas de otros pasos. */
   input: z.record(z.string(), z.unknown()).nullable(),
@@ -77,6 +116,11 @@ export const flowRunStepViewSchema = z.object({
   answeredBySlackUserId: z.string().nullable(),
   startedAt: z.coerce.date().nullable(),
   finishedAt: z.coerce.date().nullable(),
+  /** Vueltas del paso, de la primera a la última. Vacía si no arrancó. */
+  rounds: z.array(flowRunRoundViewSchema),
+  /** Solo en una Revisión: tope de vueltas y la pregunta que abrió al llegar a él. */
+  maxRounds: z.number().int().nullable(),
+  reviewQuestion: flowRunReviewQuestionViewSchema.nullable(),
 });
 export type FlowRunStepView = z.infer<typeof flowRunStepViewSchema>;
 
@@ -132,6 +176,20 @@ export const questionStepOutputSchema = z.object({
   via: z.enum(QUESTION_ANSWER_SOURCES).optional(),
 });
 export type QuestionStepOutput = z.infer<typeof questionStepOutputSchema>;
+
+/**
+ * Salida de una Revisión: el veredicto y lo que el autor debe corregir. Con "observaciones"
+ * tiene que haber al menos una: sin ellas el autor no tendría nada que hacer.
+ */
+export const reviewStepOutputSchema = z
+  .object({
+    [REVIEW_OUTPUT_FIELDS.verdict]: z.enum(REVIEW_VERDICTS),
+    [REVIEW_OUTPUT_FIELDS.observations]: z.array(z.string()),
+  })
+  .refine((output) => output.veredicto === 'aprobado' || output.observaciones.length > 0, {
+    error: 'La revisión dio el veredicto "observaciones" sin dejar ninguna observación',
+  });
+export type ReviewStepOutput = z.infer<typeof reviewStepOutputSchema>;
 
 /**
  * La opción que un texto escrito en el hilo elige, o `null`. No se interpreta nada: el texto

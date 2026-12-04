@@ -2105,6 +2105,202 @@ describe('flujos desde Slack', () => {
       ).rejects.toThrow();
     });
   });
+
+  describe('revisión que llega a su máximo de vueltas', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+
+    /** Un autor, su revisor con una sola vuelta y una entrega que dice cómo quedó. */
+    const reviewFlow = (extra: Record<string, unknown> = {}) => ({
+      steps: [
+        {
+          key: 'hacer',
+          type: 'agent',
+          config: { agent: 'paso-de-fondo', repoAccess: 'write' },
+          next: ['revisar'],
+        },
+        {
+          key: 'revisar',
+          type: 'review',
+          config: { agent: 'paso-de-fondo', reviews: 'hacer', maxRounds: 1 },
+          next: ['entregar'],
+        },
+        {
+          key: 'entregar',
+          type: 'delivery',
+          config: { kind: 'branch', text: 'Quedó con veredicto: {{revisar.veredicto}}.' },
+        },
+      ],
+      ...extra,
+    });
+    const flowStatus = async () => (await threadFlows())[0]?.status;
+    const questionRow = async () => {
+      const [row] = await ctx.database.db
+        .select()
+        .from(flowRunSteps)
+        .where(and(eq(flowRunSteps.stepKey, 'revisar'), eq(flowRunSteps.type, 'question')));
+      if (!row) throw new Error('la revisión no abrió su pregunta');
+      return row;
+    };
+
+    /** Lanza el flujo y lo lleva hasta la pregunta de la revisión, ya publicada en el hilo. */
+    async function reachMax(extra: Record<string, unknown> = {}): Promise<string> {
+      await assignFlow(agentId, reviewFlow(extra));
+      const flowRunId = await mentionFlow();
+      await workStep();
+      await workStep('succeeded', {
+        output: JSON.stringify({
+          veredicto: 'observaciones',
+          observaciones: ['Falta la prueba <!here>', 'El   nombre\nno dice qué hace'],
+        }),
+      });
+      slack.posts = [];
+      await reportToSlack(notifier());
+      return flowRunId;
+    }
+
+    function press(value: string) {
+      const message = slack.blockPosts[0];
+      if (!message) throw new Error('la pregunta no se publicó');
+      const actions = message.blocks[1] as { block_id: string };
+      return handleSlackAction(handler(), {
+        userId: USER,
+        channel: CHANNEL,
+        messageTs: message.ts,
+        blockId: actions.block_id,
+        actionId: 'cm_answer_0',
+        value,
+      });
+    }
+
+    it('pregunta en el hilo si se sigue o se cancela, con las últimas observaciones', async () => {
+      const before = Date.now();
+      await reachMax();
+      expect(await flowStatus()).toBe('waiting_answer');
+      // No hubo vuelta del autor: el máximo era una.
+      expect(await ctx.database.db.select().from(runs)).toHaveLength(2);
+      const question = await questionRow();
+      expect(question).toMatchObject({ status: 'running', runId: null, iteration: 2 });
+      const wait = (question.waitingUntil?.getTime() ?? 0) - before;
+      expect(wait).toBeGreaterThanOrEqual(DAY - 1000);
+      expect(wait).toBeLessThan(DAY + 60_000);
+
+      expect(slack.posts).toEqual([]);
+      expect(slack.blockPosts).toHaveLength(1);
+      // Las observaciones las escribió un agente: entran como dato, sin poder mencionar a nadie.
+      const text =
+        'La revisión "revisar" llegó a su máximo de 1 vuelta y todavía tiene observaciones:\n' +
+        '• Falta la prueba &lt;!here&gt;\n• El nombre no dice qué hace\n\n' +
+        '¿Sigo con el flujo así, o lo cancelo?';
+      expect(slack.blockPosts[0]).toMatchObject({
+        channel: CHANNEL,
+        threadTs: THREAD,
+        text,
+        blocks: [
+          { type: 'section', text: { type: 'mrkdwn', text } },
+          {
+            type: 'actions',
+            elements: [
+              { type: 'button', value: 'seguir', text: { text: 'Seguir' } },
+              { type: 'button', value: 'cancelar', text: { text: 'Cancelar' } },
+            ],
+          },
+        ],
+      });
+    });
+
+    it('con "seguir", el flujo continúa por lo que sigue a la revisión', async () => {
+      const flowRunId = await reachMax();
+      expect(await press('seguir')).toMatchObject({ result: 'answered', flowRunId });
+      expect(await questionRow()).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'seguir', via: 'button' },
+        answeredBySlackUserId: USER,
+      });
+      expect(await flowStatus()).toBe('succeeded');
+      expect(slack.updates[0]?.text).toContain(`✅ *Seguir* · respondió <@${USER}>`);
+      await reportToSlack(notifier());
+      const [flowRun] = await threadFlows();
+      // Lo que viene después ve la salida de la última vuelta, con su veredicto.
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        `Quedó con veredicto: observaciones.\n\nBranch: \`${flowRun?.branchName ?? ''}\``,
+        expect.stringContaining('⚙️ Flujo terminado') as string,
+      ]);
+    });
+
+    it('con "cancelar" escrito en el hilo, el flujo queda cancelado', async () => {
+      const flowRunId = await reachMax();
+      // Escrito: la opción gana a la orden de cancelar, y aquí da lo mismo.
+      const outcome = await handleSlackEvent(handler(), envelope(reply, { text: 'Cancelar' }));
+      expect(outcome).toEqual({
+        result: 'answered',
+        flowRunId,
+        step: 'revisar',
+        answer: 'cancelar',
+      });
+      expect(await flowStatus()).toBe('cancelled');
+      const events = await ctx.database.db
+        .select()
+        .from(flowRunEvents)
+        .where(eq(flowRunEvents.flowRunId, flowRunId))
+        .orderBy(asc(flowRunEvents.id));
+      expect(events.map((event) => event.payload)).toContainEqual(
+        expect.objectContaining({
+          status: 'cancelling',
+          reason: 'se respondió cancelar a la pregunta de la revisión "revisar"',
+        }),
+      );
+      await reportToSlack(notifier());
+      // La entrega no corrió: el hilo solo recibe el final.
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        expect.stringContaining('⚙️ Flujo cancelado') as string,
+      ]);
+    });
+
+    it('el botón "Cancelar" también cancela el flujo', async () => {
+      await reachMax();
+      expect((await press('cancelar')).result).toBe('answered');
+      expect(await flowStatus()).toBe('cancelled');
+      expect(await questionRow()).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'cancelar', via: 'button' },
+      });
+    });
+
+    it('un usuario no permitido no decide', async () => {
+      await reachMax();
+      const message = slack.blockPosts[0];
+      const actions = message?.blocks[1] as { block_id: string };
+      const outcome = await handleSlackAction(handler(), {
+        userId: 'U0INTRUSA1',
+        channel: CHANNEL,
+        messageTs: message?.ts ?? '',
+        blockId: actions.block_id,
+        actionId: 'cm_answer_0',
+        value: 'seguir',
+      });
+      expect(outcome.result).not.toBe('answered');
+      expect((await questionRow()).status).toBe('running');
+      expect(await flowStatus()).toBe('waiting_answer');
+    });
+
+    it('si nadie responde, la pregunta vence y el flujo queda con el tiempo agotado', async () => {
+      // Con más tiempo de flujo que de pregunta, para que venza la pregunta y no el flujo.
+      await reachMax({ maxDurationSeconds: 3 * 24 * 60 * 60 });
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + DAY - 60_000));
+      expect(await flowStatus()).toBe('waiting_answer');
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + DAY + 60_000));
+      expect(await questionRow()).toMatchObject({ status: 'timed_out' });
+      expect((await threadFlows())[0]).toMatchObject({
+        status: 'timed_out',
+        error: 'La pregunta "revisar" venció sin respuesta',
+      });
+      await reportToSlack(notifier());
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        '⚙️ La pregunta "revisar" venció sin respuesta.',
+        expect.stringContaining('⚙️ Flujo: tiempo agotado') as string,
+      ]);
+    });
+  });
 });
 
 describe('gestor de listeners', () => {

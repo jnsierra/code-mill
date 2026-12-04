@@ -121,11 +121,35 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
               .from(runs)
               .where(inArray(runs.id, runIds));
       const runById = new Map(stepRuns.map((run) => [run.id, run]));
-      // Hoy cada paso corre una sola vez; si un día repite, se muestra su última vuelta.
-      const rowByKey = new Map(rows.map((row) => [row.stepKey, row]));
-
       const steps: FlowRunStepView[] = definition.steps.map((step) => {
-        const row = rowByKey.get(step.key);
+        // Las vueltas del paso, de la primera a la última. La pregunta que abre una Revisión al
+        // llegar a su máximo lleva la clave de la Revisión y otro tipo: va aparte.
+        const own = rows
+          .filter((candidate) => candidate.stepKey === step.key && candidate.type === step.type)
+          .sort((left, right) => left.iteration - right.iteration);
+        const row = own.at(-1);
+        const question =
+          step.type === 'review'
+            ? rows.find(
+                (candidate) => candidate.stepKey === step.key && candidate.type === 'question',
+              )
+            : undefined;
+        const rounds = own.map((round) => {
+          const run = round.runId === null ? undefined : runById.get(round.runId);
+          return {
+            iteration: round.iteration,
+            status: round.status,
+            runId: round.runId,
+            runStatus: run?.status ?? null,
+            costUsd: run?.costUsd ?? null,
+            input: round.input,
+            output: round.output,
+            error: round.error,
+            startedAt: round.createdAt,
+            finishedAt: round.finishedAt,
+          };
+        });
+        const costs = rounds.flatMap((round) => (round.costUsd === null ? [] : [round.costUsd]));
         const run = row?.runId == null ? undefined : runById.get(row.runId);
         const agentName =
           step.type === 'agent' || step.type === 'review' ? step.config.agent : null;
@@ -139,18 +163,34 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
           type: step.type,
           agentName,
           agentVersion: resolved?.version ?? null,
-          repoAccess: step.type === 'agent' ? step.config.repoAccess : null,
+          repoAccess:
+            step.type === 'agent' ? step.config.repoAccess : step.type === 'review' ? 'read' : null,
           status: row?.status ?? null,
           runId: row?.runId ?? null,
           runStatus: run?.status ?? null,
-          costUsd: run?.costUsd ?? null,
+          costUsd: costs.length === 0 ? null : costs.reduce((sum, cost) => sum + cost, 0),
           input: row?.input ?? null,
           output: row?.output ?? null,
           error: row?.error ?? null,
           waitingUntil: row?.waitingUntil ?? null,
           answeredBySlackUserId: row?.answeredBySlackUserId ?? null,
-          startedAt: row?.createdAt ?? null,
+          startedAt: own[0]?.createdAt ?? null,
           finishedAt: row?.finishedAt ?? null,
+          rounds,
+          maxRounds: step.type === 'review' ? step.config.maxRounds : null,
+          reviewQuestion:
+            question === undefined
+              ? null
+              : {
+                  status: question.status,
+                  input: question.input,
+                  output: question.output,
+                  error: question.error,
+                  waitingUntil: question.waitingUntil,
+                  answeredBySlackUserId: question.answeredBySlackUserId,
+                  startedAt: question.createdAt,
+                  finishedAt: question.finishedAt,
+                },
         };
       });
 

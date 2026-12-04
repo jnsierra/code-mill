@@ -15,7 +15,7 @@ import { repoAccessSchema } from './branches.js';
  *   se toma una sola.
  * - Un paso al que llegan varios caminos espera a todos los que se hayan abierto.
  * - Las flechas no pueden formar un ciclo. La única vuelta es la de un paso Revisión, que
- *   devuelve el trabajo a su autor como mucho `maxRounds` veces.
+ *   devuelve el trabajo a su autor: revisa como mucho `maxRounds` veces.
  */
 
 export const FLOW_LIMITS = {
@@ -73,6 +73,13 @@ export const REVIEW_OUTPUT_FIELDS = {
   verdict: 'veredicto',
   observations: 'observaciones',
 } as const;
+/**
+ * Al llegar a `maxRounds` con observaciones, la Revisión pregunta en el hilo. Estas son las dos
+ * respuestas: seguir con el flujo tal como quedó el trabajo, o cancelarlo.
+ */
+export const REVIEW_QUESTION_ANSWERS = { continue: 'seguir', cancel: 'cancelar' } as const;
+/** Cuánto espera esa pregunta. Sin respuesta, el flujo vence (regla 6). */
+export const REVIEW_QUESTION_TIMEOUT_SECONDS = 24 * 60 * 60;
 
 const stepKey = z
   .string()
@@ -342,6 +349,8 @@ export const FLOW_PROBLEM_CODES = [
   /** Bucle sin máximo. */
   'loop',
   'parallel_write',
+  /** Revisión cuyo autor no escribe, o que ya tiene otro revisor. */
+  'review_author',
   'unknown_agent',
   'inactive_agent',
   /** La definición es válida, pero el motor todavía no ejecuta ese paso. */
@@ -399,6 +408,29 @@ export function flowStepTargets(step: FlowStep): TargetGroup[] {
   ];
 }
 
+/**
+ * Salida fija de un paso Revisión, con la forma de cualquier salida estructurada: el revisor la
+ * deja en `salida.json` y se valida igual que la de un paso Agente.
+ */
+export const REVIEW_OUTPUT_SCHEMA: FlowOutputSchema = {
+  type: 'object',
+  properties: {
+    [REVIEW_OUTPUT_FIELDS.verdict]: {
+      type: 'string',
+      enum: [...REVIEW_VERDICTS],
+      description:
+        '"aprobado" si el trabajo se puede dar por bueno; "observaciones" si hay algo que su autor debe corregir.',
+    },
+    [REVIEW_OUTPUT_FIELDS.observations]: {
+      type: 'array',
+      items: { type: 'string' },
+      description:
+        'Cada cosa que el autor debe corregir, una por elemento, concreta y con el archivo si aplica. Lista vacía si el veredicto es "aprobado".',
+    },
+  },
+  required: [REVIEW_OUTPUT_FIELDS.verdict, REVIEW_OUTPUT_FIELDS.observations],
+};
+
 /** Campos de la salida de un paso, o `null` si ese paso no deja salida estructurada. */
 export function flowStepOutputFields(step: FlowStep): Record<string, FlowOutputField> | null {
   switch (step.type) {
@@ -412,10 +444,7 @@ export function flowStepOutputFields(step: FlowStep): Record<string, FlowOutputF
         },
       };
     case 'review':
-      return {
-        [REVIEW_OUTPUT_FIELDS.verdict]: { type: 'string', enum: [...REVIEW_VERDICTS] },
-        [REVIEW_OUTPUT_FIELDS.observations]: { type: 'array', items: { type: 'string' } },
-      };
+      return REVIEW_OUTPUT_SCHEMA.properties;
     default:
       return null;
   }
@@ -465,6 +494,7 @@ export const RUNNABLE_FLOW_STEP_TYPES = [
   'agent',
   'condition',
   'question',
+  'review',
   'delivery',
 ] as const satisfies readonly FlowStepType[];
 
@@ -482,7 +512,7 @@ export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[]
         field: 'type',
         message: `Los pasos de tipo ${FLOW_STEP_TYPE_LABELS[step.type]} todavía no se pueden ejecutar.`,
       });
-    } else if (step.type === 'agent' && step.inputs.files.length > 0) {
+    } else if ((step.type === 'agent' || step.type === 'review') && step.inputs.files.length > 0) {
       problems.push({
         code: 'not_runnable',
         step: step.key,
@@ -660,7 +690,32 @@ export interface FlowStepInputData {
   request: string | null;
   /** Salidas de pasos anteriores. `null`: ese paso no corrió o no dejó salida. */
   outputs: { step: string; output: FlowOutputValue | null }[];
+  /** Solo en la vuelta de un autor: las observaciones de la Revisión que le devolvió el trabajo. */
+  review?: FlowStepReviewInput;
+  /** Solo en un paso Revisión: qué revisa, en qué vuelta va y qué observó en la anterior. */
+  reviewing?: FlowStepReviewingInput;
 }
+
+export interface FlowStepReviewInput {
+  /** Clave del paso Revisión. */
+  step: string;
+  /** Vuelta de la revisión que dejó estas observaciones, desde 1. */
+  round: number;
+  maxRounds: number;
+  observations: string[];
+}
+
+export interface FlowStepReviewingInput {
+  /** Clave del paso autor. */
+  step: string;
+  round: number;
+  maxRounds: number;
+  /** Observaciones de la vuelta anterior. Vacía en la primera. */
+  previous: string[];
+}
+
+const numbered = (items: readonly string[]): string =>
+  items.map((item, index) => `${index + 1}. ${item.trim()}`).join('\n');
 
 /** Elige, según los `inputs` del paso, qué parte del pedido y de las salidas anteriores recibe. */
 export function selectFlowStepInputs(
@@ -691,7 +746,7 @@ export function selectFlowStepInputs(
  * lo pone entre las marcas del pedido, igual que el de una ejecución suelta.
  */
 export function buildFlowStepInstruction(data: FlowStepInputData): string {
-  if (data.outputs.length === 0) {
+  if (data.outputs.length === 0 && data.review === undefined && data.reviewing === undefined) {
     return data.request ?? '(Este paso no recibe el pedido ni salidas de otros pasos.)';
   }
   const parts: string[] = [];
@@ -701,6 +756,23 @@ export function buildFlowStepInstruction(data: FlowStepInputData): string {
       output === null
         ? `Salida del paso "${step}": ese paso no corrió en esta ejecución.`
         : `Salida del paso "${step}" (JSON):\n\n${JSON.stringify(output, null, 2)}`,
+    );
+  }
+  if (data.reviewing !== undefined) {
+    const { step, round, maxRounds, previous } = data.reviewing;
+    parts.push(
+      `Revisas el trabajo del paso "${step}", que está en el repo. Es la vuelta ${round} de ${maxRounds} de esta revisión.`,
+    );
+    if (previous.length > 0) {
+      parts.push(
+        `Observaciones que dejó la revisión en la vuelta anterior; el autor ya trabajó sobre ellas:\n\n${numbered(previous)}`,
+      );
+    }
+  }
+  if (data.review !== undefined) {
+    const { step, round, maxRounds, observations } = data.review;
+    parts.push(
+      `Tu trabajo anterior ya está en el repo y la revisión "${step}" (vuelta ${round} de ${maxRounds}) dejó estas observaciones. Corrige lo que señalan, sin rehacer lo demás:\n\n${numbered(observations)}`,
     );
   }
   return parts.join('\n\n');
@@ -1014,6 +1086,29 @@ export function validateFlowDefinition(
             'config.reviews',
             `Revisa "${author.key}", que no es un paso Agente.`,
           );
+        } else if (problems.length === before && author?.type === 'agent') {
+          if (author.config.repoAccess !== 'write') {
+            add(
+              'review_author',
+              step,
+              'config.reviews',
+              `Revisa "${author.key}", que no escribe (repoAccess: read): con observaciones no tendría cómo corregir su trabajo.`,
+            );
+          }
+          const other = unique.find(
+            (candidate) =>
+              candidate.type === 'review' &&
+              candidate.key !== step.key &&
+              candidate.config.reviews === author.key,
+          );
+          if (other !== undefined && unique.indexOf(other) < unique.indexOf(step)) {
+            add(
+              'review_author',
+              step,
+              'config.reviews',
+              `"${author.key}" ya tiene una Revisión ("${other.key}"): un paso admite un solo revisor.`,
+            );
+          }
         }
         break;
       }

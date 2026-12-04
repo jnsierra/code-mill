@@ -9,6 +9,7 @@ import {
   isTerminalFlowRunStatus,
   questionStepInputSchema,
   questionStepOutputSchema,
+  reviewStepOutputSchema,
   unescapeSlackText,
   type FlowRunEventView,
   type FlowRunStepView,
@@ -20,7 +21,7 @@ import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import { Icon } from '../icons.js';
 import { formatDate } from '../lib/files.js';
-import { flowRunDuration, idleStepLabel } from '../lib/flow-runs.js';
+import { flowRunDuration, idleStepLabel, shownStepStatus } from '../lib/flow-runs.js';
 import { ORIGIN_LABELS, excerpt, formatClock, formatCost, formatDuration } from '../lib/runs.js';
 import { Empty, Loading } from '../Loading.js';
 import { useCanOperate } from '../session.js';
@@ -133,8 +134,13 @@ function json(value: unknown): string {
 
 const ANSWER_SOURCE_TEXT = { button: 'con un botón', text: 'con un texto en el hilo' } as const;
 
+type QuestionView = Pick<
+  FlowRunStepView,
+  'status' | 'input' | 'output' | 'error' | 'waitingUntil' | 'answeredBySlackUserId'
+>;
+
 /** Una Pregunta: qué se preguntó, cuánto le queda mientras espera y qué se respondió. */
-function QuestionResult({ step, now }: { step: FlowRunStepView; now: number }) {
+function QuestionResult({ step, now }: { step: QuestionView; now: number }) {
   const input = questionStepInputSchema.safeParse(step.input);
   if (!input.success) {
     return step.error === null ? (
@@ -183,9 +189,127 @@ function QuestionResult({ step, now }: { step: FlowRunStepView; now: number }) {
   );
 }
 
+/** Las observaciones que recibió la vuelta de un autor, si le llegaron de una Revisión. */
+function receivedObservations(input: Record<string, unknown> | null): string[] | null {
+  const review = (input as { review?: { observations?: unknown } } | null)?.review;
+  const list = review?.observations;
+  return Array.isArray(list) ? list.filter((item) => typeof item === 'string') : null;
+}
+
+/**
+ * Una Revisión: cada vuelta con su veredicto y sus observaciones y, si llegó al máximo todavía
+ * con observaciones, la pregunta que hizo en el hilo.
+ */
+function ReviewResult({ step, now }: { step: FlowRunStepView; now: number }) {
+  return (
+    <div className="stack">
+      <ol className="rounds" aria-label={`Vueltas de la revisión ${step.key}`}>
+        {step.rounds.map((round) => {
+          const output = reviewStepOutputSchema.safeParse(round.output);
+          return (
+            <li key={round.iteration}>
+              <p>
+                <strong>
+                  Vuelta {round.iteration}
+                  {step.maxRounds !== null && ` de ${step.maxRounds}`}
+                </strong>{' '}
+                {round.status === 'running' && (
+                  <Pill tone="running" spin>
+                    Revisando
+                  </Pill>
+                )}
+                {round.status === 'succeeded' &&
+                  output.success &&
+                  (output.data.veredicto === 'aprobado' ? (
+                    <Pill tone="done">Aprobado</Pill>
+                  ) : (
+                    <Pill tone="queued" icon="alert">
+                      Con observaciones
+                    </Pill>
+                  ))}
+                {round.status !== 'running' && round.status !== 'succeeded' && (
+                  <StepStatusBadge status={round.status} />
+                )}
+                {round.runId !== null && (
+                  <>
+                    {' '}
+                    <Link to={`/ejecuciones/${round.runId}`}>Ver ejecución</Link>
+                  </>
+                )}
+              </p>
+              {output.success && output.data.observaciones.length > 0 && (
+                <ul className="observations">
+                  {output.data.observaciones.map((item, index) => (
+                    <li key={index}>{item}</li>
+                  ))}
+                </ul>
+              )}
+              {round.error !== null && <p className="bad-text">{round.error}</p>}
+            </li>
+          );
+        })}
+      </ol>
+      {step.reviewQuestion !== null && (
+        <div className="stack">
+          <p className="muted">
+            Llegó al máximo de vueltas con observaciones: preguntó en el hilo si se sigue.
+          </p>
+          <QuestionResult step={step.reviewQuestion} now={now} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Las vueltas que dio un paso Agente porque una Revisión le devolvió el trabajo. */
+function AuthorRounds({ step }: { step: FlowRunStepView }) {
+  return (
+    <ol className="rounds" aria-label={`Vueltas del paso ${step.key}`}>
+      {step.rounds.map((round) => {
+        const observations = receivedObservations(round.input);
+        return (
+          <li key={round.iteration}>
+            <p>
+              <strong>Vuelta {round.iteration}</strong> <StepStatusBadge status={round.status} />
+              {round.runId !== null && (
+                <>
+                  {' '}
+                  <Link to={`/ejecuciones/${round.runId}`}>Ver ejecución</Link>
+                </>
+              )}
+              <span className="cell-sub">
+                {observations === null
+                  ? 'Primer trabajo'
+                  : `Atendió ${observations.length} ${
+                      observations.length === 1 ? 'observación' : 'observaciones'
+                    } de la revisión`}
+              </span>
+            </p>
+            {round.error !== null && <p className="bad-text">{round.error}</p>}
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
 /** Lo que dejó un paso: su salida estructurada o, en una Condición, por dónde siguió. */
 function StepResult({ step, now }: { step: FlowRunStepView; now: number }) {
   if (step.type === 'question') return <QuestionResult step={step} now={now} />;
+  if (step.type === 'review') return <ReviewResult step={step} now={now} />;
+  if (step.rounds.length > 1) {
+    return (
+      <div className="stack">
+        <AuthorRounds step={step} />
+        {step.output !== null && (
+          <details>
+            <summary className="muted">Salida estructurada de la última vuelta</summary>
+            <pre className="event-text mono">{json(step.output)}</pre>
+          </details>
+        )}
+      </div>
+    );
+  }
   if (step.error !== null) return <p className="bad-text">{step.error}</p>;
   if (step.type === 'condition') {
     const taken = conditionStepOutputSchema.safeParse(step.output);
@@ -239,55 +363,58 @@ export function FlowRunSteps(props: {
           </tr>
         </thead>
         <tbody>
-          {steps.map((step) => (
-            <tr key={step.key} className={step.status === null ? 'inactive' : undefined}>
-              <td>
-                <span className="mono">{step.key}</span>
-                {step.name !== '' && <span className="cell-sub">{step.name}</span>}
-              </td>
-              <td>
-                {FLOW_STEP_TYPE_LABELS[step.type]}
-                {step.agentName !== null && (
-                  <span className="cell-sub">
-                    {step.agentName}
-                    {step.agentVersion !== null && ` v${step.agentVersion}`}
-                    {step.repoAccess === 'write' && ' · escribe'}
-                  </span>
-                )}
-              </td>
-              <td>
-                {step.status === null ? (
-                  flowFinished ? (
-                    <span className="muted">{idleStepLabel(true)}</span>
+          {steps.map((step) => {
+            const status = shownStepStatus(step);
+            return (
+              <tr key={step.key} className={step.status === null ? 'inactive' : undefined}>
+                <td>
+                  <span className="mono">{step.key}</span>
+                  {step.name !== '' && <span className="cell-sub">{step.name}</span>}
+                </td>
+                <td>
+                  {FLOW_STEP_TYPE_LABELS[step.type]}
+                  {step.agentName !== null && (
+                    <span className="cell-sub">
+                      {step.agentName}
+                      {step.agentVersion !== null && ` v${step.agentVersion}`}
+                      {step.repoAccess === 'write' && ' · escribe'}
+                    </span>
+                  )}
+                </td>
+                <td>
+                  {status === null ? (
+                    flowFinished ? (
+                      <span className="muted">{idleStepLabel(true)}</span>
+                    ) : (
+                      <Pill tone="queued">{idleStepLabel(false)}</Pill>
+                    )
                   ) : (
-                    <Pill tone="queued">{idleStepLabel(false)}</Pill>
-                  )
-                ) : (
-                  <StepStatusBadge status={step.status} />
-                )}
-              </td>
-              <td className="wrap">
-                {step.status === null ? (
-                  <span className="muted">—</span>
-                ) : (
-                  <StepResult step={step} now={now} />
-                )}
-              </td>
-              <td className="num muted">
-                {step.startedAt !== null && step.finishedAt !== null
-                  ? formatDuration(step.finishedAt.getTime() - step.startedAt.getTime())
-                  : '—'}
-              </td>
-              <td className="num">{formatCost(step.costUsd)}</td>
-              <td>
-                {step.runId === null ? (
-                  <span className="muted">—</span>
-                ) : (
-                  <Link to={`/ejecuciones/${step.runId}`}>Ver ejecución</Link>
-                )}
-              </td>
-            </tr>
-          ))}
+                    <StepStatusBadge status={status} />
+                  )}
+                </td>
+                <td className="wrap">
+                  {step.status === null ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <StepResult step={step} now={now} />
+                  )}
+                </td>
+                <td className="num muted">
+                  {step.startedAt !== null && step.finishedAt !== null
+                    ? formatDuration(step.finishedAt.getTime() - step.startedAt.getTime())
+                    : '—'}
+                </td>
+                <td className="num">{formatCost(step.costUsd)}</td>
+                <td>
+                  {step.runId === null ? (
+                    <span className="muted">—</span>
+                  ) : (
+                    <Link to={`/ejecuciones/${step.runId}`}>Ver ejecución</Link>
+                  )}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -313,10 +440,27 @@ function eventText(event: FlowRunEventView): React.ReactNode {
   const waitingUntil = typeof payload.waitingUntil === 'string' ? payload.waitingUntil : null;
   const answer = typeof payload.answer === 'string' ? payload.answer : null;
   const slackUser = typeof payload.slackUser === 'string' ? payload.slackUser : null;
+  // Una Revisión y su autor dan vueltas; la Revisión deja además su veredicto.
+  const iteration = typeof payload.iteration === 'number' ? payload.iteration : null;
+  const verdict = typeof payload.verdict === 'string' ? payload.verdict : null;
+  const observations = typeof payload.observations === 'number' ? payload.observations : 0;
   return (
     <>
       Paso <span className="mono">{String(payload.step)}</span>{' '}
       {status.success ? <StepStatusBadge status={status.data} /> : String(payload.status)}
+      {iteration !== null && payload.question === undefined && (
+        <span className="muted"> vuelta {iteration}</span>
+      )}
+      {verdict !== null && (
+        <span>
+          {' '}
+          veredicto <span className="mono">{verdict}</span>
+          {verdict === 'observaciones' && <span className="muted"> ({observations})</span>}
+        </span>
+      )}
+      {payload.question === 'max_rounds' && (
+        <span className="muted"> llegó al máximo de vueltas con observaciones y pregunta</span>
+      )}
       {waitingUntil !== null && (
         <span className="muted"> espera respuesta hasta {formatDate(new Date(waitingUntil))}</span>
       )}

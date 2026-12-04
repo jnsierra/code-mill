@@ -211,7 +211,7 @@ El push tiene dos barreras que no comparten código, y un cambio en una se repit
 
 ## Flujos
 
-Un flujo es un dato versionado, como un agente o una skill. Se lanza con un agente que lo tiene asignado: desde el panel o la API (`POST /api/flow-runs`) o mencionándolo en Slack. El motor ejecuta los pasos Agente, Condición, Pregunta y Entrega (de texto y de branch); los demás se guardan pero lanzar un flujo que los tenga responde 409.
+Un flujo es un dato versionado, como un agente o una skill. Se lanza con un agente que lo tiene asignado: desde el panel o la API (`POST /api/flow-runs`) o mencionándolo en Slack. El motor ejecuta los pasos Agente, Condición, Pregunta, Revisión y Entrega (de texto y de branch); los demás se guardan pero lanzar un flujo que los tenga responde 409.
 
 La forma de la definición y `validateFlowDefinition` están en `packages/core/src/flows.ts`, y los usan igual el servidor y el panel: una regla nueva de validación va ahí, con su código en `FLOW_PROBLEM_CODES` y su prueba en `flows.test.ts`, no en una ruta ni en un componente. El validador devuelve todos los problemas, cada uno con el paso y el campo.
 
@@ -238,6 +238,8 @@ Para agregar un tipo de paso al motor: quítalo de lo que rechaza `flowExecution
 Un paso Entrega no habla con Slack: el motor deja el mensaje armado en la salida del paso (`renderFlowText` reemplaza los `{{paso.campo}}`, con cada valor escapado por `escapeSlackText`) y lo cierra en el acto. Quien publica es `slack/notifier.ts`. Un texto que lleve datos de una salida a Slack pasa siempre por esas dos funciones.
 
 Un paso Pregunta tampoco habla con Slack al abrirse: queda en `running` sin ejecución, con `waiting_until`, y el flujo pasa a `waiting_answer` cuando lo único en marcha son preguntas. Solo la cierran `answerFlowQuestion` (una respuesta), el vencimiento y el cierre del flujo, los tres con una actualización condicional sobre la fila (`closeQuestion`): no cierres una pregunta con `closeStep`. De `waiting_answer` no se pasa directo a `succeeded` ni a `failed`; `advance` vuelve antes a `running`.
+
+Un paso Revisión corre a su agente siempre con `repo_access = read` y con la salida fija `REVIEW_OUTPUT_SCHEMA` (`core`). Es el único paso que da vueltas: cada una es otra fila de `flow_run_steps` con la misma clave y otra `iteration`, también para su autor, cuya fila lleva en `input.review` de qué vuelta de la revisión vienen las observaciones. Por eso `advance` y la vista (`routes/flow-runs.ts`) miran la última fila de cada clave por `iteration`; no supongas una fila por paso. Al llegar a `maxRounds` con observaciones, el motor crea una fila `question` con la clave de la Revisión (`startReviewQuestion`): de ahí en adelante es una pregunta como cualquier otra, y `advance` lee su respuesta (`REVIEW_QUESTION_ANSWERS`) para seguir o cancelar el flujo. Quien arranca un agente como paso, sea Agente, Revisión o la vuelta de un autor, es `startAgentRun`.
 
 Con `RUNNER_DRIVER=fake` el motor simulado deja una `salida.json` de ejemplo (el primer valor de cada enumerado), así que un flujo se puede recorrer en el panel sin gastar tokens.
 

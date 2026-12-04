@@ -3,6 +3,7 @@ import {
   matchQuestionOption,
   questionStepInputSchema,
   questionStepOutputSchema,
+  reviewStepOutputSchema,
 } from './flow-runs-api.js';
 
 describe('matchQuestionOption', () => {
@@ -55,5 +56,28 @@ describe('forma de una Pregunta en la ejecución', () => {
       via: 'button',
     });
     expect(questionStepOutputSchema.safeParse({ via: 'button' }).success).toBe(false);
+  });
+});
+
+describe('salida de una Revisión', () => {
+  it('acepta aprobado sin observaciones y observaciones con al menos una', () => {
+    expect(
+      reviewStepOutputSchema.safeParse({ veredicto: 'aprobado', observaciones: [] }).success,
+    ).toBe(true);
+    expect(
+      reviewStepOutputSchema.parse({
+        veredicto: 'observaciones',
+        observaciones: ['Falta la prueba'],
+      }),
+    ).toEqual({ veredicto: 'observaciones', observaciones: ['Falta la prueba'] });
+  });
+
+  it('unas "observaciones" sin ninguna no valen: el autor no tendría qué corregir', () => {
+    const result = reviewStepOutputSchema.safeParse({
+      veredicto: 'observaciones',
+      observaciones: [],
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.message).toMatch(/sin dejar ninguna observación/);
   });
 });
