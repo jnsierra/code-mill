@@ -10,6 +10,7 @@ import {
   exampleFlowOutput,
   flowExecutionProblems,
   flowOutputSchema,
+  flowStepOutputFields,
   flowReachability,
   flowTextReferences,
   formatFileSize,
@@ -24,7 +25,9 @@ import {
   type FlowProblemCode,
   type FlowValidationContext,
   recordingTestNameProblem,
+  RECORDING_OUTPUT_SCHEMA,
 } from './flows.js';
+import { buildRunPrompt } from './prompt.js';
 import { escapeSlackText } from './slack.js';
 
 const context: FlowValidationContext = {
@@ -840,9 +843,10 @@ describe('lo que necesita el motor', () => {
   it('flowExecutionProblems nombra lo que el motor todavía no ejecuta', () => {
     // Desde la fase 20 la Grabación del branch base corre: el flujo completo ya no tiene nada.
     expect(flowExecutionProblems(definitionOf(complete()))).toEqual([]);
-    // La del branch del requerimiento llega con la fase 21.
+    // Y desde la 21, la del branch del requerimiento.
     const fromBranch = definitionOf({
       steps: [
+        agent('desarrollar', { next: ['grabar'] }, { repoAccess: 'write', bundle: true }),
         {
           key: 'grabar',
           type: 'recording',
@@ -850,11 +854,7 @@ describe('lo que necesita el motor', () => {
         },
       ],
     });
-    const problems = flowExecutionProblems(fromBranch);
-    expect(problems).toEqual([
-      expect.objectContaining({ code: 'not_runnable', step: 'grabar', field: 'config.source' }),
-    ]);
-    expect(describeFlowProblem(problems[0] as never)).toMatch(/branch base/);
+    expect(flowExecutionProblems(fromBranch)).toEqual([]);
 
     const withFiles = definitionOf({
       steps: [
@@ -1264,5 +1264,138 @@ describe('renderFlowText', () => {
       '{{clasificar.tipo}} &lt;!channel&gt; <@U1>',
     );
     expect(renderFlowText('{{a.largo}}', tricky)).toBe(`${'x'.repeat(FLOW_TEXT_MAX_VALUE_CHARS)}…`);
+  });
+});
+
+describe('grabación del branch del requerimiento (fase 21)', () => {
+  const grabar = (extra: Step = {}): Step => ({
+    key: 'grabar',
+    type: 'recording',
+    config: { test: 'login/entrar.yaml', source: 'branch' },
+    ...extra,
+  });
+  const bundler = (key: string, extra: Step = {}): Step =>
+    agent(key, extra, { repoAccess: 'write', bundle: true });
+
+  it('acepta un flujo cuyo paso que escribe genera el bundle', () => {
+    expect(
+      problemsOf({
+        steps: [
+          bundler('desarrollar', { next: ['revisar'] }),
+          {
+            key: 'revisar',
+            type: 'review',
+            config: { agent: 'revisor', reviews: 'desarrollar', maxRounds: 2 },
+            next: ['grabar'],
+          },
+          grabar({ next: ['decidir'] }),
+          {
+            key: 'decidir',
+            type: 'condition',
+            config: {
+              step: 'grabar',
+              field: 'video',
+              branches: [{ values: ['grabado'], next: ['video'] }],
+              otherwise: ['aviso'],
+            },
+          },
+          { key: 'video', type: 'delivery', config: { kind: 'files', step: 'grabar' } },
+          {
+            key: 'aviso',
+            type: 'delivery',
+            config: {
+              kind: 'branch',
+              text: 'Sin video: cambió lo nativo ({{grabar.cambiosNativos}}).',
+            },
+          },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it('el bundle solo lo genera un paso que escribe', () => {
+    const message = expectOnly(
+      { steps: [agent('leer', {}, { bundle: true })] },
+      'recording_bundle',
+      'leer',
+      'config.bundle',
+    );
+    expect(message).toMatch(/Solo un paso que escribe/);
+  });
+
+  it('sin un paso que escribe antes, no hay branch que grabar', () => {
+    const message = expectOnly(
+      { steps: [agent('leer', { next: ['grabar'] }), grabar()] },
+      'recording_bundle',
+      'grabar',
+      'config.source',
+    );
+    expect(message).toMatch(/ningún paso que escribe corre antes/);
+  });
+
+  it('todo paso que escribe antes de la grabación genera el bundle', () => {
+    const message = expectOnly(
+      {
+        steps: [bundler('uno', { next: ['dos'] }), writer('dos', { next: ['grabar'] }), grabar()],
+      },
+      'recording_bundle',
+      'grabar',
+      'config.source',
+    );
+    expect(message).toMatch(/"dos" escribe antes y no genera el bundle/);
+    // Uno que escribe después no cuenta.
+    expect(
+      problemsOf({
+        steps: [bundler('uno', { next: ['grabar'] }), grabar({ next: ['dos'] }), writer('dos')],
+      }),
+    ).toEqual([]);
+  });
+
+  it('la grabación del branch base no pide bundle', () => {
+    expect(
+      problemsOf({
+        steps: [
+          writer('uno', { next: ['grabar'] }),
+          { key: 'grabar', type: 'recording', config: { test: 'a.yaml' } },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
+  it('la salida de una Grabación tiene campos fijos que se pueden citar', () => {
+    const message = expectOnly(
+      {
+        steps: [
+          { key: 'grabar', type: 'recording', config: { test: 'a.yaml' }, next: ['decir'] },
+          { key: 'decir', type: 'delivery', config: { kind: 'text', text: '{{grabar.otro}}' } },
+        ],
+      },
+      'unknown_field',
+      'decir',
+      'config.text',
+    );
+    expect(message).toMatch(/no tiene el campo "otro"/);
+    expect(
+      flowStepOutputFields({
+        key: 'grabar',
+        name: '',
+        type: 'recording',
+        config: { test: 'a.yaml', source: 'base' },
+        next: [],
+      }),
+    ).toEqual(RECORDING_OUTPUT_SCHEMA.properties);
+  });
+});
+
+describe('prompt de un paso que genera el bundle', () => {
+  it('le dice dónde dejarlo y que sin él su trabajo falla', () => {
+    const prompt = buildRunPrompt({ rolePrompt: 'Rol', instruction: 'Pedido', bundle: true });
+    expect(prompt).toContain('/home/agent/bundle/main.jsbundle');
+    expect(prompt).toContain('--assets-dest /home/agent/bundle');
+    // Va antes del pedido, fuera de sus marcas.
+    expect(prompt.indexOf('/home/agent/bundle')).toBeLessThan(prompt.indexOf('<pedido>'));
+    expect(buildRunPrompt({ rolePrompt: 'Rol', instruction: 'Pedido' })).not.toContain(
+      '/home/agent/bundle',
+    );
   });
 });

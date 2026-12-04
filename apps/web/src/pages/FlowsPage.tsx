@@ -303,9 +303,14 @@ function FormatHelp() {
               <span className="mono">field</span> de donde sale) y{' '}
               <span className="mono">source</span> (<span className="mono">base</span> o{' '}
               <span className="mono">branch</span>). El nombre es relativo a la carpeta de pruebas
-              de la receta del runner (<span className="mono">movimientos/lista.yaml</span>); por
-              ahora solo se graba <span className="mono">base</span>. Deja el video y los
-              pantallazos como archivos del paso.
+              de la receta del runner (<span className="mono">movimientos/lista.yaml</span>). Con{' '}
+              <span className="mono">branch</span> graba el branch del requerimiento con el bundle
+              de JavaScript del último paso que escribió (todo paso que escribe antes lleva{' '}
+              <span className="mono">bundle: true</span>); si ese branch cambia lo nativo, pregunta
+              en el hilo si se compila en el host. Deja el video y los pantallazos como archivos del
+              paso, y <span className="mono">video</span> (<span className="mono">grabado</span> o{' '}
+              <span className="mono">sin-video</span>) y{' '}
+              <span className="mono">cambiosNativos</span> en su salida.
             </span>
           </li>
           <li>

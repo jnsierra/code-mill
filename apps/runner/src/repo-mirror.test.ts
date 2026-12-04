@@ -308,6 +308,50 @@ describe('RepoMirror: con git de verdad', () => {
     expect(mirror.calls).toEqual([]);
   });
 
+  it('checkoutBranch deja el branch del requerimiento como está en el remoto, sin hooks', async () => {
+    const mirror = localMirror();
+    git(origin, 'checkout', '--quiet', '-b', 'code-mill/abcd1234');
+    await writeFile(join(origin, 'App.tsx'), 'del agente\n');
+    git(origin, 'add', '.');
+    git(origin, 'commit', '--quiet', '-m', 'agente');
+    const head = git(origin, 'rev-parse', 'HEAD').trim();
+    git(origin, 'checkout', '--quiet', 'main');
+
+    const target = join(root, 'grabacion', 'branch');
+    const sha = await mirror.checkoutBranch(
+      { ...project, repoUrl: LOCAL_URL },
+      'code-mill/abcd1234',
+      target,
+      never,
+    );
+    expect(sha).toBe(head);
+    expect(await readFile(join(target, 'App.tsx'), 'utf8')).toBe('del agente\n');
+    expect(git(target, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('HEAD');
+    expect(mirror.calls.at(-1)).toEqual(
+      expect.arrayContaining(['-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', head]),
+    );
+    // El espejo sigue en el base.
+    const branch = await mirror.use(local(), (dir) =>
+      Promise.resolve(git(dir, 'rev-parse', '--abbrev-ref', 'HEAD').trim()),
+    );
+    expect(branch).toBe('main');
+  });
+
+  it('checkoutBranch: un branch que no subió nadie, o que no es del requerimiento, no se saca', async () => {
+    const mirror = localMirror();
+    const dest = join(root, 'grabacion', 'x');
+    await expect(
+      mirror.checkoutBranch({ ...project, repoUrl: LOCAL_URL }, 'code-mill/nadie123', dest, never),
+    ).rejects.toThrow(/no está en el remoto: ningún paso subió commits/);
+    const before = mirror.calls.length;
+    for (const branch of ['main', '--orphan', 'otra/cosa', 'code-mill/../main']) {
+      await expect(
+        mirror.checkoutBranch({ ...project, repoUrl: LOCAL_URL }, branch, dest, never),
+      ).rejects.toThrow();
+    }
+    expect(mirror.calls.length).toBe(before);
+  });
+
   it('si una falla, la siguiente del mismo proyecto corre igual', async () => {
     const mirror = localMirror();
     await expect(mirror.use(local(), () => Promise.reject(new Error('falló')))).rejects.toThrow(

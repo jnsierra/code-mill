@@ -718,7 +718,13 @@ function RunDetail({ id }: { id: string }) {
               {run.kind === 'recording' ? (
                 <div>
                   <dt>Prueba</dt>
-                  <dd className="mono">{run.recordingTest} · branch base, en el host del runner</dd>
+                  <dd className="mono">
+                    {run.recordingTest} ·{' '}
+                    {run.workBranch === null
+                      ? 'branch base'
+                      : `${run.workBranch}, con el bundle de su sandbox`}
+                    , en el host del runner
+                  </dd>
                 </div>
               ) : (
                 <div>

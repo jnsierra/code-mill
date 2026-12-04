@@ -122,10 +122,11 @@ export const runs = pgTable(
       sql`${t.flowRunStepId} is null or ${t.slackThreadTs} is null`,
     ),
     // Regla 4 y regla 10: una ejecución de agente lleva su versión exacta; una grabación no
-    // tiene agente, nombra su prueba, solo lee el branch base y siempre es un paso de un flujo.
+    // tiene agente, nombra su prueba, solo lee y siempre es un paso de un flujo. Desde la fase
+    // 21 puede llevar el branch del requerimiento: graba lo que escribió un agente.
     check(
       'runs_kind_shape',
-      sql`(${t.kind} = 'agent' and ${t.agentId} is not null and ${t.agentVersionId} is not null and ${t.recordingTest} is null) or (${t.kind} = 'recording' and ${t.agentId} is null and ${t.agentVersionId} is null and ${t.recordingTest} is not null and ${t.repoAccess} = 'read' and ${t.workBranch} is null and ${t.flowRunStepId} is not null)`,
+      sql`(${t.kind} = 'agent' and ${t.agentId} is not null and ${t.agentVersionId} is not null and ${t.recordingTest} is null) or (${t.kind} = 'recording' and ${t.agentId} is null and ${t.agentVersionId} is null and ${t.recordingTest} is not null and ${t.repoAccess} = 'read' and ${t.flowRunStepId} is not null)`,
     ),
     check('runs_cost_not_negative', sql`${t.costUsd} is null or ${t.costUsd} >= 0`),
     // Reclamo de la cola: la más antigua en espera.

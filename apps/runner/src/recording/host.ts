@@ -1,6 +1,8 @@
 import { spawnProcess, type ProcessRunner } from '@code-mill/sandbox';
 import type { RunnerRecordingJob } from '@code-mill/core';
+import type { UnpackedBundle } from '../bundle-archive.js';
 import type { RepoMirror } from '../repo-mirror.js';
+import { startBundleServer, type BundleRequestKind, type BundleServer } from './bundle-server.js';
 
 export interface HostCommandOptions {
   cwd: string;
@@ -31,6 +33,25 @@ export interface RecordingHost {
     target: string,
     signal: AbortSignal,
   ): Promise<string>;
+  /**
+   * Deja en `target` el código del branch del requerimiento tal como está en el remoto (fase
+   * 21). Devuelve el commit.
+   */
+  checkoutBranch(
+    project: RunnerRecordingJob['project'],
+    workBranch: string,
+    target: string,
+    signal: AbortSignal,
+  ): Promise<string>;
+  /**
+   * Sirve a la app, en el puerto de Metro, el bundle que generó el agente en su sandbox (fase
+   * 21). Falla si el puerto está ocupado.
+   */
+  serveBundle(
+    bundle: UnpackedBundle,
+    port: number,
+    onRequest: (kind: BundleRequestKind, path: string) => void,
+  ): Promise<BundleServer>;
   /** Corre un programa hasta que termina. Devuelve su código de salida. */
   run(argv: readonly string[], options: HostCommandOptions): Promise<number>;
   /** Arranca un programa de fondo (el servidor de JavaScript). */
@@ -69,12 +90,29 @@ function lines(onLine: HostCommandOptions['onLine'], stream: 'stdout' | 'stderr'
  */
 export class HostRecordingHost implements RecordingHost {
   constructor(
-    private readonly mirror: Pick<RepoMirror, 'checkoutBase'>,
+    private readonly mirror: Pick<RepoMirror, 'checkoutBase' | 'checkoutBranch'>,
     private readonly spawn: ProcessRunner = spawnProcess,
   ) {}
 
   checkoutBase(project: RunnerRecordingJob['project'], target: string, signal: AbortSignal) {
     return this.mirror.checkoutBase(project, target, signal);
+  }
+
+  checkoutBranch(
+    project: RunnerRecordingJob['project'],
+    workBranch: string,
+    target: string,
+    signal: AbortSignal,
+  ) {
+    return this.mirror.checkoutBranch(project, workBranch, target, signal);
+  }
+
+  serveBundle(
+    bundle: UnpackedBundle,
+    port: number,
+    onRequest: (kind: BundleRequestKind, path: string) => void,
+  ): Promise<BundleServer> {
+    return startBundleServer(bundle, port, onRequest);
   }
 
   async run(argv: readonly string[], options: HostCommandOptions): Promise<number> {
@@ -129,16 +167,27 @@ export class HostRecordingHost implements RecordingHost {
   async processesWith(needle: string): Promise<number[]> {
     // `-ww`: la línea de comandos entera. Sin ella, `ps` la corta al ancho de la terminal cuando
     // la salida es una, y una ruta larga de la carpeta de trabajo quedaría fuera.
+    // La salida se lee línea a línea, sin guardarla: con líneas enteras, la lista de todo el
+    // equipo pasa fácil de lo que `spawnProcess` guarda (256 KiB), y lo que quedara después del
+    // corte (los procesos más nuevos, los de la grabación) no se encontraría ni se mataría.
+    const found: number[] = [];
+    const out = lines((line) => {
+      const match = /^\s*(\d+)\s+(.*)$/.exec(line);
+      if (match === null || !(match[2] ?? '').includes(needle)) return;
+      const pid = Number(match[1]);
+      if (pid !== process.pid && pid > 1) found.push(pid);
+    }, 'stdout');
     const result = await this.spawn('ps', ['-A', '-ww', '-o', 'pid=,command='], {
       timeoutMs: 10_000,
+      onStdout: (chunk) => {
+        out.write(chunk);
+      },
     });
-    return result.stdout
-      .split('\n')
-      .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
-      .filter((match): match is RegExpExecArray => match !== null)
-      .filter((match) => (match[2] ?? '').includes(needle))
-      .map((match) => Number(match[1]))
-      .filter((pid) => pid !== process.pid && pid > 1);
+    out.end();
+    if (result.exitCode !== 0) {
+      throw new Error(`ps falló (código ${String(result.exitCode)})`);
+    }
+    return found;
   }
 
   kill(pid: number): void {

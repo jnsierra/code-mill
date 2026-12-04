@@ -9,6 +9,7 @@ import {
   buildRunPrompt,
   isTerminalRunStatus,
   parseFlowOutput,
+  recordingStepInputSchema,
   sandboxNameForRun,
   settingsSchema,
   shortIdOf,
@@ -16,6 +17,7 @@ import {
   workBranchProblem,
   recordingTestNameProblem,
   type AnyRunnerJob,
+  type RecordingStepOutput,
   type RepoAccess,
   type Run,
   type RunKind,
@@ -32,7 +34,7 @@ import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
-import { loadStepInputFiles, loadStepOutputSchema } from '../flows/step-output.js';
+import { loadStepBundle, loadStepInputFiles, loadStepOutputSchema } from '../flows/step-output.js';
 import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
@@ -41,6 +43,7 @@ import type { DbOrTx } from '../skills/service.js';
 const {
   agentVersions,
   agents,
+  flowRunSteps,
   projects,
   runEvents,
   runSkills,
@@ -310,6 +313,8 @@ export interface NewRecordingRun {
   requestedByUserId: string | null;
   /** Paso Grabación al que pertenece. Una grabación solo existe como paso de un flujo. */
   flowRunStepId: string;
+  /** Branch del requerimiento que se graba (`source: branch`); sin él, el branch base. */
+  workBranch?: string | null;
 }
 
 /**
@@ -337,6 +342,7 @@ export async function createRecordingRun(db: Transactional, input: NewRecordingR
         origin: input.origin,
         instruction: `Grabación de la prueba ${input.test}`,
         recordingTest: input.test,
+        workBranch: input.workBranch ?? null,
         requestedByUserId: input.requestedByUserId,
         flowRunStepId: input.flowRunStepId,
       })
@@ -354,6 +360,7 @@ export async function createRecordingRun(db: Transactional, input: NewRecordingR
         project: project.name,
         origin: input.origin,
         flowRunStep: input.flowRunStepId,
+        ...(input.workBranch == null ? {} : { workBranch: input.workBranch }),
       },
     });
     return run;
@@ -393,9 +400,19 @@ const RECORDING_MARGIN_SECONDS = 5 * 60;
 
 async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJob> {
   const [project] = await tx.select().from(projects).where(eq(projects.id, run.projectId));
-  if (!project || run.recordingTest === null) {
+  if (!project || run.recordingTest === null || run.flowRunStepId === null) {
     throw new Error(`la grabación ${run.id} apunta a datos que no existen`);
   }
+  // Lo que el motor eligió al arrancar el paso: de dónde sale el código, el bundle y, en la
+  // vuelta que compila lo nativo del branch, quién lo autorizó.
+  const [step] = await tx
+    .select({ input: flowRunSteps.input })
+    .from(flowRunSteps)
+    .where(eq(flowRunSteps.id, run.flowRunStepId));
+  const input = recordingStepInputSchema.safeParse(step?.input ?? {});
+  const source = input.success ? input.data.source : 'base';
+  const [bundle] = source === 'branch' ? await loadStepInputFiles(tx, run.flowRunStepId) : [];
+  const approval = input.success ? input.data.nativeBuild : undefined;
   return {
     kind: 'recording',
     runId: run.id,
@@ -407,7 +424,20 @@ async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJ
       forbiddenBranches: project.forbiddenBranches,
     },
     test: run.recordingTest,
-    maxDurationSeconds: RECORDING_LIMITS.rebuildSeconds + RECORDING_MARGIN_SECONDS,
+    source,
+    workBranch: source === 'branch' ? run.workBranch : null,
+    bundle:
+      bundle === undefined
+        ? null
+        : { artifactId: bundle.artifactId, step: bundle.step, sizeBytes: bundle.sizeBytes },
+    nativeBuild:
+      source === 'branch' && approval !== undefined
+        ? { approvedBy: approval.slackUserName ?? approval.slackUserId }
+        : null,
+    maxDurationSeconds:
+      (source === 'branch' && approval !== undefined
+        ? RECORDING_LIMITS.nativeBuildSeconds
+        : RECORDING_LIMITS.rebuildSeconds) + RECORDING_MARGIN_SECONDS,
   };
 }
 
@@ -431,6 +461,11 @@ async function buildAgentJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
   // Y puede recibir archivos de pasos anteriores: el runner los descarga y los deja en el sandbox.
   const inputFiles =
     run.flowRunStepId === null ? [] : await loadStepInputFiles(tx, run.flowRunStepId);
+  // Un paso que escribe puede generar el bundle de JavaScript para una Grabación del branch.
+  const bundle =
+    run.flowRunStepId !== null &&
+    run.repoAccess === 'write' &&
+    (await loadStepBundle(tx, run.flowRunStepId));
 
   const versions = await tx
     .select({
@@ -493,11 +528,13 @@ async function buildAgentJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
       instruction: run.instruction,
       writeBranch: run.repoAccess === 'write' ? run.workBranch : null,
       outputSchema,
+      bundle,
     }),
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
     disallowedTools: row.version.disallowedTools,
     structuredOutput: outputSchema !== null,
+    bundle,
     inputFiles,
     skills: jobSkills,
   };
@@ -669,7 +706,19 @@ export async function finishRun(
     }
     // Un paso de un flujo que declara una salida solo termina bien si la dejó y es válida.
     let output: Record<string, unknown> | null = null;
-    if (final === 'succeeded' && run.flowRunStepId !== null) {
+    if (final === 'succeeded' && run.kind === 'recording') {
+      // La de una grabación es fija: si hubo video y qué cambió de lo nativo. Son rutas que
+      // escribió un agente en su branch: datos, que se publican escapados.
+      const recording = result.recording ?? { video: true, nativeChanges: [], truncated: false };
+      const recorded: RecordingStepOutput = {
+        video: recording.video ? 'grabado' : 'sin-video',
+        cambiosNativos: [
+          ...recording.nativeChanges,
+          ...(recording.truncated ? ['… (hay más archivos; la lista se recortó)'] : []),
+        ],
+      };
+      output = recorded;
+    } else if (final === 'succeeded' && run.flowRunStepId !== null) {
       const outputSchema = await loadStepOutputSchema(tx, run.flowRunStepId);
       if (outputSchema !== null) {
         const checked =

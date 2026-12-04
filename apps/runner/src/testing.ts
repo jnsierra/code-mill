@@ -57,9 +57,9 @@ export class FakeControlPlane implements ControlPlane {
     this.events.set(runId, [...stored, ...events]);
     return Promise.resolve({ status: 'running' as const, stop: false });
   }
-  artifacts: { runId: string; name: string; text: string }[] = [];
+  artifacts: { runId: string; name: string; text: string; content: Buffer }[] = [];
   uploadArtifact(runId: string, name: string, content: Buffer) {
-    this.artifacts.push({ runId, name, text: content.toString() });
+    this.artifacts.push({ runId, name, text: content.toString(), content });
     return Promise.resolve();
   }
   /** Contenido de los archivos que se pueden descargar, por id de artefacto. */

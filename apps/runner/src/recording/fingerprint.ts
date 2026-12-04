@@ -16,7 +16,22 @@ export async function nativeFingerprint(
   paths: readonly string[],
   exclude: readonly string[] = [],
 ): Promise<string> {
-  const entries: string[] = [];
+  const entries = await nativeEntries(repoDir, paths, exclude);
+  return createHash('sha256')
+    .update([...entries.values()].join('\n'))
+    .digest('hex');
+}
+
+/**
+ * Lo que entra en la huella, por ruta relativa al repo y en el orden en que se recorre. Una ruta
+ * de la receta que no existe entra como ausente.
+ */
+async function nativeEntries(
+  repoDir: string,
+  paths: readonly string[],
+  exclude: readonly string[],
+): Promise<Map<string, string>> {
+  const entries = new Map<string, string>();
   const excluded = (path: string) =>
     exclude.some((item) => path === item || path.startsWith(`${item}/`));
 
@@ -25,9 +40,9 @@ export async function nativeFingerprint(
     const absolute = join(repoDir, relative);
     const info = await lstat(absolute).catch(() => null);
     if (info === null) {
-      entries.push(`ausente ${relative}`);
+      entries.set(relative, `ausente ${relative}`);
     } else if (info.isSymbolicLink()) {
-      entries.push(`enlace ${relative} ${await readlink(absolute)}`);
+      entries.set(relative, `enlace ${relative} ${await readlink(absolute)}`);
     } else if (info.isDirectory()) {
       const names = (await readdir(absolute)).sort();
       for (const name of names) await walk(`${relative}/${name}`);
@@ -35,11 +50,30 @@ export async function nativeFingerprint(
       const hash = createHash('sha256')
         .update(await readFile(absolute))
         .digest('hex');
-      entries.push(`archivo ${relative} ${hash}`);
+      entries.set(relative, `archivo ${relative} ${hash}`);
     }
   };
   for (const path of [...new Set(paths)].sort()) await walk(path);
-  return createHash('sha256').update(entries.join('\n')).digest('hex');
+  return entries;
+}
+
+/**
+ * Los archivos de la huella que cambian entre dos copias del repo (el branch base y el del
+ * requerimiento): agregados, quitados o con otro contenido. Vacía si lo nativo es igual. Una
+ * carpeta de la receta que falta en una sola de las dos cuenta como cambiada.
+ */
+export async function nativeChanges(
+  baseDir: string,
+  branchDir: string,
+  paths: readonly string[],
+  exclude: readonly string[] = [],
+): Promise<string[]> {
+  const base = await nativeEntries(baseDir, paths, exclude);
+  const branch = await nativeEntries(branchDir, paths, exclude);
+  const changed = new Set<string>();
+  for (const [path, entry] of base) if (branch.get(path) !== entry) changed.add(path);
+  for (const path of branch.keys()) if (!base.has(path)) changed.add(path);
+  return [...changed].sort();
 }
 
 const storeSchema = z.record(z.string(), z.string());

@@ -1327,6 +1327,61 @@ describe('App', () => {
       });
     });
 
+    it('una Grabación del branch que cambió lo nativo muestra la pregunta y quién respondió', () => {
+      const recording = step('grabar', {
+        type: 'recording',
+        agentName: null,
+        agentVersion: null,
+        repoAccess: null,
+        status: 'succeeded',
+        runId,
+        runStatus: 'succeeded',
+        output: { video: 'sin-video', cambiosNativos: ['app/ios/Podfile.lock'] },
+        startedAt: now,
+        finishedAt: now,
+        reviewQuestion: {
+          status: 'succeeded',
+          input: {
+            text: 'El branch cambia lo nativo. ¿Lo compilo en el host y grabo, o entrego el branch sin video?',
+            options: [
+              { value: 'compilar', label: 'Compilar en el host' },
+              { value: 'sin-video', label: 'Entregar sin video' },
+            ],
+            defaultOption: 'sin-video',
+          },
+          output: { respuesta: 'sin-video', via: 'button' },
+          error: null,
+          waitingUntil: null,
+          answeredBySlackUserId: 'U0USUARIA1',
+          answeredBySlackUserName: 'Ana Pérez',
+          startedAt: now,
+          finishedAt: now,
+        },
+      });
+      const html = render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+        [
+          ['flow-runs', id],
+          {
+            flowRun: { ...flowRun, status: 'succeeded', finishedAt: now },
+            steps: [recording],
+            events: [
+              {
+                id: 1,
+                type: 'step',
+                payload: { step: 'grabar', status: 'running', question: 'native_build' },
+                createdAt: now,
+              },
+            ],
+          },
+        ],
+      ]);
+      expect(html).toContain('El branch cambió lo nativo: preguntó en el hilo si se compilaba');
+      expect(html).toMatch(/Respuesta:.*<strong>Entregar sin video<\/strong>/s);
+      expect(html).toContain('Respondió Ana Pérez en Slack con un botón.');
+      expect(html).toContain('app/ios/Podfile.lock');
+      expect(html).toContain('pregunta si se compila en el host');
+    });
+
     it('un flujo fallido dice por qué, qué paso falló y cuáles no corrieron', () => {
       const failed = [
         step('clasificar', {

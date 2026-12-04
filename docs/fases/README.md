@@ -25,7 +25,7 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | 18 | [18-revision.md](18-revision.md) | Revisión con vueltas y máximo | Terminada |
 | 19 | [19-entrega-archivos.md](19-entrega-archivos.md) | Archivos entre pasos y Entrega de archivos al hilo | Terminada |
 | 20 | [20-grabacion-base.md](20-grabacion-base.md) | Grabación en el host sobre el branch base | Terminada, falta prueba manual |
-| 21 | [21-grabacion-branch.md](21-grabacion-branch.md) | Grabación del branch escrito por el agente | Pendiente |
+| 21 | [21-grabacion-branch.md](21-grabacion-branch.md) | Grabación del branch escrito por el agente | Construida, falta la prueba de viabilidad y la manual |
 | 22 | [22-disenador-formulario.md](22-disenador-formulario.md) | Editor por formulario con validación y vista previa | Pendiente |
 | 23 | [23-vista-grafico.md](23-vista-grafico.md) | Vista de gráfico, también de una ejecución en curso | Pendiente |
 | 24 | [24-flujos-reales.md](24-flujos-reales.md) | Los flujos de Ayuda y de Desarrollo, de punta a punta | Pendiente |

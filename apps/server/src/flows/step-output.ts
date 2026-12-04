@@ -42,6 +42,29 @@ export async function loadStepOutputSchema(
 }
 
 /**
+ * Si el paso de un flujo genera el bundle de JavaScript al terminar (fase 21): un paso Agente
+ * que escribe con `config.bundle`. La vuelta de un autor que vuelve de una Revisión también.
+ */
+export async function loadStepBundle(db: DbOrTx, flowRunStepId: string): Promise<boolean> {
+  const [row] = await db
+    .select({
+      stepKey: flowRunSteps.stepKey,
+      type: flowRunSteps.type,
+      definition: flowVersions.definition,
+    })
+    .from(flowRunSteps)
+    .innerJoin(flowRuns, eq(flowRuns.id, flowRunSteps.flowRunId))
+    .innerJoin(flowVersions, eq(flowVersions.id, flowRuns.flowVersionId))
+    .where(eq(flowRunSteps.id, flowRunStepId));
+  if (row?.type !== 'agent') return false;
+  const definition = flowDefinitionSchema.parse(row.definition);
+  const step = definition.steps.find((candidate) => candidate.key === row.stepKey);
+  return (
+    step?.type === 'agent' && step.config.repoAccess === 'write' && step.config.bundle === true
+  );
+}
+
+/**
  * Los archivos de pasos anteriores que recibe el paso de un flujo: los que el motor eligió y
  * guardó en `flow_run_steps.input.files` al arrancarlo. De aquí sale lo que el trabajo le dice
  * al runner que descargue, y es también lo único que la ruta de descarga le entrega: artefactos

@@ -2714,6 +2714,265 @@ describe('flujos desde Slack', () => {
       ]);
     });
   });
+
+  describe('grabación del branch que cambia lo nativo (fase 21)', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    /** Escribe con bundle, graba su branch y entrega el video o, sin él, el branch con aviso. */
+    const nativeFlow = (extra: Record<string, unknown> = {}) => ({
+      steps: [
+        {
+          key: 'hacer',
+          type: 'agent',
+          config: { agent: 'paso-de-fondo', repoAccess: 'write', bundle: true },
+          next: ['grabar'],
+        },
+        {
+          key: 'grabar',
+          type: 'recording',
+          config: { test: 'inicio.yaml', source: 'branch' },
+          next: ['decidir'],
+        },
+        {
+          key: 'decidir',
+          type: 'condition',
+          config: {
+            step: 'grabar',
+            field: 'video',
+            branches: [{ values: ['grabado'], next: ['video'] }],
+            otherwise: ['aviso'],
+          },
+        },
+        { key: 'video', type: 'delivery', config: { kind: 'text', text: 'Con video.' } },
+        {
+          key: 'aviso',
+          type: 'delivery',
+          config: { kind: 'branch', text: 'Sin video: el branch cambió lo nativo.' },
+        },
+      ],
+      ...extra,
+    });
+
+    /** Hace de runner con la ejecución en cola del tipo dado y avanza el motor. */
+    async function runQueued(
+      kind: 'agent' | 'recording',
+      finish: Record<string, unknown>,
+      uploads: string[] = [],
+    ): Promise<Record<string, unknown>> {
+      const created = await admin.request({
+        method: 'POST',
+        url: '/api/runners',
+        payload: { name: `r-${randomBytes(4).toString('hex')}` },
+      });
+      const { token } = created.json<{ token: string }>();
+      const call = async (path: string, payload: object = {}) => {
+        const response = await ctx.app.inject({
+          method: 'POST',
+          url: `/api/runner/${path}`,
+          headers: { authorization: `Bearer ${token}` },
+          payload,
+        });
+        expect(response.statusCode, `${path}: ${response.body}`).toBeLessThan(300);
+        return response;
+      };
+      await call('register', { driver: 'fake', capacity: 1, recordingCapacity: 1 });
+      const job = (await call('claim', { kinds: [kind] })).json<{
+        job: { runId: string } & Record<string, unknown>;
+      }>().job;
+      await call(`runs/${job.runId}/started`);
+      for (const name of uploads) {
+        const uploaded = await ctx.app.inject({
+          method: 'POST',
+          url: `/api/runner/runs/${job.runId}/artifacts/${name}`,
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream' },
+          payload: Buffer.from('contenido'),
+        });
+        expect(uploaded.statusCode, uploaded.body).toBe(201);
+      }
+      await call(`runs/${job.runId}/finish`, finish);
+      await advanceFlowRuns(ctx.database.db);
+      return job;
+    }
+
+    const questionRow = async () => {
+      const [row] = await ctx.database.db
+        .select()
+        .from(flowRunSteps)
+        .where(and(eq(flowRunSteps.stepKey, 'grabar'), eq(flowRunSteps.type, 'question')));
+      if (!row) throw new Error('la grabación no abrió su pregunta');
+      return row;
+    };
+
+    /** Lanza el flujo y lo lleva hasta la pregunta de lo nativo, ya publicada en el hilo. */
+    async function reachQuestion(extra: Record<string, unknown> = {}): Promise<string> {
+      await assignFlow(agentId, nativeFlow(extra));
+      const flowRunId = await mentionFlow();
+      await runQueued('agent', { status: 'succeeded' }, ['bundle-js.tar']);
+      await runQueued('recording', {
+        status: 'succeeded',
+        recording: { video: false, nativeChanges: ['app/ios/Podfile.lock', 'app/ios/<!here>.m'] },
+      });
+      slack.posts = [];
+      await reportToSlack(notifier());
+      return flowRunId;
+    }
+
+    function press(value: string) {
+      const message = slack.blockPosts[0];
+      if (!message) throw new Error('la pregunta no se publicó');
+      const actions = message.blocks[1] as { block_id: string };
+      return handleSlackAction(handler(), {
+        userId: USER,
+        channel: CHANNEL,
+        messageTs: message.ts,
+        blockId: actions.block_id,
+        actionId: 'cm_answer_0',
+        value,
+      });
+    }
+
+    it('pregunta en el hilo, con los archivos nativos cambiados, si se compila o se entrega sin video', async () => {
+      await reachQuestion();
+      expect((await threadFlows())[0]?.status).toBe('waiting_answer');
+      const question = await questionRow();
+      expect(question).toMatchObject({ status: 'running', runId: null, iteration: 2 });
+      expect(question.input).toMatchObject({ defaultOption: 'sin-video' });
+      expect(slack.blockPosts).toHaveLength(1);
+      const text = slack.blockPosts[0]?.text ?? '';
+      // Los nombres de archivo los escribió un agente: entran como dato.
+      expect(text).toContain('• app/ios/Podfile.lock\n• app/ios/&lt;!here&gt;.m');
+      expect(text).toMatch(/cambia lo nativo de la app respecto del branch base/);
+      expect(slack.blockPosts[0]?.blocks[1]).toMatchObject({
+        elements: [
+          { value: 'compilar', text: { text: 'Compilar en el host' } },
+          { value: 'sin-video', text: { text: 'Entregar sin video' } },
+        ],
+      });
+    });
+
+    it('con "compilar", otra vuelta de la grabación compila, con quién lo autorizó', async () => {
+      const flowRunId = await reachQuestion();
+      expect(await press('compilar')).toMatchObject({ result: 'answered', flowRunId });
+      const queued = await ctx.database.db
+        .select()
+        .from(runs)
+        .where(and(eq(runs.status, 'queued'), eq(runs.kind, 'recording')));
+      expect(queued).toHaveLength(1);
+      const job = await runQueued('recording', {
+        status: 'succeeded',
+        recording: { video: true, nativeChanges: ['app/ios/Podfile.lock'] },
+      });
+      expect(job).toMatchObject({
+        source: 'branch',
+        nativeBuild: { approvedBy: expect.any(String) as string },
+        maxDurationSeconds: 85 * 60,
+      });
+      const [flowRun] = await threadFlows();
+      expect(flowRun?.status).toBe('succeeded');
+      const events = await ctx.database.db
+        .select()
+        .from(flowRunEvents)
+        .where(eq(flowRunEvents.flowRunId, flowRunId))
+        .orderBy(asc(flowRunEvents.id));
+      // En la bitácora: quién respondió, y que la vuelta que compila la autorizó esa persona.
+      expect(events.map((event) => event.payload)).toContainEqual(
+        expect.objectContaining({ step: 'grabar', answer: 'compilar', slackUser: USER }),
+      );
+      expect(events.map((event) => event.payload)).toContainEqual(
+        expect.objectContaining({
+          step: 'grabar',
+          status: 'running',
+          iteration: 3,
+          nativeBuild: expect.objectContaining({ slackUser: USER }) as unknown,
+        }),
+      );
+      const rows = await ctx.database.db
+        .select()
+        .from(flowRunSteps)
+        .where(eq(flowRunSteps.stepKey, 'grabar'))
+        .orderBy(asc(flowRunSteps.iteration));
+      expect(rows.map((row) => [row.iteration, row.type, row.status])).toEqual([
+        [1, 'recording', 'succeeded'],
+        [2, 'question', 'succeeded'],
+        [3, 'recording', 'succeeded'],
+      ]);
+      expect(rows[2]?.input).toMatchObject({ nativeBuild: { slackUserId: USER } });
+      await reportToSlack(notifier());
+      expect(slack.posts.map((post) => post.text)).toContain('Con video.');
+    });
+
+    it('con "entregar sin video" no compila: termina con el branch y el aviso', async () => {
+      await reachQuestion();
+      const outcome = await handleSlackEvent(
+        handler(),
+        envelope(reply, { text: 'Entregar sin video' }),
+      );
+      expect(outcome).toMatchObject({ result: 'answered', answer: 'sin-video' });
+      const [flowRun] = await threadFlows();
+      expect(flowRun?.status).toBe('succeeded');
+      // Una sola grabación: la que se detuvo antes de compilar.
+      expect(
+        await ctx.database.db.select().from(runs).where(eq(runs.kind, 'recording')),
+      ).toHaveLength(1);
+      await reportToSlack(notifier());
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        `Sin video: el branch cambió lo nativo.\n\nBranch: \`${flowRun?.branchName ?? ''}\``,
+        expect.stringContaining('⚙️ Flujo terminado') as string,
+      ]);
+    });
+
+    it('si nadie responde, vence con "sin video": nunca compila sin un sí', async () => {
+      await reachQuestion({ maxDurationSeconds: 3 * 24 * 60 * 60 });
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + DAY - 60_000));
+      expect((await threadFlows())[0]?.status).toBe('waiting_answer');
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + DAY + 60_000));
+      expect(await questionRow()).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'sin-video', via: 'default' },
+      });
+      expect((await threadFlows())[0]?.status).toBe('succeeded');
+      expect(
+        await ctx.database.db.select().from(runs).where(eq(runs.kind, 'recording')),
+      ).toHaveLength(1);
+    });
+
+    it('con el tiempo del flujo por defecto, la pregunta vence antes que el flujo y entrega el branch', async () => {
+      await reachQuestion();
+      const [flowRun] = await threadFlows();
+      const question = await questionRow();
+      const deadline = flowRun?.deadlineAt.getTime() ?? 0;
+      expect(question.waitingUntil?.getTime()).toBe(deadline - 5 * 60_000);
+      await advanceFlowRuns(ctx.database.db, new Date(deadline - 60_000));
+      expect(await questionRow()).toMatchObject({
+        status: 'succeeded',
+        output: { respuesta: 'sin-video', via: 'default' },
+      });
+      const [closed] = await threadFlows();
+      expect(closed?.status).toBe('succeeded');
+      await reportToSlack(notifier());
+      expect(slack.posts.map((post) => post.text)).toContain(
+        `Sin video: el branch cambió lo nativo.\n\nBranch: \`${closed?.branchName ?? ''}\``,
+      );
+    });
+
+    it('un usuario no permitido no autoriza la compilación', async () => {
+      await reachQuestion();
+      const message = slack.blockPosts[0];
+      const actions = message?.blocks[1] as { block_id: string };
+      const outcome = await handleSlackAction(handler(), {
+        userId: 'U0INTRUSA1',
+        channel: CHANNEL,
+        messageTs: message?.ts ?? '',
+        blockId: actions.block_id,
+        actionId: 'cm_answer_0',
+        value: 'compilar',
+      });
+      expect(outcome.result).not.toBe('answered');
+      expect((await questionRow()).status).toBe('running');
+      expect(
+        await ctx.database.db.select().from(runs).where(eq(runs.kind, 'recording')),
+      ).toHaveLength(1);
+    });
+  });
 });
 
 describe('gestor de listeners', () => {

@@ -148,8 +148,9 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
           .filter((candidate) => candidate.stepKey === step.key && candidate.type === step.type)
           .sort((left, right) => left.iteration - right.iteration);
         const row = own.at(-1);
+        // La de una Grabación del branch, cuando cambió lo nativo, también.
         const question =
-          step.type === 'review'
+          step.type === 'review' || step.type === 'recording'
             ? rows.find(
                 (candidate) => candidate.stepKey === step.key && candidate.type === 'question',
               )

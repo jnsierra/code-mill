@@ -28,6 +28,11 @@ export interface FakeDriverOptions {
   cleanOnRemove?: boolean;
   /** Milisegundos que tarda `create`. */
   createDelayMs?: number;
+  /**
+   * Lo que responde `git` dentro del sandbox, para recoger el bundle: `git status --porcelain`
+   * (vacío por defecto) y `git rev-parse` (el mismo commit para todo, por defecto).
+   */
+  git?: { status?: string; head?: string; branchHead?: string };
 }
 
 class SandboxRemovedError extends Error {}
@@ -101,6 +106,18 @@ export class FakeSandboxDriver implements SandboxDriver {
     if (argv[0] === 'mkdir') return { exitCode: 0 };
     if (argv[0] === 'git' && argv[1] === 'config') {
       this.gitConfig.push(argv.slice(2));
+      return { exitCode: 0 };
+    }
+    if (argv[0] === 'git' && argv[1] === 'status') {
+      options.onStdout?.(this.options.git?.status ?? '');
+      return { exitCode: 0 };
+    }
+    if (argv[0] === 'git' && argv[1] === 'rev-parse') {
+      const head = this.options.git?.head ?? 'c0ffee'.repeat(6) + 'c0ff';
+      const ref = argv.at(-1) ?? '';
+      options.onStdout?.(
+        `${ref.startsWith('refs/heads/') ? (this.options.git?.branchHead ?? head) : head}\n`,
+      );
       return { exitCode: 0 };
     }
 

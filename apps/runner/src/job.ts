@@ -2,22 +2,26 @@ import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import {
   ARTIFACT_NAME_PATTERN,
+  BUNDLE_ARTIFACT_NAME,
   FLOW_LIMITS,
   FLOW_STEP_KEY_PATTERN,
   MAX_STEP_OUTPUT_BYTES,
   OVERSIZED_ARTIFACT_EVENT_KEY,
   SANDBOX_ARTIFACTS_DIR,
+  SANDBOX_BUNDLE_DIR,
   SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
   gitAuthorEmailSchema,
   gitAuthorNameSchema,
+  workBranchSchema,
   type RunnerFinishRequest,
   type RunnerJob,
 } from '@code-mill/core';
 import { ENGINE_ADAPTERS } from '@code-mill/engines';
 import type { SandboxDriver } from '@code-mill/sandbox';
 import { MAX_ARTIFACT_BYTES, collectArtifacts } from './artifacts.js';
+import { packBundle, readBundleDir } from './bundle-archive.js';
 import { RunNotOwnedError, type ControlPlane } from './control-plane.js';
 import { EventSender } from './event-sender.js';
 import type { PushOutcome, RepoSource } from './repo-mirror.js';
@@ -186,6 +190,10 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
 
   const events = new EventSender(controlPlane, job.runId, stop, log);
   const jobDir = join(env.workDir, job.runId);
+  /** El paso genera el bundle de JavaScript: solo uno que escribe. */
+  const bundles = job.bundle && job.repoAccess === 'write';
+  /** Carpeta del repo, en el host y dentro del sandbox. */
+  let sandboxRepoDir: string | null = null;
 
   /** Resultado de una ejecución que se detuvo a propósito, sea cual sea el paso en que estaba. */
   const stoppedResult = (): RunnerFinishRequest =>
@@ -196,17 +204,18 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   const execute = async (): Promise<RunnerFinishRequest> => {
     const adapter = ENGINE_ADAPTERS[job.engine];
     // El repo se actualiza y el sandbox se crea de un tirón, sin que otra ejecución del mismo
-    // proyecto mueva el repo entre medias.
-    await env.repos.use(job, (repoDir) =>
-      driver.create({
+    // proyecto mueva el repo entre medias. Dentro del sandbox el repo queda en la misma ruta.
+    await env.repos.use(job, (repoDir) => {
+      sandboxRepoDir = repoDir;
+      return driver.create({
         name: job.sandboxName,
         engine: job.engine,
         repoDir,
         memory: env.sandbox.memory,
         cpus: env.sandbox.cpus,
         allowedNetworkHosts: job.project.allowedNetworkHosts,
-      }),
-    );
+      });
+    });
     if (stopped() !== null) return stoppedResult();
 
     // Skills y artefactos viven en la carpeta de usuario del sandbox, fuera del repo.
@@ -237,6 +246,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       SANDBOX_ARTIFACTS_DIR,
       // Carpeta de la salida estructurada, fuera del repo y de los artefactos.
       ...(job.structuredOutput ? [SANDBOX_OUTPUT_DIR] : []),
+      // Y la del bundle de JavaScript, si el paso lo genera.
+      ...(bundles ? [SANDBOX_BUNDLE_DIR] : []),
     ]);
     if (prepared.exitCode !== 0 && stopped() === null) {
       throw new Error(`no se pudo preparar el sandbox (código ${prepared.exitCode})`);
@@ -317,6 +328,26 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     // nada: los commits que haya hecho el agente mueren con el sandbox.
     if (job.repoAccess !== 'write') return { status: 'succeeded', ...cost, ...output };
 
+    // El bundle de JavaScript, como la salida estructurada, antes del push: sin él el paso ya
+    // falló y su trabajo no sube.
+    let bundle: { archive: Buffer; commit: string; files: number } | null = null;
+    if (bundles) {
+      const collected = await collectBundle();
+      if (stopped() !== null) return stoppedResult();
+      if ('problem' in collected) {
+        events.push('log', {
+          level: 'warn',
+          text: `sin bundle de JavaScript: no se sube el branch ${job.workBranch ?? ''}`,
+        });
+        return {
+          status: 'failed',
+          error: `Bundle de JavaScript inválido (${SANDBOX_BUNDLE_DIR}): ${collected.problem}`,
+          ...cost,
+        };
+      }
+      bundle = collected;
+    }
+
     // El sandbox sigue vivo: el branch se trae de él, y `run` lo elimina después.
     let push: PushOutcome;
     try {
@@ -336,7 +367,73 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     if (push.status === 'rejected') {
       return { status: 'failed', error: `Push rechazado: ${push.reason}`, ...cost };
     }
+    if (bundle !== null) {
+      // Ya subió el branch del que sale: la Grabación lo compara con el commit del manifiesto.
+      await controlPlane.uploadArtifact(job.runId, BUNDLE_ARTIFACT_NAME, bundle.archive);
+      events.push('log', {
+        text: `bundle de JavaScript: ${BUNDLE_ARTIFACT_NAME} (${String(bundle.files)} archivos, ${String(
+          bundle.archive.length,
+        )} bytes, commit ${bundle.commit.slice(0, 12)})`,
+      });
+    }
     return { status: 'succeeded', ...cost, ...output };
+  };
+
+  /**
+   * Recoge el bundle que generó el agente. Solo vale si el repo del sandbox está limpio y en el
+   * branch del requerimiento: entonces el bundle es el código de ese commit, que es el que se
+   * sube. El contenido es del agente: se empaqueta como dato, con el commit en un manifiesto.
+   */
+  const collectBundle = async (): Promise<
+    { archive: Buffer; commit: string; files: number } | { problem: string }
+  > => {
+    const branch = workBranchSchema.safeParse(job.workBranch);
+    const repoDir = sandboxRepoDir;
+    if (!branch.success || repoDir === null) {
+      return { problem: 'la ejecución no tiene branch del requerimiento' };
+    }
+    const git = async (args: string[]): Promise<{ code: number; out: string }> => {
+      let out = '';
+      const result = await driver.exec(job.sandboxName, ['git', ...args], {
+        cwd: repoDir,
+        onStdout: (chunk) => {
+          if (out.length < 64 * 1024) out += chunk;
+        },
+      });
+      return { code: result.exitCode, out: out.trim() };
+    };
+    const status = await git(['status', '--porcelain']);
+    if (status.code !== 0) {
+      return { problem: `no se pudo leer el estado del repo (código ${String(status.code)})` };
+    }
+    if (status.out !== '') {
+      const count = status.out.split('\n').length;
+      return {
+        problem: `quedaron cambios sin commit en el repo (${String(count)} ${
+          count === 1 ? 'archivo' : 'archivos'
+        }): el bundle no sería el del branch`,
+      };
+    }
+    const head = await git(['rev-parse', '--verify', 'HEAD']);
+    const tip = await git(['rev-parse', '--verify', `refs/heads/${branch.data}`]);
+    if (!/^[0-9a-f]{40,64}$/.test(tip.out) || head.out !== tip.out) {
+      return { problem: `el repo del sandbox no está en el branch ${branch.data}` };
+    }
+    const hostDir = join(jobDir, 'bundle');
+    try {
+      await mkdir(jobDir, { recursive: true });
+      await driver.copyOut(job.sandboxName, SANDBOX_BUNDLE_DIR, hostDir);
+    } catch (error) {
+      return { problem: `no se pudo recoger del sandbox: ${(error as Error).message}` };
+    }
+    const read = await readBundleDir(hostDir);
+    if ('problem' in read) return read;
+    try {
+      const archive = packBundle(read.files, { commit: tip.out, branch: branch.data });
+      return { archive, commit: tip.out, files: read.files.size };
+    } catch (error) {
+      return { problem: (error as Error).message };
+    }
   };
 
   /**
@@ -373,6 +470,14 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       await driver.copyOut(job.sandboxName, SANDBOX_ARTIFACTS_DIR, hostDir);
       const { artifacts, skipped } = await collectArtifacts(hostDir);
       for (const artifact of artifacts) {
+        if (artifact.name === BUNDLE_ARTIFACT_NAME) {
+          // Ese nombre es el del bundle que arma el runner: uno del agente no lo suplanta.
+          events.push('log', {
+            level: 'warn',
+            text: `artefacto omitido: ${artifact.name} es un nombre reservado`,
+          });
+          continue;
+        }
         await controlPlane.uploadArtifact(job.runId, artifact.name, artifact.content);
         events.push('log', {
           text: `artefacto: ${artifact.name} (${artifact.content.length} bytes)`,

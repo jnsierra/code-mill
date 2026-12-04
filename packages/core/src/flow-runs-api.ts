@@ -5,6 +5,8 @@ import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js'
 import {
   FLOW_STEP_TYPES,
   QUESTION_OUTPUT_FIELD,
+  RECORDING_OUTPUT_FIELDS,
+  RECORDING_VIDEO_VALUES,
   REVIEW_OUTPUT_FIELDS,
   REVIEW_VERDICTS,
   flowProblemSchema,
@@ -139,7 +141,10 @@ export const flowRunStepViewSchema = z.object({
   files: z.array(flowRunStepFileViewSchema),
   /** Vueltas del paso, de la primera a la última. Vacía si no arrancó. */
   rounds: z.array(flowRunRoundViewSchema),
-  /** Solo en una Revisión: tope de vueltas y la pregunta que abrió al llegar a él. */
+  /**
+   * Solo en una Revisión: tope de vueltas y la pregunta que abrió al llegar a él. En una
+   * Grabación del branch, `reviewQuestion` es la pregunta de lo nativo, si la hubo.
+   */
   maxRounds: z.number().int().nullable(),
   reviewQuestion: flowRunReviewQuestionViewSchema.nullable(),
 });
@@ -180,6 +185,30 @@ export const flowStepInputFilesSchema = z.array(
       .nullable(),
   }),
 );
+
+/**
+ * Lo que un paso Grabación guarda al arrancar (`flow_run_steps.input`). Con `source: branch`
+ * lleva además el bundle que se sirve a la app (en `files`, el mismo camino que los archivos
+ * entre pasos) y, en la vuelta que compila lo nativo del branch, quién lo autorizó en Slack.
+ */
+export const recordingStepInputSchema = z.object({
+  source: z.enum(['base', 'branch']).default('base'),
+  test: z.string().optional(),
+  /** Campo de una salida anterior del que salió la prueba. */
+  ref: z.string().optional(),
+  files: flowStepInputFilesSchema.optional(),
+  nativeBuild: z
+    .object({ slackUserId: z.string(), slackUserName: z.string().nullable() })
+    .optional(),
+});
+export type RecordingStepInput = z.infer<typeof recordingStepInputSchema>;
+
+/** Salida de una Grabación: si hubo video y qué archivos nativos cambió el branch. */
+export const recordingStepOutputSchema = z.object({
+  [RECORDING_OUTPUT_FIELDS.video]: z.enum(RECORDING_VIDEO_VALUES),
+  [RECORDING_OUTPUT_FIELDS.nativeChanges]: z.array(z.string()),
+});
+export type RecordingStepOutput = z.infer<typeof recordingStepOutputSchema>;
 
 /** Un archivo de una Entrega de archivos. */
 export const deliveryFileSchema = z.object({

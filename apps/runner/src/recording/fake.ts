@@ -1,6 +1,8 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import type { RunnerRecordingJob } from '@code-mill/core';
+import type { UnpackedBundle } from '../bundle-archive.js';
+import type { BundleRequestKind, BundleServer } from './bundle-server.js';
 import type { BackgroundProcess, HostCommandOptions, RecordingHost } from './host.js';
 import type { RecordingRecipe } from './recipe.js';
 
@@ -51,6 +53,23 @@ export const FAKE_REPO_FILES: Record<string, string> = {
   'app/src/App.tsx': 'export default function App() { return null; }\n',
 };
 
+/**
+ * Commit del branch del requerimiento en el host falso. Es el mismo que da por defecto el
+ * driver falso de sandbox (`git rev-parse`), así un flujo simulado graba su bundle sin que el
+ * runner lo rechace por venir de otro commit.
+ */
+export const FAKE_BRANCH_COMMIT = `${'c0ffee'.repeat(6)}c0ff`;
+
+/** Un servidor del bundle de mentira: lo que se le pidió. */
+export interface FakeBundleServer {
+  port: number;
+  bundle: UnpackedBundle;
+  projectRoots: string[];
+  serving: boolean[];
+  stopped: boolean;
+  onRequest: (kind: BundleRequestKind, path: string) => void;
+}
+
 export interface FakeCall {
   argv: string[];
   cwd: string;
@@ -60,12 +79,21 @@ export interface FakeCall {
 export interface FakeRecordingOptions {
   /** Archivos del branch base. */
   files?: Record<string, string>;
+  /** Archivos del branch del requerimiento (por defecto, los del base) y su commit. */
+  branchFiles?: Record<string, string>;
+  branchCommit?: string;
+  /** El servidor del bundle no puede abrir el puerto. */
+  bundlePortTaken?: boolean;
+  /** Al servir el bundle, la app lo pide (como haría al abrirse). */
+  appRequests?: { kind: BundleRequestKind; path: string }[];
   /** Simuladores encendidos. */
   booted?: string[];
   /** La app está instalada en el simulador. */
   installed?: boolean;
   /** Código de salida de cada etapa. */
   codes?: Partial<Record<'install' | 'build' | 'test' | 'ffmpeg', number>>;
+  /** Código de la compilación según dónde corre (para que falle solo una de dos). */
+  buildCode?: (cwd: string) => number;
   /** Peso del video de la prueba, y el que queda al recomprimir. */
   videoBytes?: number;
   recompressedBytes?: number;
@@ -89,9 +117,13 @@ export class FakeRecordingHost implements RecordingHost {
   readonly calls: FakeCall[] = [];
   readonly killed: number[] = [];
   readonly checkouts: string[] = [];
+  readonly branchCheckouts: { branch: string; target: string }[] = [];
+  readonly bundleServers: FakeBundleServer[] = [];
   metroRunning = false;
   metroStops = 0;
   testStarted = false;
+  /** Contenido de la prueba que recibió cada corrida del script. */
+  readonly testContents: string[] = [];
   testSignal: AbortSignal | null = null;
 
   constructor(readonly options: FakeRecordingOptions = {}) {}
@@ -109,6 +141,55 @@ export class FakeRecordingHost implements RecordingHost {
       await writeFile(file, content);
     }
     return 'f'.repeat(40);
+  }
+
+  async checkoutBranch(
+    _project: RunnerRecordingJob['project'],
+    workBranch: string,
+    target: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    if (signal.aborted) throw new Error('cancelada');
+    this.branchCheckouts.push({ branch: workBranch, target });
+    const files = this.options.branchFiles ?? this.options.files ?? FAKE_REPO_FILES;
+    for (const [path, content] of Object.entries(files)) {
+      const file = join(target, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+    return this.options.branchCommit ?? FAKE_BRANCH_COMMIT;
+  }
+
+  serveBundle(
+    bundle: UnpackedBundle,
+    port: number,
+    onRequest: (kind: BundleRequestKind, path: string) => void,
+  ): Promise<BundleServer> {
+    if (this.options.bundlePortTaken === true) {
+      return Promise.reject(new Error(`listen EADDRINUSE: 127.0.0.1:${String(port)}`));
+    }
+    const server: FakeBundleServer = {
+      port,
+      bundle,
+      projectRoots: [],
+      serving: [],
+      stopped: false,
+      onRequest,
+    };
+    this.bundleServers.push(server);
+    for (const request of this.options.appRequests ?? []) onRequest(request.kind, request.path);
+    return Promise.resolve({
+      setProjectRoot: (dir) => {
+        server.projectRoots.push(dir);
+      },
+      setServing: (serving) => {
+        server.serving.push(serving);
+      },
+      stop: () => {
+        server.stopped = true;
+        return Promise.resolve();
+      },
+    });
   }
 
   async run(argv: readonly string[], options: HostCommandOptions): Promise<number> {
@@ -148,10 +229,11 @@ export class FakeRecordingHost implements RecordingHost {
       return codes.ffmpeg ?? 0;
     }
     if (program === 'yarn' && args[0] === 'install') return codes.install ?? 0;
-    if (program === 'yarn') return codes.build ?? 0;
+    if (program === 'yarn') return this.options.buildCode?.(options.cwd) ?? codes.build ?? 0;
     if (program.endsWith('/correr.sh')) {
       this.testStarted = true;
       this.testSignal = options.signal;
+      this.testContents.push(await readFile(argv.at(-1) ?? '', 'utf8').catch(() => ''));
       for (const text of this.options.testOutput ?? ['== ingreso', '    OK', 'RESULTADO: OK']) {
         line(text);
       }
@@ -206,6 +288,9 @@ export class FakeRecordingHost implements RecordingHost {
 
   probe(): Promise<string | null> {
     if (this.options.portTaken === true) return Promise.resolve('otro servidor');
+    if (this.bundleServers.some((server) => !server.stopped)) {
+      return Promise.resolve('packager-status:running');
+    }
     if (this.metroRunning && this.options.metroNeverReady !== true) {
       return Promise.resolve('packager-status:running');
     }

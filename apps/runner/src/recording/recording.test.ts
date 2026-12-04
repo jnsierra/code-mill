@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunnerRecordingJob } from '@code-mill/core';
-import { FakeSandboxDriver } from '@code-mill/sandbox';
+import { FakeSandboxDriver, spawnProcess } from '@code-mill/sandbox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { NoRepo } from '../repo-mirror.js';
 import { Runner } from '../runner.js';
@@ -49,6 +49,10 @@ function makeJob(overrides: Partial<RunnerRecordingJob> = {}): RunnerRecordingJo
       forbiddenBranches: [],
     },
     test: 'inicio.yaml',
+    source: 'base',
+    workBranch: null,
+    bundle: null,
+    nativeBuild: null,
     maxDurationSeconds: 2700,
     ...overrides,
   };
@@ -90,7 +94,10 @@ describe('grabación: camino feliz', () => {
     );
     const { job, finished } = await record();
 
-    expect(finished).toEqual({ status: 'succeeded' });
+    expect(finished).toEqual({
+      status: 'succeeded',
+      recording: { video: true, nativeChanges: [], truncated: false },
+    });
     expect(host.steps()).toEqual([
       'xcrun simctl',
       'xcrun simctl',
@@ -559,7 +566,10 @@ describe('runner con cupo de grabación', () => {
 });
 
 describe('HostRecordingHost, con procesos de verdad', () => {
-  const mirror = { checkoutBase: () => Promise.reject(new Error('no se usa')) };
+  const mirror = {
+    checkoutBase: () => Promise.reject(new Error('no se usa')),
+    checkoutBranch: () => Promise.reject(new Error('no se usa')),
+  };
 
   it('corre sin shell, con el entorno que se le da, y entrega las líneas', async () => {
     const host = new HostRecordingHost(mirror);
@@ -582,6 +592,29 @@ describe('HostRecordingHost, con procesos de verdad', () => {
         signal: new AbortController().signal,
       }),
     ).toBe(127);
+  });
+
+  it('encuentra un proceso aunque la lista de procesos pase de lo que se guarda de una salida', async () => {
+    // Con las líneas de comando enteras, `ps` del equipo pasa de 256 KiB; el proceso buscado,
+    // el más nuevo, sale al final. Aquí `ps` es un programa que imprime 1 MiB y después la línea.
+    const host = new HostRecordingHost(mirror, (_command, _args, options) =>
+      spawnProcess(
+        '/bin/sh',
+        [
+          '-c',
+          'i=0; while [ $i -lt 8000 ]; do printf "%s 1 %0120d\\n" $((i + 100)) 0; i=$((i + 1)); done; echo "424242 /bin/sh -c sleep 30 /trabajo/marca-final"',
+        ],
+        options,
+      ),
+    );
+    expect(await host.processesWith('/trabajo/marca-final')).toEqual([424242]);
+  });
+
+  it('si ps falla, no responde que no hay procesos', async () => {
+    const host = new HostRecordingHost(mirror, (_command, _args, options) =>
+      spawnProcess('/bin/sh', ['-c', 'echo "123 marca"; exit 1'], options),
+    );
+    await expect(host.processesWith('marca')).rejects.toThrow(/ps falló/);
   });
 
   it('un proceso de fondo se encuentra por su carpeta y se detiene con sus hijos', async () => {

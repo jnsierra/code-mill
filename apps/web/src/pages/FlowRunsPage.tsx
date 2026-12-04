@@ -277,6 +277,33 @@ function ReviewResult({ step, now }: { step: FlowRunStepView; now: number }) {
   );
 }
 
+/**
+ * Una Grabación del branch que cambió lo nativo: lo que se grabó (o no) y la pregunta de si se
+ * compilaba en el host, con su respuesta.
+ */
+function RecordingResult({ step, now }: { step: FlowRunStepView; now: number }) {
+  const question = step.reviewQuestion;
+  return (
+    <div className="stack">
+      {step.error !== null && <p className="bad-text">{step.error}</p>}
+      {step.output !== null && (
+        <details open>
+          <summary className="muted">Salida de la grabación</summary>
+          <pre className="event-text mono">{json(step.output)}</pre>
+        </details>
+      )}
+      {question !== null && (
+        <>
+          <p className="muted">
+            El branch cambió lo nativo: preguntó en el hilo si se compilaba en el host.
+          </p>
+          <QuestionResult step={question} now={now} />
+        </>
+      )}
+    </div>
+  );
+}
+
 const filesLeft = (count: number): string =>
   count === 1 ? 'dejó 1 archivo' : `dejó ${count} archivos`;
 
@@ -366,6 +393,9 @@ function StepOutcome({ step, now }: { step: FlowRunStepView; now: number }) {
     return <FileDeliveryResult step={step} />;
   }
   if (step.type === 'review') return <ReviewResult step={step} now={now} />;
+  if (step.type === 'recording' && step.reviewQuestion !== null) {
+    return <RecordingResult step={step} now={now} />;
+  }
   if (step.rounds.length > 1) {
     return (
       <div className="stack">
@@ -548,6 +578,16 @@ function eventText(event: FlowRunEventView): React.ReactNode {
       {payload.question === 'max_rounds' && (
         <span className="muted"> llegó al máximo de vueltas con observaciones y pregunta</span>
       )}
+      {payload.question === 'native_build' && (
+        <span className="muted">
+          {' '}
+          el branch cambió lo nativo: pregunta si se compila en el host
+        </span>
+      )}
+      {typeof payload.nativeBuild === 'object' && payload.nativeBuild !== null && (
+        <span className="muted"> compila lo nativo del branch, autorizado en Slack</span>
+      )}
+      {payload.video === 'sin-video' && <span className="muted"> sin video</span>}
       {waitingUntil !== null && (
         <span className="muted"> espera respuesta hasta {formatDate(new Date(waitingUntil))}</span>
       )}

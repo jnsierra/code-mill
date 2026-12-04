@@ -1,7 +1,9 @@
 import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
+  BUNDLE_MAIN_FILE,
   SANDBOX_ARTIFACTS_DIR,
+  SANDBOX_BUNDLE_DIR,
   SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
@@ -86,6 +88,20 @@ export function fakeEngineScript(
       const output = exampleFlowOutput(schema.properties);
       await writeFile(join(dir, SANDBOX_OUTPUT_FILE), `${JSON.stringify(output, null, 2)}\n`);
       say(`Salida estructurada de ejemplo: ${JSON.stringify(output)}`);
+    }
+    // Un paso que genera el bundle de JavaScript: uno de mentira, con una imagen.
+    if (
+      sandboxRoot !== undefined &&
+      (argv.at(-1) ?? '').includes(`${SANDBOX_BUNDLE_DIR}/${BUNDLE_MAIN_FILE}`)
+    ) {
+      const dir = join(sandboxRoot, sandbox, SANDBOX_BUNDLE_DIR);
+      await mkdir(join(dir, 'assets', 'src', 'img'), { recursive: true });
+      await writeFile(
+        join(dir, BUNDLE_MAIN_FILE),
+        '// bundle simulado\nconsole.log("code-mill");\n',
+      );
+      await writeFile(join(dir, 'assets', 'src', 'img', 'logo@2x.png'), ONE_PIXEL_PNG);
+      say(`Bundle simulado en ${SANDBOX_BUNDLE_DIR}.`);
     }
     if (options.artifacts === true && sandboxRoot !== undefined) {
       const received = await filesUnder(join(sandboxRoot, sandbox, SANDBOX_INPUTS_DIR));

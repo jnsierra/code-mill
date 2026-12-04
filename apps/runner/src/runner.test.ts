@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import { buildRunPrompt, type RunnerJob } from '@code-mill/core';
 import { FakeSandboxDriver, type FakeExecScript } from '@code-mill/sandbox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { unpackBundle } from './bundle-archive.js';
+import { FAKE_BRANCH_COMMIT } from './recording/fake.js';
 import { fakeEngineScript, outputSchemaInPrompt } from './fake-engine.js';
 import { runJob } from './job.js';
 import { NoRepo, type PushOutcome, type RepoJob, type RepoSource } from './repo-mirror.js';
@@ -47,6 +49,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     maxTurns: 10,
     disallowedTools: [],
     structuredOutput: false,
+    bundle: false,
     inputFiles: [],
     skills: [
       {
@@ -417,7 +420,7 @@ describe('un trabajo', () => {
     await symlink('/etc/hosts', join(artifacts, 'enlace'));
 
     await runJob(job, env(driver)).done;
-    expect(controlPlane.artifacts).toEqual([
+    expect(controlPlane.artifacts.map(({ runId, name, text }) => ({ runId, name, text }))).toEqual([
       { runId: job.runId, name: 'informes__detalle_final.txt', text: 'detalle' },
       { runId: job.runId, name: 'respuesta.md', text: '# Respuesta' },
     ]);
@@ -1081,5 +1084,172 @@ describe('motor simulado', () => {
     const job = makeJob({ skills: [], prompt });
     await runJob(job, env(driver)).done;
     expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0 });
+  });
+});
+
+describe('bundle de JavaScript de un paso que escribe (fase 21)', () => {
+  const BUNDLE_DIR = 'home/agent/bundle';
+  const HEAD = `${'c0ffee'.repeat(6)}c0ff`;
+  /** Un motor que, como pide el prompt, deja el bundle y una imagen antes de terminar. */
+  const bundling: FakeExecScript = async (context) => {
+    if (context.argv[0] === 'claude') {
+      const dir = join(sandboxRoot, context.sandbox, BUNDLE_DIR);
+      await mkdir(join(dir, 'assets', 'src'), { recursive: true });
+      await writeFile(join(dir, 'main.jsbundle'), 'console.log("app");');
+      await writeFile(join(dir, 'assets', 'src', 'logo@2x.png'), 'png');
+    }
+    return quickScript(context);
+  };
+  const bundleJob = (overrides: Partial<RunnerJob> = {}) =>
+    writeJob({ bundle: true, skills: [], ...overrides });
+
+  it('lo recoge antes del push, lo sube como artefacto después, con el commit del branch', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: bundling });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    let prepared: readonly string[] = [];
+    const gitCalls: { argv: readonly string[]; cwd: string | undefined }[] = [];
+    const exec = driver.exec.bind(driver);
+    driver.exec = (name, argv, options) => {
+      if (argv[0] === 'mkdir') prepared = argv;
+      if (argv[0] === 'git' && argv[1] !== 'config') {
+        gitCalls.push({ argv, cwd: options?.cwd });
+      }
+      return exec(name, argv, options);
+    };
+    const job = bundleJob();
+    await runJob(job, { ...env(driver), repos }).done;
+
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0.25 });
+    expect(prepared).toEqual(['mkdir', '-p', '/home/agent/artifacts', '/home/agent/bundle']);
+    expect(gitCalls).toEqual([
+      { argv: ['git', 'status', '--porcelain'], cwd: '/srv/repos/demo' },
+      { argv: ['git', 'rev-parse', '--verify', 'HEAD'], cwd: '/srv/repos/demo' },
+      {
+        argv: ['git', 'rev-parse', '--verify', 'refs/heads/code-mill/abc12345'],
+        cwd: '/srv/repos/demo',
+      },
+    ]);
+    expect(driver.calls.slice(-3)).toEqual([
+      `copyOut ${job.sandboxName} /home/agent/bundle`,
+      `deliver ${job.sandboxName}`,
+      `remove ${job.sandboxName}`,
+    ]);
+    const [artifact] = controlPlane.artifacts;
+    expect(artifact?.name).toBe('bundle-js.tar');
+    const opened = await unpackBundle(artifact?.content ?? Buffer.alloc(0), join(workDir, 'x'));
+    expect(opened.manifest).toEqual({ commit: HEAD, branch: 'code-mill/abc12345' });
+    expect([...opened.files.keys()].sort()).toEqual(['assets/src/logo@2x.png', 'main.jsbundle']);
+    expect(JSON.stringify(controlPlane.events.get(job.runId))).toContain(
+      'bundle de JavaScript: bundle-js.tar (2 archivos',
+    );
+  });
+
+  it('sin bundle, el paso falla y no sube el branch', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = bundleJob();
+    await runJob(job, { ...env(driver), repos }).done;
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({
+      status: 'failed',
+      error: 'Bundle de JavaScript inválido (/home/agent/bundle): no está main.jsbundle',
+    });
+    expect(repos.delivered).toEqual([]);
+    expect(controlPlane.artifacts).toEqual([]);
+  });
+
+  it('con cambios sin commit, el bundle no sería el del branch: falla sin subir', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: bundling,
+      git: { status: ' M src/App.tsx\n?? nuevo.ts\n' },
+    });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = bundleJob();
+    await runJob(job, { ...env(driver), repos }).done;
+    expect(controlPlane.finished.get(job.runId)?.error).toMatch(
+      /quedaron cambios sin commit en el repo \(2 archivos\)/,
+    );
+    expect(repos.delivered).toEqual([]);
+  });
+
+  it('si el repo no está en el branch del requerimiento, falla sin subir', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: bundling,
+      git: { branchHead: 'd'.repeat(40) },
+    });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = bundleJob();
+    await runJob(job, { ...env(driver), repos }).done;
+    expect(controlPlane.finished.get(job.runId)?.error).toMatch(
+      /no está en el branch code-mill\/abc12345/,
+    );
+    expect(repos.delivered).toEqual([]);
+  });
+
+  it('un enlace en la carpeta del bundle no se lee', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: async (context) => {
+        if (context.argv[0] === 'claude') {
+          const dir = join(sandboxRoot, context.sandbox, BUNDLE_DIR);
+          await mkdir(dir, { recursive: true });
+          await symlink('/etc/hosts', join(dir, 'main.jsbundle'));
+        }
+        return quickScript(context);
+      },
+    });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = bundleJob();
+    await runJob(job, { ...env(driver), repos }).done;
+    expect(controlPlane.finished.get(job.runId)?.error).toMatch(/no es un archivo normal/);
+    expect(repos.delivered).toEqual([]);
+  });
+
+  it('un artefacto del agente con el nombre del bundle se omite', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: async (context) => {
+        if (context.argv[0] === 'claude') {
+          const dir = join(sandboxRoot, context.sandbox, 'home/agent/artifacts');
+          await mkdir(dir, { recursive: true });
+          await writeFile(join(dir, 'bundle-js.tar'), 'falso');
+        }
+        return quickScript(context);
+      },
+    });
+    const job = makeJob({ skills: [] });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.artifacts).toEqual([]);
+    expect(JSON.stringify(controlPlane.events.get(job.runId))).toContain('nombre reservado');
+  });
+
+  it('un paso que solo lee no genera bundle aunque lo pida', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: bundling });
+    const job = makeJob({ bundle: true, skills: [] });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(driver.calls).not.toContain(`copyOut ${job.sandboxName} /home/agent/bundle`);
+  });
+
+  it('el motor simulado deja un bundle cuando el prompt lo pide', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: fakeEngineScript(0, sandboxRoot),
+    });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = bundleJob({
+      prompt: buildRunPrompt({ rolePrompt: 'Rol', instruction: 'x', bundle: true }),
+    });
+    await runJob(job, { ...env(driver), repos }).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(controlPlane.artifacts.map((artifact) => artifact.name)).toEqual(['bundle-js.tar']);
+    // Con el driver falso, el commit del bundle es el que da el host falso de grabación: así un
+    // flujo de desarrollo simulado graba su branch sin que el runner lo rechace.
+    const opened = await unpackBundle(
+      controlPlane.artifacts[0]?.content ?? Buffer.alloc(0),
+      join(workDir, 'simulado'),
+    );
+    expect(opened.manifest.commit).toBe(FAKE_BRANCH_COMMIT);
   });
 });

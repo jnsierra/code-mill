@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
   ACTIVE_FLOW_RUN_STATUSES,
+  BUNDLE_ARTIFACT_NAME,
   FILE_DELIVERY_TIMEOUT_SECONDS,
   FLOW_LIMITS,
+  NATIVE_BUILD_ANSWERS,
+  NATIVE_BUILD_QUESTION_TIMEOUT_SECONDS,
   OVERSIZED_ARTIFACT_EVENT_KEY,
   REVIEW_QUESTION_ANSWERS,
   REVIEW_QUESTION_TIMEOUT_SECONDS,
@@ -19,6 +22,9 @@ import {
   isTerminalRunStatus,
   oversizedArtifactSchema,
   questionStepInputSchema,
+  questionStepOutputSchema,
+  recordingStepInputSchema,
+  recordingStepOutputSchema,
   recordingTestNameProblem,
   renderFlowText,
   reviewStepOutputSchema,
@@ -41,12 +47,13 @@ import {
   type QuestionOption,
   type QuestionStepInput,
   type QuestionStepOutput,
+  type RecordingStepInput,
   type RepoAccess,
   type RunOrigin,
   type RunStatus,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, ne, sql } from 'drizzle-orm';
 import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
@@ -540,7 +547,8 @@ async function stepFiles(tx: DbOrTx, rows: StepRow[], key: string): Promise<Deli
       contentType: runArtifacts.contentType,
     })
     .from(runArtifacts)
-    .where(eq(runArtifacts.runId, runId))
+    // El bundle de JavaScript es interno: solo lo usa una Grabación del branch.
+    .where(and(eq(runArtifacts.runId, runId), ne(runArtifacts.name, BUNDLE_ARTIFACT_NAME)))
     .orderBy(asc(runArtifacts.name));
   return files;
 }
@@ -977,16 +985,24 @@ async function startAgentRun(tx: Tx, flowRun: FlowRunRow, step: AgentRun): Promi
   }
 }
 
+type RecordingStep = Extract<FlowStep, { type: 'recording' }>;
+
 /**
  * Un paso Grabación: una ejecución `recording` en cola, que toma un runner con cupo de grabación
- * y corre en su host la prueba del branch base (regla 10). La prueba es un nombre fijo o el
- * campo de una salida anterior; en los dos casos viaja como dato, y aquí solo se mira su forma.
+ * y corre en su host la prueba (regla 10). La prueba es un nombre fijo o el campo de una salida
+ * anterior; en los dos casos viaja como dato, y aquí solo se mira su forma.
+ *
+ * Con `source: branch` se graba el branch del requerimiento: la app carga el bundle de
+ * JavaScript que generó, en su sandbox, el último paso que escribió. Si ese paso no lo dejó, el
+ * paso falla sin encolar nada.
  */
 async function startRecordingRun(
   tx: Tx,
   flowRun: FlowRunRow,
-  step: Extract<FlowStep, { type: 'recording' }>,
+  step: RecordingStep,
   outputs: ReadonlyMap<string, FlowOutputValue>,
+  rows: StepRow[],
+  writes: (key: string) => boolean,
 ): Promise<void> {
   let test: unknown = step.config.test;
   let ref: string | null = null;
@@ -998,18 +1014,14 @@ async function startRecordingRun(
         ? source[step.config.test.field]
         : undefined;
   }
+  const input: RecordingStepInput = {
+    source: step.config.source,
+    ...(typeof test === 'string' ? { test } : {}),
+    ...(ref === null ? {} : { ref }),
+  };
   const [row] = await tx
     .insert(flowRunSteps)
-    .values({
-      flowRunId: flowRun.id,
-      stepKey: step.key,
-      type: step.type,
-      input: {
-        source: step.config.source,
-        ...(typeof test === 'string' ? { test } : {}),
-        ...(ref === null ? {} : { ref }),
-      },
-    })
+    .values({ flowRunId: flowRun.id, stepKey: step.key, type: step.type, input: { ...input } })
     .returning();
   if (!row) throw new Error('no se pudo registrar el paso');
   if (typeof test !== 'string') {
@@ -1027,13 +1039,29 @@ async function startRecordingRun(
     await closeStep(tx, row, 'failed', { error: `Nombre de prueba inválido: ${problem}` });
     return;
   }
-  if (step.config.source !== 'base') {
-    // `createFlowRun` ya lo rechaza; esto cubre una versión guardada antes de esa regla.
-    await closeStep(tx, row, 'failed', {
-      error: 'Grabar el branch del requerimiento todavía no se puede: solo el branch base',
-    });
-    return;
+  if (step.config.source === 'branch') {
+    const bundle = await branchBundle(tx, rows, writes);
+    if ('error' in bundle) {
+      await closeStep(tx, row, 'failed', { error: bundle.error });
+      return;
+    }
+    await tx
+      .update(flowRunSteps)
+      .set({ input: { ...input, files: bundle.files } })
+      .where(eq(flowRunSteps.id, row.id));
   }
+  await queueRecording(tx, flowRun, row, test, step.config.source, { test });
+}
+
+/** Encola la ejecución de una vuelta de una Grabación y la ata a su fila. */
+async function queueRecording(
+  tx: Tx,
+  flowRun: FlowRunRow,
+  row: StepRow,
+  test: string,
+  source: RecordingStep['config']['source'],
+  detail: Record<string, unknown>,
+): Promise<void> {
   try {
     const run = await createRecordingRun(tx, {
       projectId: flowRun.projectId,
@@ -1041,18 +1069,186 @@ async function startRecordingRun(
       origin: flowRun.origin,
       requestedByUserId: flowRun.requestedByUserId,
       flowRunStepId: row.id,
+      workBranch: source === 'branch' ? flowRun.branchName : null,
     });
     await tx.update(flowRunSteps).set({ runId: run.id }).where(eq(flowRunSteps.id, row.id));
     await addEvent(tx, flowRun.id, 'step', {
-      step: step.key,
+      step: row.stepKey,
       status: 'running',
+      ...roundOf(row),
       runId: run.id,
-      test,
+      ...detail,
     });
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;
     await closeStep(tx, row, 'failed', { error: error.message });
   }
+}
+
+/**
+ * El bundle que se graba con `source: branch`: el del último paso que escribió y terminó bien
+ * (el que dejó el branch como está). Es un artefacto de su ejecución; viaja al runner por el
+ * mismo camino que los archivos entre pasos (`input.files`).
+ */
+async function branchBundle(
+  tx: DbOrTx,
+  rows: StepRow[],
+  writes: (key: string) => boolean,
+): Promise<{ files: NonNullable<RecordingStepInput['files']> } | { error: string }> {
+  const [writer] = rows
+    .filter(
+      (row) =>
+        row.type === 'agent' &&
+        row.status === 'succeeded' &&
+        row.runId !== null &&
+        writes(row.stepKey),
+    )
+    .sort(
+      (left, right) =>
+        (right.finishedAt?.getTime() ?? 0) - (left.finishedAt?.getTime() ?? 0) ||
+        right.iteration - left.iteration,
+    );
+  if (writer?.runId == null) {
+    return {
+      error:
+        'No hay bundle que grabar: ningún paso que escribe terminó bien antes de esta grabación',
+    };
+  }
+  const [artifact] = await tx
+    .select({ id: runArtifacts.id, name: runArtifacts.name, sizeBytes: runArtifacts.sizeBytes })
+    .from(runArtifacts)
+    .where(and(eq(runArtifacts.runId, writer.runId), eq(runArtifacts.name, BUNDLE_ARTIFACT_NAME)));
+  if (!artifact) {
+    return {
+      error: `El paso "${writer.stepKey}", el último que escribió, no dejó el bundle de JavaScript (${BUNDLE_ARTIFACT_NAME}): no hay qué grabar`,
+    };
+  }
+  return {
+    files: [
+      {
+        step: writer.stepKey,
+        files: [{ artifactId: artifact.id, name: artifact.name, sizeBytes: artifact.sizeBytes }],
+      },
+    ],
+  };
+}
+
+const NATIVE_CHANGES_IN_QUESTION = 15;
+/** Lo que la pregunta de lo nativo deja al flujo, como mínimo, para entregar sin video. */
+const NATIVE_QUESTION_DEADLINE_MARGIN_MS = 5 * 60 * 1000;
+
+/**
+ * El branch del requerimiento cambió lo nativo y la grabación se detuvo antes de compilar:
+ * pregunta en el hilo si se compila en el host (regla 10) o se entrega sin video. Es una fila
+ * `question` con la clave de la Grabación, como la de una Revisión. Las rutas las escribió un
+ * agente: entran escapadas. Si nadie responde, vence con "sin video": compilar exige que alguien
+ * lo elija. Espera 24 horas, pero vence 5 minutos antes que el flujo, para que "sin video" llegue
+ * a entregar el branch.
+ */
+async function startNativeQuestion(
+  tx: DbOrTx,
+  flowRun: FlowRunRow,
+  step: RecordingStep,
+  last: StepRow,
+  now: Date,
+): Promise<void> {
+  const changes = recordingStepOutputSchema.safeParse(last.output);
+  const files = changes.success ? changes.data.cambiosNativos : [];
+  const head = `La grabación "${step.key}" se detuvo antes de compilar: el branch ${escapeSlackText(flowRun.branchName)} cambia lo nativo de la app respecto del branch base`;
+  const ask =
+    'Compilarlo ejecuta en el Mac del runner sus scripts de instalación y de compilación. ¿Lo compilo en el host y grabo, o entrego el branch sin video?';
+  const lines = files.slice(0, NATIVE_CHANGES_IN_QUESTION).map((file) => {
+    const clean = file.replace(/\s+/g, ' ').trim();
+    return `• ${escapeSlackText(clean.length > 200 ? `${clean.slice(0, 200)}…` : clean)}`;
+  });
+  if (files.length > lines.length) {
+    lines.push(`… y ${files.length - lines.length} más (están en el panel).`);
+  }
+  const room = MAX_QUESTION_CHARS - head.length - ask.length - 10;
+  let list = lines.join('\n');
+  if (list.length > room) list = `${list.slice(0, room)}…`;
+  const input: QuestionStepInput = {
+    text: `${head}:\n${list}\n\n${ask}`,
+    options: [
+      { value: NATIVE_BUILD_ANSWERS.build, label: 'Compilar en el host' },
+      { value: NATIVE_BUILD_ANSWERS.skip, label: 'Entregar sin video' },
+    ],
+    defaultOption: NATIVE_BUILD_ANSWERS.skip,
+  };
+  // Vence antes que el flujo: así "sin video" alcanza a entregar el branch. Si el flujo ya está
+  // por vencer, la pregunta vence enseguida con esa opción.
+  const waitingUntil = new Date(
+    Math.max(
+      now.getTime(),
+      Math.min(
+        now.getTime() + NATIVE_BUILD_QUESTION_TIMEOUT_SECONDS * 1000,
+        flowRun.deadlineAt.getTime() - NATIVE_QUESTION_DEADLINE_MARGIN_MS,
+      ),
+    ),
+  );
+  const [row] = await tx
+    .insert(flowRunSteps)
+    .values({
+      flowRunId: flowRun.id,
+      stepKey: step.key,
+      iteration: last.iteration + 1,
+      type: 'question',
+      input: { ...input },
+      waitingUntil,
+    })
+    .returning();
+  if (!row) throw new Error('no se pudo registrar el paso');
+  await addEvent(tx, flowRun.id, 'step', {
+    step: step.key,
+    status: 'running',
+    question: 'native_build',
+    nativeChanges: files.length,
+    waitingUntil: waitingUntil.toISOString(),
+  });
+}
+
+/**
+ * Se respondió "compilar" en el hilo: otra vuelta de la Grabación, con la misma prueba y el
+ * mismo bundle, que compila en el host el código nativo del branch. Lleva quién lo autorizó: el
+ * runner lo deja en el log de la grabación y la bitácora del flujo también lo dice.
+ */
+async function startNativeBuildRecording(
+  tx: Tx,
+  flowRun: FlowRunRow,
+  step: RecordingStep,
+  previous: StepRow,
+  question: StepRow,
+): Promise<void> {
+  const parsed = recordingStepInputSchema.safeParse(previous.input);
+  const slackUserId = question.answeredBySlackUserId ?? '';
+  const slackUserName = question.answeredBySlackUserName;
+  const input: RecordingStepInput = {
+    ...(parsed.success ? parsed.data : { source: 'branch' as const }),
+    nativeBuild: { slackUserId, slackUserName },
+  };
+  const [row] = await tx
+    .insert(flowRunSteps)
+    .values({
+      flowRunId: flowRun.id,
+      stepKey: step.key,
+      iteration: question.iteration + 1,
+      type: step.type,
+      input: { ...input },
+    })
+    .returning();
+  if (!row) throw new Error('no se pudo registrar el paso');
+  if (input.test === undefined || input.source !== 'branch') {
+    await closeStep(tx, row, 'failed', {
+      error: 'La vuelta anterior de la grabación no dejó qué grabar',
+    });
+    return;
+  }
+  await queueRecording(tx, flowRun, row, input.test, 'branch', {
+    nativeBuild: {
+      slackUser: slackUserId,
+      ...(slackUserName === null ? {} : { slackUserName }),
+    },
+  });
 }
 
 type ReviewStep = Extract<FlowStep, { type: 'review' }>;
@@ -1236,10 +1432,36 @@ async function advance(
         collected = true;
         continue;
       }
-      await closeStep(tx, row, status, {
-        output: run?.output ?? null,
-        error: run ? run.error : 'La ejecución del paso ya no existe',
-      });
+      // Una grabación deja si hubo video. Sin video y sin hilo donde preguntar, no se compila.
+      const recorded =
+        row.type === 'recording' && status === 'succeeded'
+          ? recordingStepOutputSchema.safeParse(run?.output)
+          : null;
+      await closeStep(
+        tx,
+        row,
+        status,
+        {
+          output: run?.output ?? null,
+          error: run ? run.error : 'La ejecución del paso ya no existe',
+        },
+        recorded?.success === true
+          ? {
+              video: recorded.data.video,
+              ...(recorded.data.video === 'sin-video'
+                ? {
+                    nativeChanges: recorded.data.cambiosNativos.length,
+                    ...(flowRun.slackThreadTs === null
+                      ? {
+                          reason:
+                            'cambió lo nativo y no hay un hilo donde preguntar: se entrega sin video',
+                        }
+                      : {}),
+                  }
+                : {}),
+            }
+          : {},
+      );
       collected = true;
     }
     if (collected) continue;
@@ -1343,6 +1565,14 @@ async function advance(
       | { kind: 'review'; review: ReviewStep; round: number; last: StepRow }
       | { kind: 'question'; review: ReviewStep; last: StepRow }
     )[] = [];
+    /**
+     * Lo que una Grabación del branch deja por arrancar cuando cambió lo nativo: la pregunta
+     * en el hilo o, con "compilar", la vuelta que compila.
+     */
+    const recordingLoops: (
+      | { kind: 'native-question'; recording: RecordingStep; last: StepRow }
+      | { kind: 'native-build'; recording: RecordingStep; previous: StepRow; question: StepRow }
+    )[] = [];
     let cancelledByAnswer: string | null = null;
     for (const [key, row] of latest) {
       if (row.status !== 'succeeded') continue;
@@ -1351,6 +1581,44 @@ async function advance(
       if (step.type === 'condition') {
         for (const next of conditionStepOutputSchema.parse(row.output).next) opened.add(next);
         continue;
+      }
+      if (step.type === 'recording') {
+        const previous = rows.find(
+          (other) =>
+            other.stepKey === key &&
+            other.type === 'recording' &&
+            other.iteration === row.iteration - 1,
+        );
+        if (row.type === 'question') {
+          // La pregunta de lo nativo ya tiene respuesta. Solo compila un "compilar" elegido por
+          // una persona en Slack (botón o texto): el vencimiento toma "sin video".
+          const answer = questionStepOutputSchema.safeParse(row.output);
+          const approved =
+            answer.success &&
+            answer.data.respuesta === NATIVE_BUILD_ANSWERS.build &&
+            answer.data.via !== 'default' &&
+            row.answeredBySlackUserId !== null;
+          if (approved && previous !== undefined) {
+            recordingLoops.push({ kind: 'native-build', recording: step, previous, question: row });
+            continue;
+          }
+          for (const next of step.next) opened.add(next);
+          if (previous?.output != null) outputs.set(key, previous.output);
+          continue;
+        }
+        const recorded = recordingStepOutputSchema.safeParse(row.output);
+        const built = recordingStepInputSchema.safeParse(row.input);
+        if (
+          recorded.success &&
+          recorded.data.video === 'sin-video' &&
+          recorded.data.cambiosNativos.length > 0 &&
+          !(built.success && built.data.nativeBuild !== undefined) &&
+          flowRun.slackThreadTs !== null
+        ) {
+          // Cambió lo nativo: lo que sigue a la Grabación espera a la respuesta.
+          recordingLoops.push({ kind: 'native-question', recording: step, last: row });
+          continue;
+        }
       }
       if (step.type === 'review') {
         if (row.type === 'question') {
@@ -1398,7 +1666,12 @@ async function advance(
       .map((step) => step.key)
       .filter((key, index, keys) => keys.indexOf(key) === index)
       .filter((key) => opened.has(key) && !done.has(key));
-    if (waiting.length === 0 && active.length === 0 && loops.length === 0) {
+    if (
+      waiting.length === 0 &&
+      active.length === 0 &&
+      loops.length === 0 &&
+      recordingLoops.length === 0
+    ) {
       return transitionFlow(tx, flowRun, 'succeeded', { error: null });
     }
     // Una vuelta pendiente cuenta como paso vivo: lo que viene después la espera.
@@ -1406,6 +1679,7 @@ async function advance(
       ...waiting,
       ...active.map((row) => row.stepKey),
       ...loops.flatMap((loop) => [loop.review.key, loop.review.config.reviews]),
+      ...recordingLoops.map((loop) => loop.recording.key),
     ];
     const startable = waiting.filter(
       (key) => !live.some((other) => other !== key && (reach.get(other)?.has(key) ?? false)),
@@ -1436,6 +1710,15 @@ async function advance(
           },
         },
       });
+    for (const loop of recordingLoops) {
+      // Preguntar y grabar no gastan tokens: no los frena el tope de costo.
+      if (loop.kind === 'native-question') {
+        await startNativeQuestion(tx, flowRun, loop.recording, loop.last, now);
+      } else {
+        await startNativeBuildRecording(tx, flowRun, loop.recording, loop.previous, loop.question);
+      }
+      started = true;
+    }
     for (const loop of loops) {
       if (loop.kind === 'question') {
         // Preguntar no cuesta: se hace aunque el flujo haya llegado a su tope de costo.
@@ -1512,7 +1795,7 @@ async function advance(
         started = true;
       } else {
         // Grabación. Grabar no gasta tokens: no lo frena el tope de costo.
-        await startRecordingRun(tx, flowRun, step, outputs);
+        await startRecordingRun(tx, flowRun, step, outputs, rows, writes);
         started = true;
       }
     }

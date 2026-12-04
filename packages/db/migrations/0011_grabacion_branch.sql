@@ -1,0 +1,2 @@
+ALTER TABLE "runs" DROP CONSTRAINT "runs_kind_shape";--> statement-breakpoint
+ALTER TABLE "runs" ADD CONSTRAINT "runs_kind_shape" CHECK (("runs"."kind" = 'agent' and "runs"."agent_id" is not null and "runs"."agent_version_id" is not null and "runs"."recording_test" is null) or ("runs"."kind" = 'recording' and "runs"."agent_id" is null and "runs"."agent_version_id" is null and "runs"."recording_test" is not null and "runs"."repo_access" = 'read' and "runs"."flow_run_step_id" is not null));

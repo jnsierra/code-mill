@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  SANDBOX_BUNDLE_DIR,
   SANDBOX_NAME_PREFIX,
   buildFlowStepInstruction,
   buildRunPrompt,
@@ -13,6 +14,7 @@ import {
 } from '@code-mill/core';
 import { SbxDriver, spawnProcess } from '@code-mill/sandbox';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readBundleDir } from './bundle-archive.js';
 import { runJob } from './job.js';
 import { RepoMirror } from './repo-mirror.js';
 import { FakeControlPlane } from './testing.js';
@@ -68,6 +70,7 @@ function job(engine: Engine, model: string): RunnerJob {
     maxTurns: 15,
     disallowedTools: [],
     structuredOutput: false,
+    bundle: false,
     inputFiles: [],
     skills: [
       {
@@ -231,6 +234,74 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
         }),
       };
     };
+
+    it('sin motor: lo que hace el runner para recoger el bundle funciona en un sandbox de verdad', async () => {
+      // Fase 21. No gasta tokens: no arranca ningún motor. Son los mismos comandos que corre
+      // `runJob` antes del push (estado del repo y commits, con `cwd` en la carpeta del repo)
+      // y la copia de la carpeta del bundle.
+      const target = localJob('write');
+      const branch = target.workBranch ?? '';
+      const mirror = new RepoMirror(join(workDir, 'repos-bundle'), (command, args, options) =>
+        spawnProcess(
+          command,
+          args.map((arg) => (arg === LOCAL_URL ? origin : arg)),
+          options,
+        ),
+      );
+      let repoDir = '';
+      await mirror.use(target, async (dir) => {
+        repoDir = dir;
+        await driver.create({
+          name: target.sandboxName,
+          engine: 'claude',
+          repoDir: dir,
+          memory: '4g',
+          cpus: 2,
+          allowedNetworkHosts: [],
+        });
+      });
+      try {
+        const run = async (argv: string[]) => {
+          let out = '';
+          const result = await driver.exec(target.sandboxName, argv, {
+            cwd: repoDir,
+            onStdout: (chunk) => {
+              out += chunk;
+            },
+          });
+          return { code: result.exitCode, out: out.trim() };
+        };
+        expect(await run(['git', 'status', '--porcelain'])).toEqual({ code: 0, out: '' });
+        const head = await run(['git', 'rev-parse', '--verify', 'HEAD']);
+        const tip = await run(['git', 'rev-parse', '--verify', `refs/heads/${branch}`]);
+        expect(head.code).toBe(0);
+        expect(head.out).toMatch(/^[0-9a-f]{40}$/);
+        expect(tip).toEqual(head);
+        // Un archivo sin commit se ve en el estado: el runner no tomaría el bundle.
+        expect((await run(['sh', '-c', 'echo x > suelto.txt'])).code).toBe(0);
+        expect((await run(['git', 'status', '--porcelain'])).out).toBe('?? suelto.txt');
+
+        expect(
+          (
+            await run([
+              'sh',
+              '-c',
+              `mkdir -p ${SANDBOX_BUNDLE_DIR}/assets/src && echo 'console.log(1)' > ${SANDBOX_BUNDLE_DIR}/main.jsbundle && echo png > ${SANDBOX_BUNDLE_DIR}/assets/src/logo@2x.png`,
+            ])
+          ).code,
+        ).toBe(0);
+        const hostDir = join(workDir, 'bundle-copiado');
+        await driver.copyOut(target.sandboxName, SANDBOX_BUNDLE_DIR, hostDir);
+        const read = await readBundleDir(hostDir);
+        if ('problem' in read) throw new Error(read.problem);
+        expect([...read.files.keys()].sort()).toEqual(['assets/src/logo@2x.png', 'main.jsbundle']);
+      } finally {
+        await driver.remove(target.sandboxName);
+      }
+      expect((await driver.list()).map((sandbox) => sandbox.name)).not.toContain(
+        target.sandboxName,
+      );
+    }, 300_000);
 
     it('una ejecución que escribe deja su commit en code-mill/<id> del remoto', async () => {
       const target = localJob('write');

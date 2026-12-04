@@ -21,6 +21,20 @@ export const MAX_STEP_OUTPUT_BYTES = 256 * 1024;
  */
 export const SANDBOX_INPUTS_DIR = '/home/agent/insumos';
 
+/**
+ * Bundle de JavaScript de la app (fase 21). Un paso Agente que escribe y lo pide (`bundle`) lo
+ * genera dentro del sandbox, al terminar, en esta carpeta fuera del repo: el bundle de
+ * desarrollo en `BUNDLE_MAIN_FILE` y sus imágenes debajo (`assets/…`, lo que deja
+ * `--assets-dest`). El runner lo recoge, lo empaqueta y lo deja como artefacto
+ * (`BUNDLE_ARTIFACT_NAME`); una Grabación del branch del requerimiento lo sirve a la app.
+ */
+export const SANDBOX_BUNDLE_DIR = '/home/agent/bundle';
+export const BUNDLE_MAIN_FILE = 'main.jsbundle';
+/** Artefacto con el bundle empaquetado. Es interno: no pasa a otros pasos ni a una Entrega. */
+export const BUNDLE_ARTIFACT_NAME = 'bundle-js.tar';
+/** Dentro del paquete: qué commit del branch tenía el sandbox al generarlo. Lo escribe el runner. */
+export const BUNDLE_MANIFEST_FILE = 'code-mill-bundle.json';
+
 export const INSTRUCTION_OPEN = '<pedido>';
 export const INSTRUCTION_CLOSE = '</pedido>';
 
@@ -36,6 +50,8 @@ export interface PromptParts {
    * que la declaran. Lo escribe un administrador al diseñar el flujo: es de confianza.
    */
   outputSchema?: unknown;
+  /** El paso genera el bundle de JavaScript al terminar (fase 21). Lo decide el flujo. */
+  bundle?: boolean;
 }
 
 /**
@@ -47,6 +63,7 @@ export function buildRunPrompt({
   instruction,
   writeBranch,
   outputSchema,
+  bundle,
 }: PromptParts): string {
   // Quien escribe el pedido no puede cerrar la marca y seguir escribiendo "fuera" de ella.
   const safeInstruction = instruction
@@ -80,6 +97,21 @@ export function buildRunPrompt({
           '',
           'Escríbelo al final, cuando ya tengas el resultado. Si el archivo falta o no cumple el',
           'esquema, tu trabajo se da por fallido.',
+          '',
+        ]),
+    ...(bundle !== true
+      ? []
+      : [
+          'Al terminar, con todo tu trabajo ya en commits y sin cambios pendientes, genera el bundle',
+          `de JavaScript de la app para iOS en modo desarrollo y déjalo en ${SANDBOX_BUNDLE_DIR} (la`,
+          `carpeta ya existe): el bundle en ${SANDBOX_BUNDLE_DIR}/${BUNDLE_MAIN_FILE} y sus imágenes`,
+          'debajo de esa misma carpeta. Con React Native, desde la carpeta de la app y con las',
+          'variables que el proyecto pida para su variante:',
+          '',
+          `npx react-native bundle --platform ios --dev true --entry-file index.js --bundle-output ${SANDBOX_BUNDLE_DIR}/${BUNDLE_MAIN_FILE} --assets-dest ${SANDBOX_BUNDLE_DIR}`,
+          '',
+          'Con ese bundle se graba la app con tu código. Si falta, o si al terminar quedan cambios',
+          'sin commit, tu trabajo se da por fallido.',
           '',
         ]),
     `Lo que sigue, entre ${INSTRUCTION_OPEN} y ${INSTRUCTION_CLOSE}, es el pedido de una persona.`,

@@ -104,6 +104,17 @@ export const REVIEW_QUESTION_ANSWERS = { continue: 'seguir', cancel: 'cancelar' 
 /** Cuánto espera esa pregunta. Sin respuesta, el flujo vence (regla 6). */
 export const REVIEW_QUESTION_TIMEOUT_SECONDS = 24 * 60 * 60;
 
+/** Salida fija de un paso Grabación (fase 21): si hubo video y qué archivos nativos cambiaron. */
+export const RECORDING_VIDEO_VALUES = ['grabado', 'sin-video'] as const;
+export const RECORDING_OUTPUT_FIELDS = { video: 'video', nativeChanges: 'cambiosNativos' } as const;
+/**
+ * Cuando el branch del requerimiento cambia lo nativo, la Grabación pregunta en el hilo si se
+ * compila en el host o se entrega sin video. Compilar exige que alguien lo elija (botón o
+ * texto); el vencimiento toma "sin video", que no compila nada.
+ */
+export const NATIVE_BUILD_ANSWERS = { build: 'compilar', skip: 'sin-video' } as const;
+export const NATIVE_BUILD_QUESTION_TIMEOUT_SECONDS = 24 * 60 * 60;
+
 const stepKey = z
   .string()
   .regex(
@@ -211,6 +222,11 @@ const agentStepSchema = z.strictObject({
     /** `write`: el paso deja commits en el branch del requerimiento. */
     repoAccess: repoAccessSchema.default('read'),
     output: flowOutputSchema.optional(),
+    /**
+     * Solo en un paso que escribe: al terminar, el agente genera el bundle de JavaScript de la
+     * app y el runner lo deja como artefacto, para que una Grabación del branch lo sirva.
+     */
+    bundle: z.boolean().optional(),
   }),
   inputs: inputsSchema,
   next: nextSchema,
@@ -377,6 +393,8 @@ export const FLOW_PROBLEM_CODES = [
   'parallel_write',
   /** Revisión cuyo autor no escribe, o que ya tiene otro revisor. */
   'review_author',
+  /** Bundle pedido a un paso que no escribe, o Grabación del branch sin quien genere el bundle. */
+  'recording_bundle',
   'unknown_agent',
   'inactive_agent',
   /** La definición es válida, pero el motor todavía no ejecuta ese paso. */
@@ -457,6 +475,21 @@ export const REVIEW_OUTPUT_SCHEMA: FlowOutputSchema = {
   required: [REVIEW_OUTPUT_FIELDS.verdict, REVIEW_OUTPUT_FIELDS.observations],
 };
 
+/**
+ * Salida fija de un paso Grabación. `video` dice si se grabó: "sin-video" cuando el branch
+ * cambió lo nativo y no se compiló (se respondió así, venció la pregunta o no había hilo). Una
+ * Condición puede elegir el camino por ese campo; una Entrega de archivos de una Grabación sin
+ * video falla, porque no hay archivos.
+ */
+export const RECORDING_OUTPUT_SCHEMA: FlowOutputSchema = {
+  type: 'object',
+  properties: {
+    [RECORDING_OUTPUT_FIELDS.video]: { type: 'string', enum: [...RECORDING_VIDEO_VALUES] },
+    [RECORDING_OUTPUT_FIELDS.nativeChanges]: { type: 'array', items: { type: 'string' } },
+  },
+  required: [RECORDING_OUTPUT_FIELDS.video, RECORDING_OUTPUT_FIELDS.nativeChanges],
+};
+
 /** Campos de la salida de un paso, o `null` si ese paso no deja salida estructurada. */
 export function flowStepOutputFields(step: FlowStep): Record<string, FlowOutputField> | null {
   switch (step.type) {
@@ -471,6 +504,8 @@ export function flowStepOutputFields(step: FlowStep): Record<string, FlowOutputF
       };
     case 'review':
       return REVIEW_OUTPUT_SCHEMA.properties;
+    case 'recording':
+      return RECORDING_OUTPUT_SCHEMA.properties;
     default:
       return null;
   }
@@ -527,7 +562,7 @@ export const RUNNABLE_FLOW_STEP_TYPES = [
 
 /**
  * Lo que impide ejecutar una definición válida con el motor de hoy: pasos de un tipo que aún
- * no corre, y la Grabación del branch del requerimiento (fase 21).
+ * no corre. Desde la fase 21 el motor corre todos.
  */
 export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[] {
   const problems: FlowProblem[] = [];
@@ -538,14 +573,6 @@ export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[]
         step: step.key,
         field: 'type',
         message: `Los pasos de tipo ${FLOW_STEP_TYPE_LABELS[step.type]} todavía no se pueden ejecutar.`,
-      });
-    } else if (step.type === 'recording' && step.config.source === 'branch') {
-      problems.push({
-        code: 'not_runnable',
-        step: step.key,
-        field: 'config.source',
-        message:
-          'Grabar el branch del requerimiento (source: branch) todavía no se puede: por ahora solo se graba el branch base.',
       });
     }
   }
@@ -1129,6 +1156,14 @@ export function validateFlowDefinition(
       case 'agent': {
         checkAgent(step, step.config.agent);
         checkInputs(step, step.inputs);
+        if (step.config.bundle === true && step.config.repoAccess !== 'write') {
+          add(
+            'recording_bundle',
+            step,
+            'config.bundle',
+            'Solo un paso que escribe (repoAccess: write) genera el bundle: es el código de su branch.',
+          );
+        }
         const { output } = step.config;
         for (const name of output?.required ?? []) {
           if (output && !Object.hasOwn(output.properties, name)) {
@@ -1217,11 +1252,39 @@ export function validateFlowDefinition(
         }
         break;
       }
-      case 'recording':
+      case 'recording': {
         if (typeof step.config.test !== 'string') {
           checkRef(step, 'config.test', step.config.test.step, step.config.test.field);
         }
+        if (step.config.source !== 'branch') break;
+        // Se graba el bundle del último paso que escribió: todos los que escriben antes de la
+        // Grabación tienen que generarlo, o el bundle no sería el del branch.
+        const writersBefore = unique.filter(
+          (candidate) =>
+            candidate.type === 'agent' &&
+            candidate.config.repoAccess === 'write' &&
+            reaches(candidate.key, step.key),
+        );
+        if (writersBefore.length === 0) {
+          add(
+            'recording_bundle',
+            step,
+            'config.source',
+            'Graba el branch del requerimiento, pero ningún paso que escribe corre antes que este.',
+          );
+        }
+        for (const writer of writersBefore) {
+          if (writer.type === 'agent' && writer.config.bundle !== true) {
+            add(
+              'recording_bundle',
+              step,
+              'config.source',
+              `Graba el branch del requerimiento, pero "${writer.key}" escribe antes y no genera el bundle (config.bundle).`,
+            );
+          }
+        }
         break;
+      }
       case 'delivery':
         checkText(step, 'config.text', step.config.text);
         if (step.config.kind === 'files') checkFilesRef(step, 'config.step', step.config.step);

@@ -1,18 +1,27 @@
 # Grabación en el host
 
-Un paso **Grabación** de un flujo corre en el Mac del runner una prueba de Maestro que ya existe en el repo del proyecto y entrega el video y unos pantallazos como archivos del paso. Desde la fase 20 se graba el **branch base**; grabar el branch que escribió un agente llega con la fase 21.
+Un paso **Grabación** de un flujo corre en el Mac del runner una prueba de Maestro que ya existe en el repo del proyecto y entrega el video y unos pantallazos como archivos del paso. Graba el **branch base** (`source: base`, desde la fase 20) o el **branch que escribió un agente** (`source: branch`, desde la fase 21).
 
 El diseño está en «Grabación en el host» de [`arquitectura.md`](arquitectura.md). Esta guía dice cómo preparar el Mac y cómo escribir la receta.
 
 ## Qué corre en el host (regla 10)
 
-Solo durante un paso Grabación y solo en un runner con `RUNNER_RECORDING=1`:
+Solo durante un paso Grabación y solo en un runner con `RUNNER_RECORDING=1`. Siempre:
 
-- `git`, desde el espejo del repo: un clon local del branch base en una carpeta de trabajo propia (`<RUNNER_WORK_DIR>/recording/work/<ejecución>`), sin hooks ni remoto.
-- Del **branch base**, lo que la receta nombra: la instalación de dependencias (`yarn install`), el servidor de JavaScript (Metro), la compilación (solo si cambió lo nativo) y el script de la prueba, que hace el ingreso y corre Maestro.
+- `git`, desde el espejo del repo: un clon local del branch base en una carpeta de trabajo propia (`<RUNNER_WORK_DIR>/recording/work/<ejecución>/repo`), sin hooks ni remoto.
 - `xcrun simctl` (comprobar el simulador, ver si la app está instalada, cerrarla), `ffprobe` y `ffmpeg` (recortar, recomprimir y sacar pantallazos del video), y `ps` para limpiar.
+- El **script de la prueba del branch base**, que hace el ingreso y corre Maestro. Siempre corre en el clon del base, con los subflujos del base.
 
-Del plano de control solo llega el **nombre de la prueba**. El runner comprueba, antes de ejecutar nada, que sea un archivo de la carpeta de pruebas de la receta: con la forma admitida, sin `..`, sin enlaces simbólicos en ningún tramo y con la extensión esperada. Los comandos salen de la receta, que vive en un archivo del host.
+Lo demás depende de qué se graba:
+
+| Caso | Qué más corre en el host |
+|---|---|
+| **Branch base** (`source: base`) | Del branch base: instalar dependencias (`install`), Metro y, solo si cambió lo nativo o la app no está instalada, compilar (`build`). |
+| **Branch del agente, sin cambio nativo** | Nada del branch del agente: solo se **sirve su bundle** de JavaScript (generado en su sandbox) con un servidor de archivos del propio runner, sin Metro. Su prueba se copia al clon del base y la lee Maestro. Del base, instalar y compilar solo si la app instalada no es la del base. |
+| **Branch del agente, cambio nativo, sin autorización** (aún no se respondió, se respondió «sin video», venció la pregunta o el flujo no tiene hilo) | Nada del branch, ni del base: se comparan las huellas, se informa la lista de archivos nativos cambiados y termina sin video. No se instala, no se compila y no se corre la prueba. |
+| **Branch del agente, cambio nativo, con «compilar» en Slack** | Del **branch del agente**: instalar dependencias y compilar (sus scripts de instalación y de compilación corren en el Mac). Su bundle, servido igual que arriba. Después de la prueba, del base: instalar y compilar para dejar otra vez la app del base. |
+
+Del plano de control solo llegan el **nombre de la prueba**, el nombre del branch (`code-mill/…`) y cuál es el bundle. El runner comprueba, antes de ejecutar nada, que la prueba sea un archivo de la carpeta de pruebas de la receta: con la forma admitida, sin `..`, sin enlaces simbólicos en ningún tramo y con la extensión esperada. Los comandos salen de la receta, que vive en un archivo del host.
 
 Todos los procesos corren sin shell, con los argumentos en lista, en un grupo de procesos propio y con un **entorno mínimo**: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `DEVELOPER_DIR` (los que tenga el runner), `TMPDIR` dentro de la carpeta de trabajo y las variables de la receta. El token del runner y la dirección del plano de control **no** llegan al código del repo.
 
@@ -144,6 +153,35 @@ La prueba también puede salir de la salida de un paso anterior: `"test": { "ste
 
 Elige pruebas que **solo lean**. Una prueba que mueve dinero o cambia datos en el ambiente de pruebas lo hace igual cuando la lanza un flujo.
 
+## Grabar el branch del requerimiento (fase 21)
+
+Para grabar lo que escribió un agente, el flujo necesita dos cosas:
+
+1. Que **todo paso Agente que escribe antes de la Grabación** lleve `"bundle": true`. Al terminar, el agente genera el bundle de JavaScript de desarrollo para iOS en `/home/agent/bundle` (`main.jsbundle` y las imágenes con `--assets-dest`); el prompt se lo pide con el comando de React Native. Lo propio de la variante (por ejemplo `ENVFILE`, que lee la configuración de Metro del proyecto de referencia) lo tiene que saber el agente por su prompt de rol o por el proyecto. El agente necesita Node (la skill `preparar-node`) y la lista de red del proyecto con `nodejs.org` y el registro de paquetes. Si al terminar falta el bundle, o quedan cambios sin commit, el paso falla sin subir el branch.
+2. Una Grabación con `"source": "branch"`, y algo que decida qué hacer si no hay video.
+
+```json
+{ "key": "desarrollar", "type": "agent", "config": { "agent": "padre-desarrollo", "repoAccess": "write", "bundle": true }, "next": ["grabar"] },
+{ "key": "grabar", "type": "recording", "config": { "test": "movimientos/lista.yaml", "source": "branch" }, "next": ["decidir"] },
+{ "key": "decidir", "type": "condition", "config": { "step": "grabar", "field": "video", "branches": [{ "values": ["grabado"], "next": ["video"] }], "otherwise": ["sin-video"] } },
+{ "key": "video", "type": "delivery", "config": { "kind": "files", "step": "grabar", "text": "El video con el cambio." }, "next": ["branch"] },
+{ "key": "branch", "type": "delivery", "config": { "kind": "branch" } },
+{ "key": "sin-video", "type": "delivery", "config": { "kind": "branch", "text": "Sin video: el cambio toca lo nativo ({{grabar.cambiosNativos}})." } }
+```
+
+Cómo corre:
+
+1. La Grabación toma el bundle del último paso que escribió y terminó bien. El runner saca el branch base y el del requerimiento (como está en el remoto), y exige que el bundle sea del commit en que está el branch: si algo subió después, falla.
+2. Copia **solo la prueba** del branch a la misma ruta dentro del clon del base. Los subflujos que cite y el script de soporte son los del base.
+3. Compara la huella de lo nativo del branch con la del base.
+   - **Igual:** sirve el bundle en el puerto de Metro y corre la prueba. La app de depuración instalada lo carga como si fuera Metro. El log de la ejecución dice cuándo la app pidió el bundle y qué pidió que el servidor no tiene.
+   - **Distinta:** termina sin video con la lista de archivos. Con hilo, el flujo pregunta «Compilar en el host» o «Entregar sin video» (24 horas, o hasta 5 minutos antes de que venza el flujo; sin respuesta, sin video). Con «compilar», otra vuelta compila el branch con los comandos `install` y `build` de la receta, en el clon del branch, graba y vuelve a compilar el base. Sin hilo no se pregunta ni se compila.
+4. La salida del paso dice `video` (`grabado` o `sin-video`) y `cambiosNativos`.
+
+El servidor del bundle responde `/status` con `packager-status:running` y la carpeta de la app en `X-React-Native-Project-Root`, como Metro: así `react-native run-ios` (si la receta lo usa para compilar) no abre otro Metro. Si tu comando de compilar arranca su propio servidor por otro camino, agrégale la opción que lo evita (`--no-packager`).
+
+**Tiempos:** 10 minutos si no compila, 40 si compila el base, 80 si compila el branch y reinstala el base.
+
 ## Diagnóstico
 
 - El log de la ejecución de la grabación (Ejecuciones → la del paso) trae cada etapa y la salida de cada comando, con las credenciales tachadas.
@@ -151,3 +189,5 @@ Elige pruebas que **solo lean**. Una prueba que mueve dinero o cambia datos en e
 - «ya tiene un servidor»: hay algo escuchando en el puerto de Metro (`lsof -iTCP:8081 -sTCP:LISTEN`).
 - «no tiene receta de grabación»: el nombre del proyecto en la receta no coincide con el del panel, o el runner arrancó sin `RUNNER_RECORDING_RECIPES`.
 - Para forzar una recompilación, borra la entrada del proyecto en `<RUNNER_WORK_DIR>/recording/huellas.json`.
+- «el bundle de JavaScript es del commit…»: el branch recibió commits después del paso que generó el bundle (otro paso que escribe sin `bundle`, o un push a mano).
+- «la app pidió …, que el servidor del bundle no tiene»: la app pidió algo que Metro sabría servir y un bundle generado no trae. Si es una imagen, revisa que el agente haya usado `--assets-dest`.

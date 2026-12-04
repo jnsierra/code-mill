@@ -18,6 +18,11 @@ import {
 import { spawnProcess, type ProcessResult, type ProcessRunner } from '@code-mill/sandbox';
 
 export type JobProject = RunnerJob['project'];
+/** Lo que hace falta del proyecto para sacar una copia de un branch (grabaciones). */
+export type CheckoutProject = Pick<
+  JobProject,
+  'name' | 'repoUrl' | 'defaultBranch' | 'forbiddenBranches'
+>;
 
 /** Lo que el espejo necesita saber de un trabajo. */
 export type RepoJob = Pick<
@@ -131,8 +136,54 @@ export class RepoMirror implements RepoSource {
    * la carpeta basta para limpiarla. Devuelve el commit.
    */
   async checkoutBase(
-    project: Pick<JobProject, 'name' | 'repoUrl' | 'defaultBranch' | 'forbiddenBranches'>,
+    project: CheckoutProject,
     target: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const base = projectBranchSchema.parse(project.defaultBranch);
+    return this.checkoutRemote(
+      project,
+      base,
+      target,
+      `el branch base ${base} no está en el remoto`,
+      signal,
+    );
+  }
+
+  /**
+   * Como `checkoutBase`, pero con el branch del requerimiento (`code-mill/…`) tal como está en el
+   * remoto: lo que subió el último paso que escribió, nunca una referencia del sandbox. Es para
+   * una grabación del branch (fase 21), que de aquí solo toma la prueba, la huella de lo nativo
+   * y, si se autorizó en Slack, lo que hace falta para compilarlo. Devuelve el commit.
+   */
+  async checkoutBranch(
+    project: CheckoutProject,
+    workBranch: string,
+    target: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const base = projectBranchSchema.parse(project.defaultBranch);
+    const branch = workBranchSchema.parse(workBranch);
+    const problem = workBranchProblem(branch, {
+      defaultBranch: base,
+      forbiddenBranches: forbiddenBranchesSchema.parse(project.forbiddenBranches),
+    });
+    if (problem !== null) throw new Error(`branch del requerimiento inválido: ${problem}`);
+    return this.checkoutRemote(
+      project,
+      branch,
+      target,
+      `el branch ${branch} no está en el remoto: ningún paso subió commits`,
+      signal,
+    );
+  }
+
+  /** Clon local del espejo en `target`, con el commit de `origin/<branch>` suelto y sin hooks. */
+  private async checkoutRemote(
+    project: CheckoutProject,
+    branch: string,
+    target: string,
+    missing: string,
     signal?: AbortSignal,
   ): Promise<string> {
     if (!isAbsolute(target)) throw new Error(`carpeta de destino inválida: ${target}`);
@@ -152,9 +203,8 @@ export class RepoMirror implements RepoSource {
     const dir = this.dirFor(project);
     return this.enqueue(dir, async () => {
       await this.sync(job, dir);
-      const base = projectBranchSchema.parse(project.defaultBranch);
-      const sha = await this.resolve(dir, `refs/remotes/origin/${base}`, signal);
-      if (sha === null) throw new Error(`el branch base ${base} no está en el remoto`);
+      const sha = await this.resolve(dir, `refs/remotes/origin/${branch}`, signal);
+      if (sha === null) throw new Error(missing);
       // Clon local: los objetos se enlazan, no se copian. Sin checkout todavía.
       await this.git('clone', ['clone', '--quiet', '--no-checkout', '--', dir, target], signal);
       // Ningún hook del repo corre en el host al sacar los archivos.

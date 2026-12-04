@@ -105,8 +105,17 @@ export const runnerHeartbeatResponseSchema = z.object({
 export const RECORDING_LIMITS = {
   quickSeconds: 10 * 60,
   rebuildSeconds: 40 * 60,
+  /**
+   * Grabación del branch del requerimiento que compila su código nativo (con la autorización
+   * dada en Slack): compila el branch, graba y vuelve a instalar la app del branch base.
+   */
+  nativeBuildSeconds: 80 * 60,
   videoSeconds: 5 * 60,
 } as const;
+
+/** Tope de la lista de archivos nativos cambiados que informa una grabación, y de cada ruta. */
+export const MAX_NATIVE_CHANGES = 200;
+export const MAX_NATIVE_CHANGE_CHARS = 300;
 
 /** Lo que el runner puede reclamar: qué tipos de ejecución tiene libres ahora. */
 export const runnerClaimRequestSchema = z.object({
@@ -151,6 +160,12 @@ export const runnerJobSchema = z.object({
    */
   structuredOutput: z.boolean().default(false),
   /**
+   * `true`: el paso genera el bundle de JavaScript (fase 21). Al terminar bien el motor, el
+   * runner recoge `SANDBOX_BUNDLE_DIR`, comprueba que el repo no tenga cambios sin commit, lo
+   * empaqueta con el commit y lo sube como `BUNDLE_ARTIFACT_NAME`. Solo con `write`.
+   */
+  bundle: z.boolean().default(false),
+  /**
    * Archivos de pasos anteriores del mismo flujo que este paso recibe. El runner los descarga
    * (`GET /api/runner/runs/:id/input-files/:artifactId`) y los deja en
    * `SANDBOX_INPUTS_DIR/<step>/<name>`, fuera del repo.
@@ -189,12 +204,33 @@ export const runnerRecordingJobSchema = z.object({
   project: z.object({
     name: z.string(),
     repoUrl: z.string(),
-    /** Branch base: lo que se graba en la fase 20. */
+    /** Branch base: de él salen siempre los scripts de soporte y los subflujos de Maestro. */
     defaultBranch: z.string(),
     forbiddenBranches: z.array(z.string()),
   }),
   /** Ruta de la prueba, relativa a la carpeta de pruebas de la receta. */
   test: z.string(),
+  /**
+   * `base`: se graba el branch base (fase 20). `branch`: el branch del requerimiento (fase 21):
+   * del branch solo se toman el bundle generado en el sandbox, la prueba indicada y la huella de
+   * lo nativo.
+   */
+  source: z.enum(['base', 'branch']).default('base'),
+  /** Branch del requerimiento (`code-mill/…`). Solo con `source: branch`. */
+  workBranch: z.string().nullable().default(null),
+  /**
+   * El bundle que se sirve a la app, un artefacto del último paso que escribió. Se descarga por
+   * la misma ruta que los archivos entre pasos. Solo con `source: branch`.
+   */
+  bundle: z
+    .object({ artifactId: z.uuid(), step: z.string(), sizeBytes: z.number().int().min(0) })
+    .nullable()
+    .default(null),
+  /**
+   * Autorización para compilar en el host el código nativo del branch: la dio esta persona en
+   * Slack. `null`: si lo nativo cambió, no se compila y se informa la lista de archivos.
+   */
+  nativeBuild: z.object({ approvedBy: z.string() }).nullable().default(null),
   /** Tope total, por encima de los de `RECORDING_LIMITS`, que aplica el runner. */
   maxDurationSeconds: z.number().int(),
 });
@@ -225,6 +261,21 @@ export const runnerFinishRequestSchema = z.object({
    * interpreta y lo valida el plano de control.
    */
   output: z.string().max(MAX_STEP_OUTPUT_BYTES).optional(),
+  /**
+   * Solo de una grabación: si hubo video y los archivos nativos que el branch del requerimiento
+   * cambia respecto del base. `video: false` con la lista: lo nativo cambió y no se compiló.
+   */
+  recording: z
+    .object({
+      video: z.boolean(),
+      nativeChanges: z
+        .array(z.string().max(MAX_NATIVE_CHANGE_CHARS))
+        .max(MAX_NATIVE_CHANGES)
+        .default([]),
+      /** Hay más archivos cambiados que los de la lista. */
+      truncated: z.boolean().default(false),
+    })
+    .optional(),
 });
 export type RunnerFinishRequest = z.infer<typeof runnerFinishRequestSchema>;
 

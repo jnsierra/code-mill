@@ -207,6 +207,7 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
           }),
           writeBranch: step.config.repoAccess === 'write' ? `${WORK_BRANCH_PREFIX}<id>` : null,
           outputSchema: step.config.output ?? null,
+          bundle: step.config.repoAccess === 'write' && step.config.bundle === true,
         }),
         skills: skills.map((skill) => ({ name: skill.name, version: skill.version })),
         problems: [...checked.problems, ...flowExecutionProblems(definition)],

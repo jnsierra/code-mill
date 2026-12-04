@@ -10,7 +10,7 @@ import {
   type RunnerJob,
 } from '@code-mill/core';
 import { schema } from '@code-mill/db';
-import { asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { LightMyRequestResponse } from 'fastify';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from './app.js';
@@ -1400,26 +1400,6 @@ describe('lo que no se puede lanzar', () => {
     expect(response.json<{ error: string }>().error).toMatch(/está inactivo/);
   });
 
-  it('un flujo con lo que el motor todavía no ejecuta, nombrando el paso', async () => {
-    // La Grabación del branch del requerimiento llega con la fase 21.
-    const face = await faceAgentWith({
-      steps: [
-        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['grabar'] },
-        {
-          key: 'grabar',
-          type: 'recording',
-          config: { test: 'login/entrar.yaml', source: 'branch' },
-        },
-      ],
-    });
-    const response = await launchRaw(face.agentId);
-    expect(response.statusCode).toBe(409);
-    expect(response.json<{ error: string }>().error).toMatch(
-      /no se puede ejecutar\. Paso "grabar" \(config\.source\): Grabar el branch del requerimiento/,
-    );
-    expect(await ctx.database.db.select().from(flowRuns)).toEqual([]);
-  });
-
   it('un flujo cuyo agente se desactivó después de guardarlo', async () => {
     const name = `temporal-${(counter += 1)}`;
     const created = await admin.request({
@@ -2038,6 +2018,10 @@ describe('paso Grabación', () => {
         forbiddenBranches: [],
       },
       test: 'movimientos/lista.yaml',
+      source: 'base',
+      workBranch: null,
+      bundle: null,
+      nativeBuild: null,
       maxDurationSeconds: 45 * 60,
     });
     if (job === null) throw new Error('sin trabajo');
@@ -2216,6 +2200,195 @@ describe('paso Grabación', () => {
     expect((await detailOf(id)).flowRun).toMatchObject({
       status: 'failed',
       error: 'El paso "grabar" falló: La prueba no existe en la carpeta de pruebas: no/existe.yaml',
+    });
+  });
+
+  describe('del branch del requerimiento (fase 21)', () => {
+    /** Escribe y genera el bundle, graba su branch y entrega según haya video o no. */
+    const branchFlow = () => ({
+      steps: [
+        {
+          key: 'desarrollar',
+          type: 'agent',
+          config: { agent: 'constructor', repoAccess: 'write', bundle: true },
+          next: ['grabar'],
+        },
+        {
+          key: 'grabar',
+          type: 'recording',
+          config: { test: 'movimientos/lista.yaml', source: 'branch' },
+          next: ['decidir'],
+        },
+        {
+          key: 'decidir',
+          type: 'condition',
+          config: {
+            step: 'grabar',
+            field: 'video',
+            branches: [{ values: ['grabado'], next: ['video'] }],
+            otherwise: ['aviso'],
+          },
+        },
+        { key: 'video', type: 'delivery', config: { kind: 'files', step: 'grabar' } },
+        {
+          key: 'aviso',
+          type: 'delivery',
+          config: { kind: 'branch', text: 'Sin video: cambió {{grabar.cambiosNativos}}.' },
+        },
+      ],
+    });
+
+    /** El paso que escribe: deja el bundle (y otro archivo) y termina bien. */
+    async function develop(flowRunId: string, bundle = true): Promise<RunnerJob> {
+      const runner = await createRunner();
+      const job = await runner.claim();
+      if (job === null) throw new Error('sin trabajo');
+      expect(job).toMatchObject({ repoAccess: 'write', bundle: true });
+      expect(job.prompt).toContain('/home/agent/bundle/main.jsbundle');
+      await runner.call(`runs/${job.runId}/started`);
+      if (bundle) await upload(runner.token, job.runId, 'bundle-js.tar', 'paquete');
+      await upload(runner.token, job.runId, 'notas.md', 'notas');
+      await runner.call(`runs/${job.runId}/finish`, { status: 'succeeded' });
+      await advance();
+      return job;
+    }
+
+    it('solo JavaScript: el trabajo trae el branch y el bundle, que el runner descarga, y entrega el video', async () => {
+      const id = await launch(branchFlow());
+      await advance();
+      const writer = await develop(id);
+      const recorder = await createRecorder();
+      const job = await recorder.claimAny();
+      if (job?.kind !== 'recording') throw new Error('sin grabación');
+      const [bundle] = await ctx.database.db
+        .select()
+        .from(schema.runArtifacts)
+        .where(eq(schema.runArtifacts.name, 'bundle-js.tar'));
+      const [flowRun] = await ctx.database.db.select().from(flowRuns).where(eq(flowRuns.id, id));
+      expect(job).toMatchObject({
+        source: 'branch',
+        workBranch: flowRun?.branchName,
+        bundle: { artifactId: bundle?.id, step: 'desarrollar', sizeBytes: 7 },
+        nativeBuild: null,
+        maxDurationSeconds: 45 * 60,
+      });
+      expect((await runsOf(id)).at(-1)?.run).toMatchObject({
+        kind: 'recording',
+        repoAccess: 'read',
+        workBranch: flowRun?.branchName,
+      });
+      // El bundle le llega por la ruta de los archivos entre pasos; nada más de ese paso.
+      const download = await ctx.app.inject({
+        method: 'GET',
+        url: `/api/runner/runs/${job.runId}/input-files/${bundle?.id ?? ''}`,
+        headers: { authorization: `Bearer ${recorder.token}` },
+      });
+      expect(download.statusCode).toBe(200);
+      expect(download.body).toBe('paquete');
+      const [notes] = await ctx.database.db
+        .select()
+        .from(schema.runArtifacts)
+        .where(
+          and(
+            eq(schema.runArtifacts.runId, writer.runId),
+            eq(schema.runArtifacts.name, 'notas.md'),
+          ),
+        );
+      const other = await ctx.app.inject({
+        method: 'GET',
+        url: `/api/runner/runs/${job.runId}/input-files/${notes?.id ?? ''}`,
+        headers: { authorization: `Bearer ${recorder.token}` },
+      });
+      expect(other.statusCode).toBe(404);
+
+      await recorder.call(`runs/${job.runId}/started`);
+      await upload(recorder.token, job.runId, 'grabacion.mp4', 'video');
+      await recorder.call(`runs/${job.runId}/finish`, {
+        status: 'succeeded',
+        recording: { video: true, nativeChanges: [] },
+      });
+      await advance();
+      const detail = await detailOf(id);
+      expect(detail.flowRun.status).toBe('succeeded');
+      expect(stepOf(detail, 'grabar').output).toEqual({ video: 'grabado', cambiosNativos: [] });
+      expect(stepOf(detail, 'aviso').status).toBeNull();
+      // La entrega lleva el video, nunca el bundle.
+      expect(stepOf(detail, 'video').output).toMatchObject({
+        files: [expect.objectContaining({ name: 'grabacion.mp4' })],
+      });
+    });
+
+    it('lanzado desde el panel, si cambió lo nativo no pregunta ni compila: se entrega sin video', async () => {
+      const id = await launch(branchFlow());
+      await advance();
+      await develop(id);
+      const recorder = await createRecorder();
+      const job = await recorder.claimAny();
+      if (job === null) throw new Error('sin grabación');
+      await recorder.call(`runs/${job.runId}/started`);
+      await recorder.call(`runs/${job.runId}/finish`, {
+        status: 'succeeded',
+        recording: { video: false, nativeChanges: ['app/ios/Podfile.lock', 'app/<b>.swift'] },
+      });
+      await advance();
+      const detail = await detailOf(id);
+      expect(detail.flowRun.status).toBe('succeeded');
+      expect(stepOf(detail, 'grabar')).toMatchObject({
+        status: 'succeeded',
+        output: { video: 'sin-video', cambiosNativos: ['app/ios/Podfile.lock', 'app/<b>.swift'] },
+        reviewQuestion: null,
+      });
+      expect(stepOf(detail, 'video').status).toBeNull();
+      // El aviso lleva el branch y los archivos, como dato.
+      expect(stepOf(detail, 'aviso').output).toMatchObject({
+        kind: 'branch',
+        text: expect.stringMatching(
+          /^Sin video: cambió app\/ios\/Podfile\.lock, app\/&lt;b&gt;\.swift\.\n\nBranch: `code-mill\//,
+        ) as string,
+      });
+      // Nunca se encoló otra grabación.
+      expect((await runsOf(id)).map((item) => item.run.kind)).toEqual(['agent', 'recording']);
+      expect(
+        detail.events.some(
+          (event) =>
+            event.payload.reason ===
+            'cambió lo nativo y no hay un hilo donde preguntar: se entrega sin video',
+        ),
+      ).toBe(true);
+    });
+
+    it('si el último paso que escribió no dejó el bundle, falla sin encolar la grabación', async () => {
+      const id = await launch(branchFlow());
+      await advance();
+      await develop(id, false);
+      const detail = await detailOf(id);
+      expect(detail.flowRun.status).toBe('failed');
+      expect(stepOf(detail, 'grabar')).toMatchObject({ status: 'failed', runId: null });
+      expect(stepOf(detail, 'grabar').error).toMatch(
+        /"desarrollar", el último que escribió, no dejó el bundle de JavaScript \(bundle-js\.tar\)/,
+      );
+    });
+
+    it('el bundle no pasa a otros pasos ni a una entrega de archivos', async () => {
+      const id = await launch({
+        steps: [
+          {
+            key: 'desarrollar',
+            type: 'agent',
+            config: { agent: 'constructor', repoAccess: 'write', bundle: true },
+            next: ['entregar'],
+          },
+          { key: 'entregar', type: 'delivery', config: { kind: 'files', step: 'desarrollar' } },
+        ],
+      });
+      await advance();
+      await develop(id);
+      const detail = await detailOf(id);
+      expect(detail.flowRun.status).toBe('succeeded');
+      expect(stepOf(detail, 'entregar').output).toMatchObject({
+        files: [expect.objectContaining({ name: 'notas.md' })],
+      });
+      expect(JSON.stringify(stepOf(detail, 'entregar').output)).not.toContain('bundle-js.tar');
     });
   });
 });

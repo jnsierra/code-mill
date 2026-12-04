@@ -49,7 +49,7 @@ TypeScript se queda en 6.0.x: `typescript-eslint` todavía no soporta la 7. `pnp
 
 ## Reglas que el código debe respetar
 
-Las reglas 1 a 9 rigen hoy, desde la fase 12 también la 11 (push) y desde la fase 20 la 10 para el branch base. La 12 y los añadidos de la 0.1 a las anteriores están en la sección "Reglas" de `docs/arquitectura.md`; cada uno entra en vigor con la fase que lo implementa. Si una fase choca con una regla, no la relajes en silencio: dilo y propón cómo queda.
+Las reglas 1 a 9 rigen hoy, desde la fase 12 también la 11 (push) y la 10 desde la fase 20 (branch base) y la 21 (branch de un agente). La 12 y los añadidos de la 0.1 a las anteriores están en la sección "Reglas" de `docs/arquitectura.md`; cada uno entra en vigor con la fase que lo implementa. Si una fase choca con una regla, no la relajes en silencio: dilo y propón cómo queda.
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
@@ -60,7 +60,7 @@ Las reglas 1 a 9 rigen hoy, desde la fase 12 también la 11 (push) y desde la fa
 7. Los eventos de Slack se deduplican por `event_id` y se responde en el hilo de origen.
 8. Toda acción administrativa del panel queda en el registro de auditoría.
 9. Los motores corren con permisos omitidos (`--dangerously-skip-permissions` y equivalente en Codex) únicamente dentro del sandbox, nunca en el host.
-10. En el host solo corre código del repo durante un paso Grabación y en un runner con cupo de grabación: del branch base, lo que la receta necesite. Del plano de control solo llega el nombre de la prueba, que el runner valida.
+10. En el host solo corre código del repo durante un paso Grabación y en un runner con cupo de grabación: del branch base, lo que la receta necesite. Del branch de un agente, solo el bundle de JavaScript generado en su sandbox (servido como archivos, nunca Metro) y la prueba indicada; compilar su código nativo exige un "compilar" de un usuario permitido en Slack. Del plano de control solo llega el nombre de la prueba, que el runner valida.
 11. Solo el runner hace push, solo al branch `code-mill/…` de la ejecución, sin forzar y pasando las dos barreras. Nunca al branch base ni a los prohibidos. Las credenciales de git viven solo en el host del runner.
 
 ## Comandos
@@ -214,7 +214,7 @@ El push tiene dos barreras que no comparten código, y un cambio en una se repit
 
 ## Flujos
 
-Un flujo es un dato versionado, como un agente o una skill. Se lanza con un agente que lo tiene asignado: desde el panel o la API (`POST /api/flow-runs`) o mencionándolo en Slack. El motor ejecuta los pasos Agente, Condición, Pregunta, Revisión y Entrega (de texto, de branch y de archivos); la Grabación se guarda pero lanzar un flujo que la tenga responde 409.
+Un flujo es un dato versionado, como un agente o una skill. Se lanza con un agente que lo tiene asignado: desde el panel o la API (`POST /api/flow-runs`) o mencionándolo en Slack. El motor ejecuta los seis tipos de paso: Agente, Condición, Pregunta, Revisión, Grabación (del branch base o del branch del requerimiento) y Entrega (de texto, de branch y de archivos).
 
 La forma de la definición y `validateFlowDefinition` están en `packages/core/src/flows.ts`, y los usan igual el servidor y el panel: una regla nueva de validación va ahí, con su código en `FLOW_PROBLEM_CODES` y su prueba en `flows.test.ts`, no en una ruta ni en un componente. El validador devuelve todos los problemas, cada uno con el paso y el campo.
 
@@ -252,9 +252,11 @@ Con `RUNNER_DRIVER=fake` el motor simulado deja una `salida.json` de ejemplo (el
 
 ## Grabación
 
-Un paso Grabación es una ejecución `runs.kind = 'recording'`, sin agente (`agent_id` nulo), con su prueba en `runs.recording_test`; la crea `createRecordingRun` (`runs/service.ts`), nunca `createRun`. Solo la toma un runner que declaró `recordingCapacity` y la pide en `kinds` al reclamar; no cuenta para el tope de sandboxes. Mientras todo lo vivo de un flujo son grabaciones en cola, el flujo está en `waiting_emulator`. Fase 20: solo `source: 'base'`.
+Un paso Grabación es una ejecución `runs.kind = 'recording'`, sin agente (`agent_id` nulo), con su prueba en `runs.recording_test`; la crea `createRecordingRun` (`runs/service.ts`), nunca `createRun`. Solo la toma un runner que declaró `recordingCapacity` y la pide en `kinds` al reclamar; no cuenta para el tope de sandboxes. Mientras todo lo vivo de un flujo son grabaciones en cola, el flujo está en `waiting_emulator`.
 
 En el runner vive en `apps/runner/src/recording/`: la receta es un archivo del host (`RUNNER_RECORDING_RECIPES`, `recipe.ts`), no un dato de la base; el nombre de la prueba se valida en `test-file.ts` antes de ejecutar nada; el branch base lo saca `RepoMirror.checkoutBase`; los programas los corre `RecordingHost` con `spawnProcess` en grupo propio y con el entorno de `recordingBaseEnv`, nunca con el del runner (lleva su token). Toda grabación, termine como termine, detiene sus procesos, cierra la app y borra su carpeta antes de informar el final. Los valores del archivo de credenciales no salen en eventos ni artefactos; el video del ingreso (`excludeVideos`) no se sube nunca. Guía: `docs/grabacion.md`. Las pruebas usan `FakeRecordingHost`; con `RUNNER_DRIVER=fake` y `RUNNER_RECORDING=1` la grabación se simula.
+
+Grabación del branch del requerimiento (`source: 'branch'`, fase 21). Un paso Agente que escribe con `config.bundle` recibe en el prompt (`buildRunPrompt`, `bundle`) dónde dejar el bundle (`SANDBOX_BUNDLE_DIR`); `runJob` lo recoge antes del push, solo si el repo del sandbox está limpio y en su branch, lo empaqueta con el commit (`bundle-archive.ts`, un tar propio: no uses `tar` del sistema ni aceptes enlaces) y lo sube como `BUNDLE_ARTIFACT_NAME`, que no pasa a otros pasos ni a una Entrega. El motor elige el del último paso que escribió (`branchBundle`) y lo pone en `input.files` de la Grabación: le llega al runner por la ruta de siempre. El runner saca el branch con `RepoMirror.checkoutBranch`, compara el commit, copia solo la prueba al clon del base (`copyTestFromBranch`), compara la huella de los dos (`nativeChanges`) y sirve el bundle con `bundle-server.ts`: en el host no corre Metro ni nada del branch. Si lo nativo cambió y el trabajo no trae `nativeBuild`, termina sin video con la lista; el motor pregunta en el hilo (`startNativeQuestion`, fila `question` con la clave de la Grabación) y solo con "compilar" elegido por una persona (`via` botón o texto, con usuario) arranca otra vuelta que compila el branch y después reinstala el base. Sin hilo, o con "sin video", la Grabación termina con `video: 'sin-video'`: una Condición sobre ese campo decide cómo sigue el flujo.
 
 ## Ejecuciones en el panel
 

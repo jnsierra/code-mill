@@ -1,15 +1,24 @@
-import { lstat, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import { basename, join, resolve, sep } from 'node:path';
 import {
+  MAX_NATIVE_CHANGES,
+  MAX_NATIVE_CHANGE_CHARS,
   RECORDING_LIMITS,
   type RunnerFinishRequest,
   type RunnerRecordingJob,
 } from '@code-mill/core';
 import { MAX_ARTIFACT_BYTES } from '../artifacts.js';
+import {
+  BundleError,
+  MAX_BUNDLE_BYTES,
+  unpackBundle,
+  type UnpackedBundle,
+} from '../bundle-archive.js';
 import { RunNotOwnedError, type ControlPlane } from '../control-plane.js';
 import { EventSender } from '../event-sender.js';
 import { finishWithRetry, type RunningJob } from '../job.js';
-import { FingerprintStore, nativeFingerprint } from './fingerprint.js';
+import type { BundleServer } from './bundle-server.js';
+import { FingerprintStore, nativeChanges, nativeFingerprint } from './fingerprint.js';
 import type { BackgroundProcess, HostCommandOptions, RecordingHost } from './host.js';
 import {
   expandArgument,
@@ -18,7 +27,7 @@ import {
   type RecordingRecipe,
   type RecordingRecipes,
 } from './recipe.js';
-import { InvalidTestError, resolveTestFile } from './test-file.js';
+import { InvalidTestError, copyTestFromBranch, resolveTestFile } from './test-file.js';
 
 /*
  * Grabación en el host (regla 10): un paso Grabación corre en el Mac del runner una prueba de
@@ -52,6 +61,7 @@ export interface RecordingEnvironment {
   limits?: Partial<{
     quickMs: number;
     rebuildMs: number;
+    nativeBuildMs: number;
     videoSeconds: number;
     metroStartMs: number;
     maxVideoBytes: number;
@@ -141,6 +151,7 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
   const limits = {
     quickMs: RECORDING_LIMITS.quickSeconds * 1000,
     rebuildMs: RECORDING_LIMITS.rebuildSeconds * 1000,
+    nativeBuildMs: RECORDING_LIMITS.nativeBuildSeconds * 1000,
     videoSeconds: RECORDING_LIMITS.videoSeconds,
     metroStartMs: 120_000,
     maxVideoBytes: MAX_ARTIFACT_BYTES,
@@ -186,10 +197,15 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       Math.max(0, startedAt + totalMs - Date.now()),
     );
   };
-  const remainingMs = () =>
-    Math.max(1000, startedAt + (rebuilding ? limits.rebuildMs : limits.quickMs) - Date.now());
+  /** Compila lo nativo del branch del requerimiento, con autorización: su propio tope. */
+  let nativeBuilding = false;
+  const currentLimitMs = () =>
+    nativeBuilding ? limits.nativeBuildMs : rebuilding ? limits.rebuildMs : limits.quickMs;
+  const remainingMs = () => Math.max(1000, startedAt + currentLimitMs() - Date.now());
 
   const background: BackgroundProcess[] = [];
+  /** El servidor del bundle de una grabación del branch del requerimiento. */
+  let bundleServer: BundleServer | null = null;
   /**
    * Se pone justo antes de la primera orden al host. Antes de eso (prueba inválida, sin receta o
    * sin credenciales) no se ejecutó nada, y la limpieza tampoco ejecuta nada.
@@ -209,8 +225,10 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       );
     }
     secrets = found;
+    const fromBranch = job.source === 'branch';
 
-    // 1. El código del branch base, en una carpeta de trabajo propia.
+    // 1. El código del branch base, en una carpeta de trabajo propia. De él sale todo lo que
+    // corre en el host: el script de la prueba, sus subflujos y, si hace falta, la app.
     await rm(workDir, { recursive: true, force: true });
     await mkdir(workDir, { recursive: true });
     const repoDir = join(workDir, 'repo');
@@ -223,21 +241,67 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
     if (stopped() !== null) return stoppedResult();
     info(`branch base en ${commit.slice(0, 12)}`);
 
-    // 2. La prueba: un archivo de la carpeta de pruebas. Si no, nada se ejecuta.
-    const testPath = await resolveTestFile(
-      repoDir,
-      recipe.testsDir,
-      job.test,
-      recipe.testExtensions,
-    );
-    const appDir = resolve(repoDir, recipe.appDir);
-    const appInfo = await lstat(appDir).catch(() => null);
-    if (
-      appInfo?.isDirectory() !== true ||
-      (appDir !== repoDir && !appDir.startsWith(repoDir + sep))
-    ) {
-      throw new RecordingFailure(`El repo no tiene la carpeta de la app ${recipe.appDir}`);
+    // 1b. Con `source: branch`, el branch del requerimiento y el bundle que generó su agente.
+    // Del branch solo salen la prueba, la huella de lo nativo y el bundle, que se sirve como
+    // bytes; su código nativo solo se compila con la autorización dada en Slack.
+    let branchDir: string | null = null;
+    let bundle: UnpackedBundle | null = null;
+    if (fromBranch) {
+      if (job.workBranch === null || job.bundle === null) {
+        throw new RecordingFailure('La grabación del branch no dice qué branch ni qué bundle');
+      }
+      branchDir = join(workDir, 'branch');
+      info(`branch del requerimiento ${job.workBranch}`);
+      const branchCommit = await host.checkoutBranch(
+        job.project,
+        job.workBranch,
+        branchDir,
+        aborter.signal,
+      );
+      if (stopped() !== null) return stoppedResult();
+      info(`branch del requerimiento en ${branchCommit.slice(0, 12)}`);
+      const archive = await controlPlane.downloadInputFile(
+        job.runId,
+        job.bundle.artifactId,
+        MAX_BUNDLE_BYTES,
+      );
+      try {
+        bundle = await unpackBundle(archive, join(workDir, 'bundle'));
+      } catch (error) {
+        if (!(error instanceof BundleError)) throw error;
+        throw new RecordingFailure(`El bundle de JavaScript no se puede usar: ${error.message}`);
+      }
+      if (bundle.manifest.commit !== branchCommit) {
+        throw new RecordingFailure(
+          `El bundle de JavaScript es del commit ${bundle.manifest.commit.slice(0, 12)} y el branch ${job.workBranch} está en ${branchCommit.slice(0, 12)}: el branch cambió después de generarlo`,
+        );
+      }
+      info(
+        `bundle de JavaScript del paso "${job.bundle.step}": ${String(bundle.files.size)} archivos, commit ${bundle.manifest.commit.slice(0, 12)}`,
+      );
     }
+
+    // 2. La prueba: un archivo de la carpeta de pruebas. Si no, nada se ejecuta. Del branch del
+    // requerimiento se toma solo ella, copiada a la misma ruta dentro del base.
+    const testPath =
+      branchDir === null
+        ? await resolveTestFile(repoDir, recipe.testsDir, job.test, recipe.testExtensions)
+        : await copyTestFromBranch(
+            branchDir,
+            repoDir,
+            recipe.testsDir,
+            job.test,
+            recipe.testExtensions,
+          );
+    const appDirIn = async (root: string): Promise<string> => {
+      const dir = resolve(root, recipe.appDir);
+      const appInfo = await lstat(dir).catch(() => null);
+      if (appInfo?.isDirectory() !== true || (dir !== root && !dir.startsWith(root + sep))) {
+        throw new RecordingFailure(`El repo no tiene la carpeta de la app ${recipe.appDir}`);
+      }
+      return dir;
+    };
+    const appDir = await appDirIn(repoDir);
 
     const state = await controlPlane.started(job.runId);
     if (state.stop) stop('cancel');
@@ -259,13 +323,19 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
         Object.entries(recipe.env).map(([key, value]) => [key, expandArgument(value, values)]),
       ),
     };
+    /** Dónde corre un comando: la copia del base o, solo para compilarla, la del branch. */
+    interface Place {
+      repo: string;
+      app: string;
+    }
+    const base: Place = { repo: repoDir, app: appDir };
     /** Un programa con ruta es del repo y se busca en la carpeta de la app, sin salir del repo. */
-    const program = (argv: string[]): string[] => {
+    const program = (argv: string[], place: Place = base): string[] => {
       const [first, ...rest] = argv;
       if (first === undefined) throw new RecordingFailure('La receta tiene un comando vacío');
       if (!first.includes('/')) return argv;
-      const absolute = resolve(appDir, first);
-      if (!absolute.startsWith(repoDir + sep)) {
+      const absolute = resolve(place.app, first);
+      if (!absolute.startsWith(place.repo + sep)) {
         throw new RecordingFailure(`La receta nombra un programa fuera del repo: ${first}`);
       }
       return [absolute, ...rest];
@@ -309,6 +379,32 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
     const check = () => {
       if (stopped() !== null) throw new StoppedSignal();
     };
+    /** Instala dependencias y compila la app de una copia del repo, con los comandos de la receta. */
+    const compile = async (place: Place, label: string): Promise<void> => {
+      const placeValues = { ...values, repo: place.repo };
+      for (const command of recipe.install) {
+        const code = await host.run(
+          program(expandCommand(command, placeValues), place),
+          options(`instalar${label}`, { cwd: place.app, timeoutMs: remainingMs() }),
+        );
+        check();
+        if (code !== 0) {
+          throw new RecordingFailure(
+            `No se pudieron instalar las dependencias${label} (código ${String(code)})`,
+          );
+        }
+      }
+      for (const command of recipe.build) {
+        const code = await host.run(
+          program(expandCommand(command, placeValues), place),
+          options(`compilar${label}`, { cwd: place.app, timeoutMs: remainingMs() }),
+        );
+        check();
+        if (code !== 0) {
+          throw new RecordingFailure(`No se pudo compilar la app${label} (código ${String(code)})`);
+        }
+      }
+    };
 
     // 3. El simulador de la receta, encendido. Desde aquí se ejecutan cosas en el host.
     touchedHost = true;
@@ -320,12 +416,43 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       );
     }
 
-    // 4. Huella de lo nativo: ¿sirve la app instalada?
+    // 4. Huella de lo nativo: ¿sirve la app instalada? Con el branch del requerimiento, además,
+    // ¿cambia lo nativo respecto del base? Eso nunca se compara con la app instalada.
     const fingerprint = await nativeFingerprint(
       repoDir,
       recipe.fingerprint,
       recipe.fingerprintExclude,
     );
+    let changes: string[] = [];
+    if (branchDir !== null) {
+      changes = await nativeChanges(
+        repoDir,
+        branchDir,
+        recipe.fingerprint,
+        recipe.fingerprintExclude,
+      );
+      if (changes.length > 0 && job.nativeBuild === null) {
+        // Compilar código del agente en el host exige un sí en Slack (regla 10): aquí se para,
+        // sin instalar ni compilar nada, y el flujo pregunta.
+        info(
+          `el branch cambia lo nativo (${String(changes.length)} ${
+            changes.length === 1 ? 'archivo' : 'archivos'
+          }): no se compila sin autorización`,
+        );
+        for (const file of changes.slice(0, 30)) info(`  cambió ${file}`);
+        return {
+          status: 'succeeded',
+          recording: {
+            video: false,
+            nativeChanges: changes
+              .slice(0, MAX_NATIVE_CHANGES)
+              .map((file) => file.slice(0, MAX_NATIVE_CHANGE_CHARS)),
+            truncated: changes.length > MAX_NATIVE_CHANGES,
+          },
+        };
+      }
+    }
+    const nativeBuild = branchDir !== null && changes.length > 0 && job.nativeBuild !== null;
     const key = FingerprintStore.key(job.project.name, recipe.device, recipe.appId);
     const installed = await store.get(key);
     const container = await capture(
@@ -333,85 +460,134 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       'simulador',
     );
     check();
-    rebuilding = container.code !== 0 || installed !== fingerprint;
-    if (rebuilding) {
-      arm(limits.rebuildMs);
+    if (nativeBuild) {
+      rebuilding = true;
+      nativeBuilding = true;
+      arm(limits.nativeBuildMs);
       info(
-        container.code !== 0
-          ? 'la app no está instalada en el simulador: se compila'
-          : installed === null
-            ? 'no hay huella de la app instalada (primera grabación en este runner): se compila'
-            : 'cambió lo nativo desde la última compilación: se compila',
+        `el branch cambia lo nativo (${String(changes.length)} archivos) y ${job.nativeBuild?.approvedBy ?? ''} autorizó en Slack compilarlo en el host`,
       );
     } else {
-      info('lo nativo no cambió: solo se carga el JavaScript');
-    }
-
-    // 5. Dependencias.
-    for (const command of recipe.install) {
-      const code = await host.run(
-        program(expandCommand(command, values)),
-        options('instalar', { timeoutMs: remainingMs() }),
-      );
-      check();
-      if (code !== 0) {
-        throw new RecordingFailure(
-          `No se pudieron instalar las dependencias (código ${String(code)})`,
+      rebuilding = container.code !== 0 || installed !== fingerprint;
+      if (rebuilding) {
+        arm(limits.rebuildMs);
+        info(
+          container.code !== 0
+            ? 'la app no está instalada en el simulador: se compila el branch base'
+            : installed === null
+              ? 'no hay huella de la app instalada (primera grabación en este runner): se compila el branch base'
+              : 'cambió lo nativo del branch base desde la última compilación: se compila',
+        );
+      } else {
+        info(
+          branchDir === null
+            ? 'lo nativo no cambió: solo se carga el JavaScript'
+            : 'el branch no cambia lo nativo y la app instalada sirve: solo se carga su JavaScript',
         );
       }
     }
 
-    // 6. El servidor de JavaScript, en un puerto que nadie más use.
+    // 5. El servidor de JavaScript, en un puerto que nadie más use. Del branch base, Metro; del
+    // branch del requerimiento, el bundle de su sandbox, servido como archivos.
     const port = recipe.metro.port;
     if ((await host.probe(port)) !== null) {
       throw new RecordingFailure(
         `El puerto ${String(port)} ya tiene un servidor (¿un Metro abierto a mano?): deténlo antes de grabar`,
       );
     }
-    const metro = host.start(
-      program(expandCommand(recipe.metro.command, values)),
-      options('metro'),
-    );
-    background.push(metro);
-    const metroState = { exited: false };
-    void metro.done.then(() => {
-      metroState.exited = true;
-    });
-    const metroDeadline = Date.now() + limits.metroStartMs;
-    for (;;) {
-      check();
-      const status = await host.probe(port);
-      if (status?.includes('packager-status:running') === true) break;
-      if (metroState.exited)
-        throw new RecordingFailure('El servidor de JavaScript terminó al arrancar');
-      if (Date.now() > metroDeadline) {
+    if (bundle !== null) {
+      let asked = false;
+      let missing = 0;
+      try {
+        bundleServer = await host.serveBundle(bundle, port, (kind, path) => {
+          if (kind === 'bundle' && !asked) {
+            asked = true;
+            info('la app pidió el bundle de JavaScript');
+          } else if (kind === 'missing' && missing < 20) {
+            missing += 1;
+            info(`la app pidió ${path.slice(0, 200)}, que el servidor del bundle no tiene`);
+          }
+        });
+      } catch (error) {
         throw new RecordingFailure(
-          `El servidor de JavaScript no respondió en el puerto ${String(port)} a tiempo`,
+          `No se pudo servir el bundle en el puerto ${String(port)}: ${(error as Error).message}`,
         );
       }
-      await sleep(500, aborter.signal);
-    }
-    info(`servidor de JavaScript listo en el puerto ${String(port)}`);
-
-    // 7. Recompilar, solo si cambió la huella.
-    if (rebuilding) {
-      // La app instalada va a cambiar: hasta que la compilación termine bien, no se sabe cuál es.
-      await store.set(key, null);
-      for (const command of recipe.build) {
+      bundleServer.setProjectRoot(await projectRoot(appDir));
+      info(`bundle servido en el puerto ${String(port)} (sin Metro)`);
+    } else {
+      // Dependencias, para Metro y para compilar.
+      for (const command of recipe.install) {
         const code = await host.run(
           program(expandCommand(command, values)),
-          options('compilar', { timeoutMs: remainingMs() }),
+          options('instalar', { timeoutMs: remainingMs() }),
         );
         check();
         if (code !== 0) {
-          throw new RecordingFailure(`No se pudo compilar la app (código ${String(code)})`);
+          throw new RecordingFailure(
+            `No se pudieron instalar las dependencias (código ${String(code)})`,
+          );
+        }
+      }
+      const metro = host.start(
+        program(expandCommand(recipe.metro.command, values)),
+        options('metro'),
+      );
+      background.push(metro);
+      const metroState = { exited: false };
+      void metro.done.then(() => {
+        metroState.exited = true;
+      });
+      const metroDeadline = Date.now() + limits.metroStartMs;
+      for (;;) {
+        check();
+        const status = await host.probe(port);
+        if (status?.includes('packager-status:running') === true) break;
+        if (metroState.exited)
+          throw new RecordingFailure('El servidor de JavaScript terminó al arrancar');
+        if (Date.now() > metroDeadline) {
+          throw new RecordingFailure(
+            `El servidor de JavaScript no respondió en el puerto ${String(port)} a tiempo`,
+          );
+        }
+        await sleep(500, aborter.signal);
+      }
+      info(`servidor de JavaScript listo en el puerto ${String(port)}`);
+    }
+
+    // 6. Compilar. Lo nativo del branch, solo con la autorización; si no, el base, solo si la
+    // app instalada no es la suya.
+    if (nativeBuild && branchDir !== null) {
+      // La app instalada deja de ser la del base: hasta reinstalarla, no se sabe cuál es.
+      await store.set(key, null);
+      const branchApp: Place = { repo: branchDir, app: await appDirIn(branchDir) };
+      bundleServer?.setProjectRoot(await projectRoot(branchApp.app));
+      await compile(branchApp, ' del branch');
+      bundleServer?.setProjectRoot(await projectRoot(appDir));
+      info('app del branch del requerimiento compilada e instalada');
+    } else if (rebuilding) {
+      // La app instalada va a cambiar: hasta que la compilación termine bien, no se sabe cuál es.
+      await store.set(key, null);
+      if (bundle !== null) {
+        await compile(base, '');
+      } else {
+        // Con Metro las dependencias ya están instaladas.
+        for (const command of recipe.build) {
+          const code = await host.run(
+            program(expandCommand(command, values)),
+            options('compilar', { timeoutMs: remainingMs() }),
+          );
+          check();
+          if (code !== 0) {
+            throw new RecordingFailure(`No se pudo compilar la app (código ${String(code)})`);
+          }
         }
       }
       await store.set(key, fingerprint);
       info('app compilada e instalada');
     }
 
-    // 8. La prueba: el ingreso y la prueba, con su video.
+    // 7. La prueba: el ingreso y la prueba, con su video. Corre siempre en la copia del base.
     info(`corriendo la prueba ${job.test}`);
     const testCode = await host.run(
       program(expandCommand(recipe.test.command, { ...values, test: testPath })),
@@ -420,30 +596,73 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
     check();
     await stopApp(recipe.device, recipe.appId, processEnv, appDir);
 
-    // 9. Video y pantallazos.
-    const videoDir = expandArgument(recipe.test.videoDir, values);
-    const excluded = new Set(recipe.test.excludeVideos);
-    const videos = (await findVideos(videoDir))
-      .filter((video) => !excluded.has(basename(video.path)))
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    const failure =
-      testCode === 0 ? null : `La prueba ${job.test} falló (código ${String(testCode)})`;
-    const [video] = videos;
-    if (video === undefined) {
-      throw new RecordingFailure(failure ?? `La prueba ${job.test} no dejó video`);
+    try {
+      // 8. Video y pantallazos.
+      const videoDir = expandArgument(recipe.test.videoDir, values);
+      const excluded = new Set(recipe.test.excludeVideos);
+      const videos = (await findVideos(videoDir))
+        .filter((video) => !excluded.has(basename(video.path)))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      const failure =
+        testCode === 0 ? null : `La prueba ${job.test} falló (código ${String(testCode)})`;
+      const [video] = videos;
+      if (video === undefined) {
+        throw new RecordingFailure(failure ?? `La prueba ${job.test} no dejó video`);
+      }
+      if (videos.length > 1)
+        info(`la prueba dejó ${String(videos.length)} videos: se toma el último`);
+      const media = await prepareVideo(video.path, output, options, check);
+      const shots = await screenshots(media, output, recipe.screenshotEverySeconds, options, check);
+      await controlPlane.uploadArtifact(job.runId, 'grabacion.mp4', await readFile(media));
+      info(`artefacto: grabacion.mp4 (${String((await stat(media)).size)} bytes)`);
+      for (const shot of shots) {
+        await controlPlane.uploadArtifact(job.runId, basename(shot), await readFile(shot));
+      }
+      if (shots.length > 0) info(`artefactos: ${String(shots.length)} pantallazos`);
+      if (failure !== null) throw new RecordingFailure(failure);
+    } finally {
+      // 9. Tras compilar lo nativo del branch, se vuelve a instalar la app del base, haya
+      // pasado o no la prueba, para que la siguiente grabación parta de un estado conocido.
+      // Cancelada o vencida no: la huella guardada queda vacía y la siguiente compila.
+      if (nativeBuild && stopped() === null) await reinstallBase(compile, base, key, fingerprint);
     }
-    if (videos.length > 1)
-      info(`la prueba dejó ${String(videos.length)} videos: se toma el último`);
-    const media = await prepareVideo(video.path, output, options, check);
-    const shots = await screenshots(media, output, recipe.screenshotEverySeconds, options, check);
-    await controlPlane.uploadArtifact(job.runId, 'grabacion.mp4', await readFile(media));
-    info(`artefacto: grabacion.mp4 (${String((await stat(media)).size)} bytes)`);
-    for (const shot of shots) {
-      await controlPlane.uploadArtifact(job.runId, basename(shot), await readFile(shot));
+    return {
+      status: 'succeeded',
+      recording: {
+        video: true,
+        nativeChanges: nativeBuild ? changes.slice(0, MAX_NATIVE_CHANGES) : [],
+        truncated: nativeBuild && changes.length > MAX_NATIVE_CHANGES,
+      },
+    };
+  };
+
+  /** Vuelve a dejar la app del branch base en el simulador. Si no puede, la siguiente compila. */
+  const reinstallBase = async (
+    compile: (place: { repo: string; app: string }, label: string) => Promise<void>,
+    base: { repo: string; app: string },
+    key: string,
+    fingerprint: string,
+  ): Promise<void> => {
+    if (recipe === undefined) return;
+    info('reinstalando la app del branch base');
+    // Mientras tanto la app no carga el bundle del branch.
+    bundleServer?.setServing(false);
+    bundleServer?.setProjectRoot(await projectRoot(base.app));
+    try {
+      await compile(base, ' del branch base');
+      await stopApp(recipe.device, recipe.appId, env.baseEnv, base.app);
+      await store.set(key, fingerprint);
+      info('app del branch base reinstalada');
+    } catch (error) {
+      if (error instanceof StoppedSignal) throw error;
+      events.push('log', {
+        source: 'grabacion',
+        level: 'warn',
+        text: redact(
+          `no se pudo reinstalar la app del branch base (${(error as Error).message}): la siguiente grabación la compila`,
+        ),
+      });
     }
-    if (shots.length > 0) info(`artefactos: ${String(shots.length)} pantallazos`);
-    if (failure !== null) throw new RecordingFailure(failure);
-    return { status: 'succeeded' };
   };
 
   /** Recorta a 5 minutos y, si pesa más del tope, recomprime una vez. */
@@ -606,14 +825,21 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       ? {
           status: 'timed_out',
           error: `La grabación superó su tiempo máximo (${String(
-            Math.round((rebuilding ? limits.rebuildMs : limits.quickMs) / 60_000),
-          )} min ${rebuilding ? 'con' : 'sin'} recompilar)`,
+            Math.round(currentLimitMs() / 60_000),
+          )} min ${
+            nativeBuilding
+              ? 'compilando el branch y reinstalando el base'
+              : rebuilding
+                ? 'con recompilar'
+                : 'sin recompilar'
+          })`,
         }
       : { status: 'cancelled' };
 
   /** Limpieza garantizada: procesos, app y carpeta. */
   const cleanup = async (): Promise<void> => {
     await Promise.all(background.map((process) => process.stop().catch(() => 0)));
+    await bundleServer?.stop().catch(() => undefined);
     if (recipe !== undefined && touchedHost) {
       await stopApp(recipe.device, recipe.appId, env.baseEnv, '/');
       await killLeftovers(host, workDir);
@@ -677,6 +903,14 @@ class StoppedSignal extends Error {
     super('detenida');
     this.name = 'StoppedSignal';
   }
+}
+
+/**
+ * La carpeta de la app como la ve `react-native run-ios`: su `process.cwd()`, sin enlaces. La
+ * compara con la cabecera de `/status`; si no coincide, abriría otro Metro por su cuenta.
+ */
+async function projectRoot(dir: string): Promise<string> {
+  return realpath(dir).catch(() => dir);
 }
 
 /** Mata todo proceso del host que siga usando la carpeta de trabajo de una grabación. */
