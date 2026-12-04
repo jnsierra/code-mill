@@ -54,7 +54,8 @@ const ALL = [
   'Ajustes',
 ];
 const ADMIN_ONLY = ['Secretos', 'Usuarios', 'Ajustes'];
-const link = (label: string) => new RegExp(`<a[^>]*class="nav-link[^>]*>${label}</a>`);
+const link = (label: string) =>
+  new RegExp(`<a[^>]*class="nav-link[^>]*>(?:<svg.*?</svg>)?<span>${label}</span></a>`);
 
 describe('App', () => {
   it('mientras no se sabe si hay sesión no muestra ni el panel ni el formulario', () => {

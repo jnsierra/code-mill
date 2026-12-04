@@ -179,6 +179,18 @@ Los esquemas de ejecuciones, tablero y ajustes están en `packages/core/src/runs
 
 Tras cambiar algo del ciclo de una ejecución, prueba también cancelar **mientras el sandbox se prepara** y reiniciar `app` a mitad de una ejecución: los dos casos fallaron en su momento y solo se ven con un runner real.
 
+## Diseño del panel
+
+El sistema visual ("azul molino") vive en `apps/web/src/tokens.css`: colores, estados (`--st-*`), radios, espaciado y tamaños como variables CSS, en claro y oscuro. `styles.css` solo usa esas variables: no pongas colores sueltos en componentes ni en estilos nuevos.
+
+El tema va en `data-theme` de `<html>` (`light` o `dark`; sin atributo sigue al sistema). Lo maneja `useTheme` (`src/theme.ts`), que lo guarda en `localStorage` (`code-mill-theme`); un script en `index.html` lo aplica antes de pintar. Todo cambio visual se revisa en los dos temas.
+
+Las fuentes (IBM Plex Sans y Mono) se sirven desde el propio panel con `@fontsource`; el panel no carga nada de un CDN.
+
+Los iconos salen de `<Icon name>` (`src/icons.tsx`). El estado de una ejecución se pinta siempre con `StatusBadge` (`src/StatusBadge.tsx`): color, icono y texto, nunca solo color. Cargas y vacíos, con `Loading` y `Empty` (`src/Loading.tsx`).
+
+Las pruebas de `apps/web` corren en Node con `renderToString`, sin DOM: lo que dependa de `document` o `localStorage` se prueba con `vi.stubGlobal`.
+
 ## Slack
 
 Todo vive en `apps/server/src/slack/`. `handler.ts` decide qué hacer con un evento y `notifier.ts` publica los finales; los dos hablan con Slack solo por la interfaz `SlackApi`, y sus pruebas (`apps/server/src/slack.test.ts`) usan un Slack de mentira. `bolt.ts` es el único archivo que importa `@slack/bolt` y `@slack/web-api`. Las reglas de texto y el manifiesto están en `packages/core/src/slack.ts`.

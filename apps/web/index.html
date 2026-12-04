@@ -4,6 +4,15 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+    <script>
+      // Aplica el tema guardado antes de pintar, para que no parpadee. Ver src/theme.ts.
+      try {
+        var theme = localStorage.getItem('code-mill-theme');
+        if (theme === 'light' || theme === 'dark') {
+          document.documentElement.setAttribute('data-theme', theme);
+        }
+      } catch (error) {}
+    </script>
     <title>code-mill</title>
   </head>
   <body>

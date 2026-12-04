@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
 import { useCanAdminister } from '../session.js';
 import { Tabs } from '../Tabs.js';
+import { Loading } from '../Loading.js';
 import { Message } from './Message.js';
 
 const PROJECTS_KEY = ['projects'] as const;
@@ -49,7 +50,7 @@ function ProjectList() {
           </Link>
         )}
       </div>
-      {list.isPending && <p className="muted">Cargando proyectos…</p>}
+      {list.isPending && <Loading label="Cargando proyectos…" />}
       {list.isError && (
         <p className="notice error" role="alert">
           {errorMessage(list.error)}
@@ -285,7 +286,7 @@ function ProjectDetail() {
     onSuccess: refresh,
   });
 
-  if (detail.isPending) return <p className="muted">Cargando proyecto…</p>;
+  if (detail.isPending) return <Loading label="Cargando proyecto…" rows={4} />;
   if (detail.isError) {
     return <Message title="No se pudo abrir el proyecto">{errorMessage(detail.error)}</Message>;
   }

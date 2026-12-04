@@ -10,6 +10,7 @@ import {
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
+import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
 import { useCurrentUser } from '../session.js';
 
@@ -30,7 +31,7 @@ export function UsersPage() {
 
       <CreateUserForm />
 
-      {users.isPending && <p className="muted">Cargando usuarios…</p>}
+      {users.isPending && <Loading label="Cargando usuarios…" />}
       {users.isError && (
         <p className="notice error" role="alert">
           {errorMessage(users.error)}

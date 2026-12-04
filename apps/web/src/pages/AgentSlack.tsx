@@ -7,6 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
+import { Icon } from '../icons.js';
 
 const STATE_LABELS: Record<SlackConnection['state'], { label: string; badge: string }> = {
   not_configured: { label: 'sin tokens', badge: 'off' },
@@ -17,13 +18,30 @@ const STATE_LABELS: Record<SlackConnection['state'], { label: string; badge: str
   error: { label: 'error', badge: 'bad' },
 };
 
-/** Estado de la conexión del agente con Slack; se refresca solo. */
-export function SlackStatus({ agentId }: { agentId: string }) {
-  const status = useQuery({
+function useSlackStatus(agentId: string) {
+  return useQuery({
     queryKey: ['agents', agentId, 'slack'],
     queryFn: () => apiRequest(`/api/agents/${agentId}/slack`, { schema: agentSlackResponseSchema }),
     refetchInterval: 4000,
   });
+}
+
+/** Resumen de la conexión para la cabecera del agente. */
+export function SlackPill({ agentId }: { agentId: string }) {
+  const slack = useSlackStatus(agentId).data?.slack;
+  if (!slack) return null;
+  const view = STATE_LABELS[slack.state];
+  return (
+    <span className={`badge ${view.badge}`}>
+      <Icon name="slack" size={12} strokeWidth={2.4} />
+      Slack {view.label}
+    </span>
+  );
+}
+
+/** Estado de la conexión del agente con Slack; se refresca solo. */
+export function SlackStatus({ agentId }: { agentId: string }) {
+  const status = useSlackStatus(agentId);
   if (status.isError) {
     return (
       <p className="notice error" role="alert">

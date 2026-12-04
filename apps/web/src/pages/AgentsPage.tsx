@@ -19,11 +19,13 @@ import { useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
+import { Icon } from '../icons.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
 import { formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
-import { SlackAssistant, SlackStatus } from './AgentSlack.js';
+import { SlackAssistant, SlackPill, SlackStatus } from './AgentSlack.js';
 import { Tabs } from '../Tabs.js';
+import { Loading } from '../Loading.js';
 import { Message } from './Message.js';
 import { SECRETS_KEY } from './SecretsPage.js';
 import { DiffBlock } from './SkillsPage.js';
@@ -61,7 +63,7 @@ function AgentList() {
           </Link>
         )}
       </div>
-      {list.isPending && <p className="muted">Cargando agentes…</p>}
+      {list.isPending && <Loading label="Cargando agentes…" />}
       {list.isError && (
         <p className="notice error" role="alert">
           {errorMessage(list.error)}
@@ -151,6 +153,14 @@ function toInput(form: VersionForm): AgentVersionInput {
   };
 }
 
+/** Para saber si el formulario difiere de la versión vigente, sin depender del orden de las skills. */
+function fingerprint(form: VersionForm): string {
+  return JSON.stringify({
+    ...form,
+    skills: Object.entries(form.skills).sort(([a], [b]) => a.localeCompare(b)),
+  });
+}
+
 function VersionFields(props: {
   form: VersionForm;
   disabled: boolean;
@@ -168,19 +178,26 @@ function VersionFields(props: {
   return (
     <fieldset disabled={props.disabled} className="stack">
       <div className="grid-2">
-        <label>
-          Motor
-          <select
-            value={form.engine}
-            onChange={(event) => {
-              set('engine', event.target.value as Engine);
-            }}
-          >
+        <div className="stack-tight">
+          <span className="field-label" id="motor-label">
+            Motor
+          </span>
+          <div className="segmented" role="radiogroup" aria-labelledby="motor-label">
             {ENGINES.map((engine) => (
-              <option key={engine}>{engine}</option>
+              <button
+                key={engine}
+                type="button"
+                role="radio"
+                aria-checked={form.engine === engine}
+                onClick={() => {
+                  set('engine', engine);
+                }}
+              >
+                {engine}
+              </button>
             ))}
-          </select>
-        </label>
+          </div>
+        </div>
         <label>
           Modelo
           <input
@@ -220,7 +237,10 @@ function VersionFields(props: {
         </label>
       </div>
       <label>
-        Prompt de rol
+        <span className="field-head">
+          Prompt de rol
+          <span className="mono">{form.rolePrompt.length} caracteres</span>
+        </span>
         <textarea
           required
           className="mono editor"
@@ -233,8 +253,14 @@ function VersionFields(props: {
         />
       </label>
       <div className="stack">
-        <h2>Skills</h2>
-        {skills.isPending && <p className="muted">Cargando skills…</p>}
+        <div className="section-head">
+          <h2>Skills</h2>
+          <span className="muted">
+            {Object.keys(form.skills).length}{' '}
+            {Object.keys(form.skills).length === 1 ? 'asignada' : 'asignadas'}
+          </span>
+        </div>
+        {skills.isPending && <Loading label="Cargando skills…" />}
         {skills.data?.skills.length === 0 && <p className="muted">No hay skills creadas.</p>}
         <ul className="plain-list">
           {skills.data?.skills.map((skill) => {
@@ -384,7 +410,7 @@ function AgentDetail() {
     onSuccess: reload,
   });
 
-  if (detail.isPending) return <p className="muted">Cargando agente…</p>;
+  if (detail.isPending) return <Loading label="Cargando agente…" rows={4} />;
   if (detail.isError) {
     return <Message title="No se pudo abrir el agente">{errorMessage(detail.error)}</Message>;
   }
@@ -392,17 +418,20 @@ function AgentDetail() {
 
   return (
     <section className="stack">
-      <p>
-        <Link to="..">← Agentes</Link>
-      </p>
       <div>
-        <h1>
-          {agent.name} <span className="badge">v{current.version}</span>{' '}
-          <span className={`badge ${agent.active ? 'ok' : 'off'}`}>
-            {agent.active ? 'activo' : 'inactivo'}
+        <div className="agent-head">
+          <span className="agent-avatar" aria-hidden="true">
+            <Icon name="agentes" size={20} strokeWidth={1.8} />
           </span>
-        </h1>
-        <p className="muted">{agent.description}</p>
+          <h1>{agent.name}</h1>
+          <span className="badge outline mono">v{current.version}</span>
+          <span className="badge outline mono">{current.engine}</span>
+          <span className={`badge ${agent.active ? 'ok' : 'off'}`}>
+            {agent.active ? 'Activo' : 'Inactivo'}
+          </span>
+          <SlackPill agentId={id} />
+        </div>
+        {agent.description !== '' && <p className="muted">{agent.description}</p>}
       </div>
 
       <Tabs
@@ -413,7 +442,6 @@ function AgentDetail() {
             label: 'Configuración',
             content: (
               <>
-                {' '}
                 <VersionEditor
                   key={current.id}
                   agentId={id}
@@ -429,7 +457,6 @@ function AgentDetail() {
             label: 'Ajustes y Slack',
             content: (
               <>
-                {' '}
                 <AgentSettings
                   key={agent.updatedAt.toISOString()}
                   agent={agent}
@@ -445,7 +472,6 @@ function AgentDetail() {
             label: 'Vista previa',
             content: (
               <>
-                {' '}
                 <AgentPreview agentId={id} version={current.version} />
               </>
             ),
@@ -455,52 +481,43 @@ function AgentDetail() {
             label: 'Historial',
             content: (
               <>
-                {' '}
                 <div className="card stack">
-                  <h2>Historial</h2>
+                  <h2>Versiones</h2>
                   {restore.isError && (
                     <p className="notice error" role="alert">
                       {errorMessage(restore.error)}
                     </p>
                   )}
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Versión</th>
-                        <th>Fecha</th>
-                        <th>Autor</th>
-                        <th aria-label="Acciones" />
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {versions.map((version) => (
-                        <tr key={version.id}>
-                          <td>
-                            v{version.version}
-                            {version.version === current.version && (
-                              <span className="muted"> (vigente)</span>
-                            )}
-                          </td>
-                          <td>{formatDate(version.createdAt)}</td>
-                          <td>{version.createdByEmail ?? '—'}</td>
-                          <td className="actions">
-                            {canEdit && version.version !== current.version && (
-                              <button
-                                type="button"
-                                className="button quiet"
-                                disabled={restore.isPending}
-                                onClick={() => {
-                                  restore.mutate(version.version);
-                                }}
-                              >
-                                Restaurar
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                  <div>
+                    {versions.map((version) => {
+                      const isCurrent = version.version === current.version;
+                      return (
+                        <div
+                          key={version.id}
+                          className={`version-row${isCurrent ? ' current' : ''}`}
+                        >
+                          <span className="mono">v{version.version}</span>
+                          <div>
+                            {version.createdByEmail ?? '—'}
+                            <small>{formatDate(version.createdAt)}</small>
+                          </div>
+                          {isCurrent && <span className="badge live">Actual</span>}
+                          {canEdit && !isCurrent && (
+                            <button
+                              type="button"
+                              className="button small"
+                              disabled={restore.isPending}
+                              onClick={() => {
+                                restore.mutate(version.version);
+                              }}
+                            >
+                              Restaurar
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
                   {versions.length > 1 && <AgentCompare agentId={id} versions={versions} />}
                 </div>
               </>
@@ -528,29 +545,48 @@ function VersionEditor(props: {
       }),
     onSuccess: props.onSaved,
   });
+  const dirty = fingerprint(form) !== fingerprint(fromContent(props.current));
 
   return (
     <form
-      className="card stack"
+      className="stack"
       aria-label="Configuración del agente"
       onSubmit={(event) => {
         event.preventDefault();
         save.mutate();
       }}
     >
-      <h2>Configuración (versionada)</h2>
-      <VersionFields form={form} disabled={!props.canEdit} onChange={setForm} />
-      {props.canEdit && (
-        <div>
-          <button type="submit" className="button primary" disabled={save.isPending}>
-            {save.isPending ? 'Guardando…' : 'Guardar como versión nueva'}
-          </button>
-        </div>
-      )}
+      <div className="card stack">
+        <h2>Configuración (versionada)</h2>
+        <VersionFields form={form} disabled={!props.canEdit} onChange={setForm} />
+      </div>
       {save.isError && (
         <p className="notice error" role="alert">
           {errorMessage(save.error)}
         </p>
+      )}
+      {props.canEdit && dirty && (
+        <div className="savebar" role="status">
+          <span className="dot" />
+          <span>
+            <strong>Cambios sin guardar.</strong> Guardar crea la versión{' '}
+            <span className="mono">v{props.current.version + 1}</span>; las ejecuciones en curso
+            siguen con v{props.current.version}.
+          </span>
+          <button
+            type="button"
+            className="button"
+            disabled={save.isPending}
+            onClick={() => {
+              setForm(fromContent(props.current));
+            }}
+          >
+            Descartar
+          </button>
+          <button type="submit" className="button primary" disabled={save.isPending}>
+            {save.isPending ? 'Guardando…' : 'Guardar'}
+          </button>
+        </div>
       )}
     </form>
   );

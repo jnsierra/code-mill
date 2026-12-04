@@ -1,31 +1,35 @@
 import type { RunStatus, RunSummary } from '@code-mill/core';
 
 export const RUN_STATUS_LABELS: Record<RunStatus, string> = {
-  queued: 'en cola',
-  preparing: 'preparando',
-  running: 'en curso',
-  cancelling: 'cancelando',
-  succeeded: 'terminada',
-  failed: 'fallida',
-  cancelled: 'cancelada',
-  timed_out: 'tiempo agotado',
+  queued: 'En cola',
+  preparing: 'Preparando',
+  running: 'En curso',
+  cancelling: 'Cancelando',
+  succeeded: 'Terminada',
+  failed: 'Fallida',
+  cancelled: 'Cancelada',
+  timed_out: 'Tiempo agotado',
 };
 
-/** Clase de la insignia de cada estado. */
-export const RUN_STATUS_BADGES: Record<RunStatus, string> = {
-  queued: 'wait',
-  preparing: 'live',
-  running: 'live',
-  cancelling: 'wait',
-  succeeded: 'ok',
-  failed: 'bad',
-  cancelled: 'off',
-  timed_out: 'bad',
+/** Tonos de color del sistema visual (`--st-<tono>` en `tokens.css`). */
+export type StatusTone =
+  'queued' | 'preparing' | 'running' | 'done' | 'failed' | 'cancelled' | 'timeout';
+
+/** Tono de cada estado. `cancelling` es una espera: comparte tono con "en cola". */
+export const RUN_STATUS_TONES: Record<RunStatus, StatusTone> = {
+  queued: 'queued',
+  preparing: 'preparing',
+  running: 'running',
+  cancelling: 'queued',
+  succeeded: 'done',
+  failed: 'failed',
+  cancelled: 'cancelled',
+  timed_out: 'timeout',
 };
 
 export const ORIGIN_LABELS: Record<RunSummary['origin'], string> = {
   slack: 'Slack',
-  panel: 'panel',
+  panel: 'Panel',
   api: 'API',
 };
 
@@ -44,6 +48,24 @@ export function runDuration(run: RunSummary, now: number): string {
   const start = run.startedAt ?? run.claimedAt;
   if (!start) return '—';
   return formatDuration((run.finishedAt?.getTime() ?? now) - start.getTime());
+}
+
+/** `04:12`, `1:02:07`: tiempo transcurrido, para la línea de tiempo. */
+export function formatClock(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const hours = Math.floor(seconds / 3600);
+  const rest = `${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`;
+  return hours > 0 ? `${hours}:${rest}` : rest;
+}
+
+/** `hace 4 s`, `hace 6 min`, `hace 3 h`, `hace 2 d`. */
+export function formatAgo(date: Date, now: number): string {
+  const seconds = Math.max(0, Math.round((now - date.getTime()) / 1000));
+  if (seconds < 60) return `hace ${seconds} s`;
+  if (seconds < 3600) return `hace ${Math.floor(seconds / 60)} min`;
+  if (seconds < 86_400) return `hace ${Math.floor(seconds / 3600)} h`;
+  return `hace ${Math.floor(seconds / 86_400)} d`;
 }
 
 export function formatCost(costUsd: number | null): string {

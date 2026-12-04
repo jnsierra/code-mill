@@ -15,18 +15,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
+import { Icon, type IconName } from '../icons.js';
 import { formatBytes, formatDate } from '../lib/files.js';
 import { useRunStream, type StreamState } from '../lib/run-stream.js';
 import {
   ORIGIN_LABELS,
-  RUN_STATUS_BADGES,
   RUN_STATUS_LABELS,
   dayBoundary,
   excerpt,
+  formatClock,
   formatCost,
   runDuration,
 } from '../lib/runs.js';
+import { Empty, Loading } from '../Loading.js';
 import { useCanOperate } from '../session.js';
+import { StatusBadge } from '../StatusBadge.js';
 import { Message } from './Message.js';
 
 export const RUNS_KEY = ['runs'] as const;
@@ -40,10 +43,6 @@ export function RunsPage() {
       <Route path="*" element={<Message title="Página no encontrada">No existe.</Message>} />
     </Routes>
   );
-}
-
-export function StatusBadge({ status }: { status: RunStatus }) {
-  return <span className={`badge ${RUN_STATUS_BADGES[status]}`}>{RUN_STATUS_LABELS[status]}</span>;
 }
 
 /** La hora actual, refrescada cada segundo mientras `active`: para duraciones que avanzan. */
@@ -77,43 +76,71 @@ function useAgentsAndProjects() {
 
 const FILTERS = ['status', 'origin', 'agentId', 'projectId', 'desde', 'hasta'] as const;
 
-export function RunsTable({ runs, now }: { runs: RunSummary[]; now: number }) {
+const ORIGIN_ICONS: Record<RunSummary['origin'], IconName> = {
+  slack: 'slack',
+  panel: 'monitor',
+  api: 'code',
+};
+
+function Origin({ origin }: { origin: RunSummary['origin'] }) {
+  return (
+    <span className="with-icon-inline">
+      <Icon name={ORIGIN_ICONS[origin]} size={14} />
+      {ORIGIN_LABELS[origin]}
+    </span>
+  );
+}
+
+/** Tabla de ejecuciones. Toda la fila lleva al detalle. `compact` omite el pedido y la fecha. */
+export function RunsTable(props: {
+  runs: RunSummary[];
+  now: number;
+  compact?: boolean;
+  foot?: string;
+}) {
+  const { runs, now, compact = false, foot } = props;
   return (
     <div className="card table-card">
       <table>
         <thead>
           <tr>
-            <th>Estado</th>
-            <th>Instrucción</th>
             <th>Agente</th>
+            {!compact && <th>Pedido</th>}
             <th>Proyecto</th>
+            <th>Estado</th>
             <th>Origen</th>
-            <th>Creada</th>
-            <th>Duración</th>
-            <th>Costo</th>
+            <th className="num">Duración</th>
+            <th className="num">Costo</th>
+            {!compact && <th>Creada</th>}
           </tr>
         </thead>
         <tbody>
           {runs.map((run) => (
-            <tr key={run.id}>
+            <tr key={run.id} className="row-link">
+              <td>
+                <Link className="stretched" to={`/ejecuciones/${run.id}`}>
+                  {run.agentName}
+                </Link>
+                <span className="cell-sub">
+                  {run.id.slice(0, 8)} · v{run.agentVersion}
+                </span>
+              </td>
+              {!compact && <td className="wrap muted">{excerpt(run.instruction, 80)}</td>}
+              <td className="mono muted">{run.projectName}</td>
               <td>
                 <StatusBadge status={run.status} />
               </td>
-              <td className="wrap">
-                <Link to={`/ejecuciones/${run.id}`}>{excerpt(run.instruction)}</Link>
-              </td>
               <td>
-                {run.agentName} <span className="muted">v{run.agentVersion}</span>
+                <Origin origin={run.origin} />
               </td>
-              <td>{run.projectName}</td>
-              <td>{ORIGIN_LABELS[run.origin]}</td>
-              <td>{formatDate(run.createdAt)}</td>
-              <td>{runDuration(run, now)}</td>
-              <td>{formatCost(run.costUsd)}</td>
+              <td className="num muted">{runDuration(run, now)}</td>
+              <td className="num">{formatCost(run.costUsd)}</td>
+              {!compact && <td className="muted">{formatDate(run.createdAt)}</td>}
             </tr>
           ))}
         </tbody>
       </table>
+      {foot !== undefined && <p className="table-foot">{foot}</p>}
     </div>
   );
 }
@@ -145,6 +172,7 @@ function RunList() {
   const runs = list.data?.runs ?? [];
   const now = useNow(runs.some((run) => !isTerminalRunStatus(run.status)));
 
+  const filtered = FILTERS.some((name) => filters[name] !== '');
   const setFilter = (name: (typeof FILTERS)[number], value: string) => {
     const next = new URLSearchParams(params);
     if (value === '') next.delete(name);
@@ -159,12 +187,13 @@ function RunList() {
     <label>
       {label}
       <select
+        className={filters[name] === '' ? undefined : 'active'}
         value={filters[name]}
         onChange={(event) => {
           setFilter(name, event.target.value);
         }}
       >
-        <option value="">todos</option>
+        <option value="">Todos</option>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
@@ -183,6 +212,7 @@ function RunList() {
         </div>
         {canOperate && (
           <Link className="button primary" to="nueva">
+            <Icon name="plus" strokeWidth={2.2} />
             Nueva ejecución
           </Link>
         )}
@@ -219,6 +249,7 @@ function RunList() {
           Desde
           <input
             type="date"
+            className={filters.desde === '' ? undefined : 'active'}
             value={filters.desde}
             onChange={(event) => {
               setFilter('desde', event.target.value);
@@ -229,13 +260,14 @@ function RunList() {
           Hasta
           <input
             type="date"
+            className={filters.hasta === '' ? undefined : 'active'}
             value={filters.hasta}
             onChange={(event) => {
               setFilter('hasta', event.target.value);
             }}
           />
         </label>
-        {[...params.keys()].length > 0 && (
+        {filtered && (
           <button
             type="button"
             className="button quiet"
@@ -246,24 +278,33 @@ function RunList() {
             Quitar filtros
           </button>
         )}
+        <span className="auto-refresh">
+          <span className="dot pulse" />
+          Se actualiza solo
+        </span>
       </form>
 
-      {list.isPending && <p className="muted">Cargando ejecuciones…</p>}
+      {list.isPending && <Loading label="Cargando ejecuciones…" rows={5} />}
       {list.isError && (
         <p className="notice error" role="alert">
           {errorMessage(list.error)}
         </p>
       )}
       {list.data && runs.length === 0 && (
-        <p className="empty">
-          {[...params.keys()].length > 0
-            ? 'Ninguna ejecución coincide con los filtros.'
-            : 'Todavía no hay ejecuciones.'}
-        </p>
+        <Empty title="El molino está quieto">
+          {filtered ? 'Ninguna ejecución coincide con los filtros.' : 'Todavía no hay ejecuciones.'}
+        </Empty>
       )}
-      {runs.length > 0 && <RunsTable runs={runs} now={now} />}
-      {runs.length === 100 && (
-        <p className="muted">Se muestran las 100 más recientes; acota con los filtros.</p>
+      {runs.length > 0 && (
+        <RunsTable
+          runs={runs}
+          now={now}
+          foot={
+            runs.length === 100
+              ? 'Se muestran las 100 más recientes; acota con los filtros.'
+              : `${runs.length} ${runs.length === 1 ? 'ejecución' : 'ejecuciones'}${filtered ? ' con estos filtros' : ''} · más recientes primero`
+          }
+        />
       )}
     </section>
   );
@@ -304,9 +345,6 @@ function NewRun() {
   }
   return (
     <section className="stack">
-      <p>
-        <Link to="..">← Ejecuciones</Link>
-      </p>
       <h1>Nueva ejecución</h1>
       <form
         className="card stack"
@@ -383,12 +421,12 @@ function NewRun() {
 
 // ---------- Detalle ----------
 
-const STREAM_LABELS: Record<StreamState, string> = {
-  connecting: 'conectando…',
-  live: 'en vivo',
-  reconnecting: 'reconectando…',
-  ended: 'completo',
-  lost: 'sin conexión: recarga la página',
+const STREAM_SIGNALS: Record<StreamState, { label: string; icon: IconName | null }> = {
+  connecting: { label: 'Conectando…', icon: 'arc' },
+  live: { label: 'En vivo', icon: null },
+  reconnecting: { label: 'Reconectando…', icon: 'arc' },
+  ended: { label: 'Terminada · log completo', icon: 'check' },
+  lost: { label: 'Sin conexión: recarga la página', icon: 'x-circle' },
 };
 
 /** Con `key`, pasar de una ejecución a otra (al relanzar) monta el detalle de cero. */
@@ -426,39 +464,27 @@ function RunDetail({ id }: { id: string }) {
     },
   });
 
-  if (detail.isPending) return <p className="muted">Cargando ejecución…</p>;
+  if (detail.isPending) return <Loading label="Cargando ejecución…" rows={5} />;
   if (detail.isError || !run) {
     return <Message title="No se pudo abrir la ejecución">{errorMessage(detail.error)}</Message>;
   }
   const { skills, artifacts } = detail.data;
   const error = cancel.error ?? relaunch.error;
+  const signal = STREAM_SIGNALS[stream.state];
+  const working = run.status === 'running' && stream.state === 'live';
 
   return (
     <section className="stack">
-      <p>
-        <Link to="..">← Ejecuciones</Link>
-      </p>
-      <div className="page-head">
+      <div className="run-head">
+        <StatusBadge status={run.status} large />
         <div>
           <h1>
-            Ejecución <StatusBadge status={run.status} />
+            {run.agentName} <span>en</span> {run.projectName}
           </h1>
-          <p className="muted mono">{run.id}</p>
+          <span className="cell-sub">{run.id}</span>
         </div>
         {canOperate && (
           <div className="toolbar">
-            {!finished && (
-              <button
-                type="button"
-                className="button danger"
-                disabled={cancel.isPending || run.status === 'cancelling'}
-                onClick={() => {
-                  cancel.mutate();
-                }}
-              >
-                {run.status === 'cancelling' ? 'Cancelando…' : 'Cancelar'}
-              </button>
-            )}
             {finished && (
               <button
                 type="button"
@@ -468,7 +494,21 @@ function RunDetail({ id }: { id: string }) {
                   relaunch.mutate();
                 }}
               >
+                <Icon name="relaunch" size={15} />
                 Relanzar
+              </button>
+            )}
+            {!finished && (
+              <button
+                type="button"
+                className="button danger"
+                disabled={cancel.isPending || run.status === 'cancelling'}
+                onClick={() => {
+                  cancel.mutate();
+                }}
+              >
+                <Icon name="stop" size={15} />
+                {run.status === 'cancelling' ? 'Cancelando…' : 'Cancelar'}
               </button>
             )}
           </div>
@@ -480,95 +520,151 @@ function RunDetail({ id }: { id: string }) {
         </p>
       )}
       {run.error !== null && (
-        <p className="notice error" role="status">
-          {run.error}
+        <p className="notice error with-icon" role="status">
+          <Icon name="x-circle" size={18} />
+          <span>{run.error}</span>
         </p>
       )}
+
+      <div className="card fact-strip">
+        <div>
+          <div className="label-caps">Duración</div>
+          <div className="value">{runDuration(run, now)}</div>
+        </div>
+        <div>
+          <div className="label-caps">Costo</div>
+          <div className="value">{formatCost(run.costUsd)}</div>
+        </div>
+        <div>
+          <div className="label-caps">Origen</div>
+          <div className="value text">
+            {ORIGIN_LABELS[run.origin]}
+            {run.requestedByEmail !== null && (
+              <span className="muted"> · {run.requestedByEmail}</span>
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="label-caps">Creada</div>
+          <div className="value text">{formatDate(run.createdAt)}</div>
+        </div>
+      </div>
 
       <div className="card stack">
         <h2>Pedido</h2>
         <pre className="instruction">{run.instruction}</pre>
-        <dl className="facts">
-          <div>
-            <dt>Agente</dt>
-            <dd>
-              <Link to={`/agentes/${run.agentId}`}>{run.agentName}</Link> v{run.agentVersion}
-            </dd>
-          </div>
-          <div>
-            <dt>Motor</dt>
-            <dd className="mono">
-              {run.engine} · {run.model}
-            </dd>
-          </div>
-          <div>
-            <dt>Proyecto</dt>
-            <dd>{run.projectName}</dd>
-          </div>
-          <div>
-            <dt>Skills</dt>
-            <dd>
-              {skills.length === 0
-                ? 'ninguna'
-                : skills.map((skill) => `${skill.name} v${skill.version}`).join(', ')}
-            </dd>
-          </div>
-          <div>
-            <dt>Origen</dt>
-            <dd>
-              {ORIGIN_LABELS[run.origin]}
-              {run.requestedByEmail !== null && ` · ${run.requestedByEmail}`}
-            </dd>
-          </div>
-          <div>
-            <dt>Runner</dt>
-            <dd>
-              {run.runnerName ?? '—'}
-              {run.attempt > 1 && ` · intento ${run.attempt}`}
-            </dd>
-          </div>
-          <div>
-            <dt>Creada</dt>
-            <dd>{formatDate(run.createdAt)}</dd>
-          </div>
-          <div>
-            <dt>Duración</dt>
-            <dd>{runDuration(run, now)}</dd>
-          </div>
-          <div>
-            <dt>Costo</dt>
-            <dd>{formatCost(run.costUsd)}</dd>
-          </div>
-        </dl>
       </div>
 
-      {artifacts.length > 0 && (
-        <div className="card stack">
-          <h2>Artefactos</h2>
-          <ul className="plain-list">
-            {artifacts.map((artifact) => (
-              <li key={artifact.id}>
-                <a href={`/api/runs/${run.id}/artifacts/${artifact.id}`} download={artifact.name}>
-                  {artifact.name}
-                </a>
-                <span className="muted">{formatBytes(artifact.sizeBytes)}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <div className="run-grid">
+        <section className="card log" aria-label="Línea de tiempo">
+          <div className="log-head">
+            <h2>Línea de tiempo</h2>
+            <span className="mono">
+              {stream.events.length} {stream.events.length === 1 ? 'evento' : 'eventos'}
+            </span>
+            <span className={`signal ${stream.state}`} role="status" aria-label="Flujo">
+              {signal.icon === null ? (
+                <span className="dot pulse" />
+              ) : (
+                <Icon name={signal.icon} size={12} strokeWidth={3} spin={signal.icon === 'arc'} />
+              )}
+              {signal.label}
+            </span>
+          </div>
+          {stream.state === 'reconnecting' && (
+            <p className="log-banner">
+              Se perdió la conexión con el log. Reintentando; la ejecución sigue corriendo en el
+              runner.
+            </p>
+          )}
+          <Timeline
+            events={stream.events}
+            follow={!finished}
+            startedAt={run.createdAt}
+            working={working ? now : null}
+          />
+          {stream.events.length === 0 && stream.state !== 'ended' && (
+            <p className="log-empty">Esperando eventos…</p>
+          )}
+        </section>
 
-      <div className="card stack">
-        <div className="page-head">
-          <h2>Línea de tiempo</h2>
-          <span className={`badge ${stream.state === 'live' ? 'live' : 'off'}`} aria-label="Flujo">
-            {STREAM_LABELS[stream.state]}
-          </span>
-        </div>
-        <Timeline events={stream.events} follow={!finished} />
-        {stream.events.length === 0 && stream.state !== 'ended' && (
-          <p className="muted">Esperando eventos…</p>
-        )}
+        <aside>
+          <section className="card">
+            <h2>Archivos entregados</h2>
+            {artifacts.map((artifact) => (
+              <div key={artifact.id} className="artifact">
+                <Icon name="file" size={18} strokeWidth={1.8} />
+                <div>
+                  <div className="mono" title={artifact.name}>
+                    {artifact.name}
+                  </div>
+                  <small>{formatBytes(artifact.sizeBytes)}</small>
+                </div>
+                <a
+                  className="button icon-button"
+                  href={`/api/runs/${run.id}/artifacts/${artifact.id}`}
+                  download={artifact.name}
+                  aria-label={`Descargar ${artifact.name}`}
+                  title={`Descargar ${artifact.name}`}
+                >
+                  <Icon name="download" size={15} />
+                </a>
+              </div>
+            ))}
+            {artifacts.length === 0 && (
+              <small className="muted">
+                {finished
+                  ? 'Esta ejecución no dejó archivos.'
+                  : 'Los archivos aparecerán aquí cuando el agente termine.'}
+              </small>
+            )}
+          </section>
+          <section className="card">
+            <h2>Versiones usadas</h2>
+            <dl className="pairs">
+              <div>
+                <dt>Agente</dt>
+                <dd>
+                  <Link className="mono" to={`/agentes/${run.agentId}`}>
+                    {run.agentName} v{run.agentVersion}
+                  </Link>
+                </dd>
+              </div>
+              {skills.map((skill) => (
+                <div key={skill.name}>
+                  <dt>Skill</dt>
+                  <dd className="mono">
+                    {skill.name} v{skill.version}
+                  </dd>
+                </div>
+              ))}
+              {skills.length === 0 && (
+                <div>
+                  <dt>Skills</dt>
+                  <dd className="muted">ninguna</dd>
+                </div>
+              )}
+              <hr />
+              <div>
+                <dt>Motor</dt>
+                <dd className="mono">
+                  {run.engine} · {run.model}
+                </dd>
+              </div>
+              <div>
+                <dt>Proyecto</dt>
+                <dd className="mono">{run.projectName}</dd>
+              </div>
+              <div>
+                <dt>Runner</dt>
+                <dd className="mono">
+                  {run.runnerName ?? '—'}
+                  {run.attempt > 1 && ` · intento ${run.attempt}`}
+                </dd>
+              </div>
+            </dl>
+          </section>
+        </aside>
       </div>
     </section>
   );
@@ -610,7 +706,7 @@ function EventBody({ event }: { event: RunEventView }) {
       return (
         <details>
           <summary>
-            <span className="mono">{text(payload.name)}</span>{' '}
+            <strong>{text(payload.name)}</strong>{' '}
             <span className="muted">{excerpt(toolSummary(payload.input), 120)}</span>
           </summary>
           <pre className="event-text mono">{text(payload.input)}</pre>
@@ -651,18 +747,26 @@ function EventBody({ event }: { event: RunEventView }) {
   }
 }
 
-const EVENT_LABELS: Record<string, string> = {
-  status: 'estado',
-  log: 'log',
-  message: 'mensaje',
-  tool_use: 'herramienta',
-  tool_result: 'resultado',
-  result: 'respuesta',
-  error: 'error',
-  usage: 'uso',
+const EVENT_KINDS: Record<string, { label: string; icon: IconName; tone: string }> = {
+  status: { label: 'Sistema', icon: 'server', tone: '' },
+  log: { label: 'Log', icon: 'server', tone: '' },
+  message: { label: 'Mensaje', icon: 'message', tone: 'message' },
+  tool_use: { label: 'Herramienta', icon: 'tool', tone: 'tool' },
+  tool_result: { label: 'Salida', icon: 'code', tone: '' },
+  result: { label: 'Respuesta', icon: 'check', tone: 'result' },
+  error: { label: 'Error', icon: 'x-circle', tone: 'error' },
+  usage: { label: 'Uso', icon: 'clock', tone: '' },
 };
 
-export function Timeline({ events, follow }: { events: RunEventView[]; follow: boolean }) {
+export function Timeline(props: {
+  events: RunEventView[];
+  follow: boolean;
+  /** Las horas se muestran como tiempo transcurrido desde aquí. */
+  startedAt: Date;
+  /** Si el agente sigue trabajando, la hora actual: pinta la fila final con el cursor. */
+  working?: number | null;
+}) {
+  const { events, follow, startedAt, working = null } = props;
   const end = useRef<HTMLLIElement>(null);
   const count = events.length;
   useEffect(() => {
@@ -672,22 +776,46 @@ export function Timeline({ events, follow }: { events: RunEventView[]; follow: b
       window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 240;
     if (nearBottom) end.current?.scrollIntoView({ block: 'end' });
   }, [count, follow]);
+  const start = startedAt.getTime();
 
   return (
     <ol className="timeline" aria-label="Eventos">
-      {events.map((event) => (
-        <li key={event.seq} className={`event event-${event.type}`}>
-          <span className="event-meta">
-            <span className="muted">
-              {event.createdAt.toLocaleTimeString('es', { hour12: false })}
+      {events.map((event) => {
+        const kind = EVENT_KINDS[event.type] ?? {
+          label: event.type,
+          icon: 'server' as const,
+          tone: '',
+        };
+        return (
+          <li key={event.seq} className={`event event-${event.type}`}>
+            <span
+              className="event-time"
+              title={event.createdAt.toLocaleTimeString('es', { hour12: false })}
+            >
+              {formatClock(event.createdAt.getTime() - start)}
             </span>
-            <span className="event-kind">{EVENT_LABELS[event.type] ?? event.type}</span>
+            <span className={`event-kind ${kind.tone}`}>
+              <Icon name={kind.icon} size={12} strokeWidth={2.2} />
+              {kind.label}
+            </span>
+            <div className="event-body">
+              <EventBody event={event} />
+            </div>
+          </li>
+        );
+      })}
+      {working !== null && (
+        <li className="event working">
+          <span className="event-time">{formatClock(working - start)}</span>
+          <span>
+            <Icon name="mill" size={14} strokeWidth={2.2} spin />
+            El agente está trabajando
+            <span className="caret mono" aria-hidden="true">
+              ▍
+            </span>
           </span>
-          <div className="event-body">
-            <EventBody event={event} />
-          </div>
         </li>
-      ))}
+      )}
       <li ref={end} aria-hidden="true" />
     </ol>
   );

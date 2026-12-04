@@ -6,6 +6,7 @@ import {
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
 
 const SETTINGS_KEY = ['settings'] as const;
@@ -22,7 +23,7 @@ export function SettingsPage() {
         <h1>Ajustes</h1>
         <p className="muted">Valen para toda la fábrica. Cada cambio queda en la auditoría.</p>
       </div>
-      {settings.isPending && <p className="muted">Cargando ajustes…</p>}
+      {settings.isPending && <Loading label="Cargando ajustes…" />}
       {settings.isError && (
         <p className="notice error" role="alert">
           {errorMessage(settings.error)}

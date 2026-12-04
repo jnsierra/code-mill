@@ -5,6 +5,7 @@ import {
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
+import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
 import { formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
@@ -55,7 +56,7 @@ export function RunnersPage() {
           </button>
         </div>
       )}
-      {list.isPending && <p className="muted">Cargando runners…</p>}
+      {list.isPending && <Loading label="Cargando runners…" />}
       {list.isError && (
         <p className="notice error" role="alert">
           {errorMessage(list.error)}

@@ -17,6 +17,7 @@ import { diffLines, hasChanges } from '../lib/diff.js';
 import { fileToBase64, formatBytes, formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
 import { Tabs } from '../Tabs.js';
+import { Loading } from '../Loading.js';
 import { Message } from './Message.js';
 
 const SKILLS_KEY = ['skills'] as const;
@@ -104,7 +105,7 @@ function SkillList() {
           {errorMessage(importZip.error)}
         </p>
       )}
-      {list.isPending && <p className="muted">Cargando skills…</p>}
+      {list.isPending && <Loading label="Cargando skills…" />}
       {list.isError && (
         <p className="notice error" role="alert">
           {errorMessage(list.error)}
@@ -370,7 +371,7 @@ function SkillDetail() {
     },
   });
 
-  if (detail.isPending) return <p className="muted">Cargando skill…</p>;
+  if (detail.isPending) return <Loading label="Cargando skill…" rows={4} />;
   if (detail.isError) {
     return <Message title="No se pudo abrir la skill">{errorMessage(detail.error)}</Message>;
   }

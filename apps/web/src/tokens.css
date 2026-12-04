@@ -1,0 +1,184 @@
+/*
+ * Tokens del sistema visual ("azul molino"). El tema se fija con `data-theme` en <html>; sin
+ * ese atributo sigue a `prefers-color-scheme`. Ver `theme.ts`.
+ *
+ * El bloque oscuro aparece dos veces a propósito (tema elegido y tema del sistema): CSS no
+ * permite compartirlo entre un selector y una media query. Si cambias uno, cambia el otro.
+ */
+
+:root {
+  --font-ui: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --fs-display: 32px;
+  --lh-display: 40px;
+  --fs-title: 24px;
+  --lh-title: 32px;
+  --fs-section: 16px;
+  --lh-section: 24px;
+  --fs-body: 14px;
+  --lh-body: 20px;
+  --fs-small: 13px;
+  --lh-small: 18px;
+  --fs-label: 12px;
+  --lh-label: 16px;
+  --fs-mono: 13px;
+  --lh-mono: 20px;
+
+  --s-1: 4px;
+  --s-2: 8px;
+  --s-3: 12px;
+  --s-4: 16px;
+  --s-5: 20px;
+  --s-6: 24px;
+  --s-8: 32px;
+  --s-10: 40px;
+  --s-12: 48px;
+  --r-sm: 4px;
+  --r-md: 6px;
+  --r-lg: 10px;
+  --r-xl: 14px;
+  --r-pill: 999px;
+  --h-control: 36px;
+  --h-control-sm: 32px;
+  --h-row: 44px;
+  --w-sidebar: 232px;
+  --h-topbar: 56px;
+
+  color-scheme: light;
+  --bg: #f4f5f8;
+  --surface: #ffffff;
+  --surface-2: #eef0f5;
+  --sunk: #f9fafc;
+  --border: #dce0e8;
+  --border-strong: #c3c9d5;
+  --text: #141a2a;
+  --text-2: #4a5468;
+  --text-3: #5f6a7e;
+  --link: #2747d8;
+  --brand: #2747d8;
+  --brand-hover: #1e3ab8;
+  --brand-soft: #e6ebfd;
+  --brand-ink: #1a2f99;
+  --on-brand: #ffffff;
+  --focus: #2747d8;
+  --nav-bg: #101633;
+  --nav-2: #1c2556;
+  --nav-text: #b9c2e0;
+  --nav-accent: #8fa6ff;
+  --log-bg: #fafbfd;
+  --live: #1c7a45;
+  --sh-1: 0 1px 2px rgb(20 26 42 / 6%), 0 1px 3px rgb(20 26 42 / 8%);
+  --sh-2: 0 10px 30px rgb(20 26 42 / 12%);
+  --st-queued: #4a5468;
+  --st-queued-bg: #eef0f5;
+  --st-preparing: #6234b8;
+  --st-preparing-bg: #f1ebfc;
+  --st-running: #1a2f99;
+  --st-running-bg: #e3e9fd;
+  --st-done: #1c7a45;
+  --st-done-bg: #e3f4ea;
+  --st-failed: #b4232a;
+  --st-failed-bg: #fce8e8;
+  --st-cancelled: #535c6e;
+  --st-cancelled-bg: #eceef2;
+  --st-timeout: #9a4a00;
+  --st-timeout-bg: #fdf0dc;
+  --diff-add: #145c33;
+  --diff-add-bg: #e3f4ea;
+  --diff-del: #8a1b21;
+  --diff-del-bg: #fce8e8;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #0c1020;
+  --surface: #141a2e;
+  --surface-2: #1b2238;
+  --sunk: #0f1426;
+  --border: #262f48;
+  --border-strong: #36405e;
+  --text: #e7eaf3;
+  --text-2: #b0b8cc;
+  --text-3: #8b94ab;
+  --link: #8fa6ff;
+  --brand: #3d5cf0;
+  --brand-hover: #5470f5;
+  --brand-soft: #1c2654;
+  --brand-ink: #afc0ff;
+  --on-brand: #ffffff;
+  --focus: #8fa6ff;
+  --nav-bg: #080b17;
+  --nav-2: #161d3a;
+  --nav-text: #9aa4c4;
+  --nav-accent: #8fa6ff;
+  --log-bg: #0a0e1b;
+  --live: #6fd39a;
+  --sh-1: 0 1px 2px rgb(0 0 0 / 40%);
+  --sh-2: 0 12px 32px rgb(0 0 0 / 50%);
+  --st-queued: #b0b8cc;
+  --st-queued-bg: #1e2539;
+  --st-preparing: #c9b0ff;
+  --st-preparing-bg: #2a1f4a;
+  --st-running: #afc0ff;
+  --st-running-bg: #1c2654;
+  --st-done: #7cdca4;
+  --st-done-bg: #123022;
+  --st-failed: #ff9a9a;
+  --st-failed-bg: #3a1519;
+  --st-cancelled: #a3abbe;
+  --st-cancelled-bg: #1f2536;
+  --st-timeout: #f5b565;
+  --st-timeout-bg: #3a2610;
+  --diff-add: #7cdca4;
+  --diff-add-bg: #123022;
+  --diff-del: #ff9a9a;
+  --diff-del-bg: #3a1519;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    color-scheme: dark;
+    --bg: #0c1020;
+    --surface: #141a2e;
+    --surface-2: #1b2238;
+    --sunk: #0f1426;
+    --border: #262f48;
+    --border-strong: #36405e;
+    --text: #e7eaf3;
+    --text-2: #b0b8cc;
+    --text-3: #8b94ab;
+    --link: #8fa6ff;
+    --brand: #3d5cf0;
+    --brand-hover: #5470f5;
+    --brand-soft: #1c2654;
+    --brand-ink: #afc0ff;
+    --on-brand: #ffffff;
+    --focus: #8fa6ff;
+    --nav-bg: #080b17;
+    --nav-2: #161d3a;
+    --nav-text: #9aa4c4;
+    --nav-accent: #8fa6ff;
+    --log-bg: #0a0e1b;
+    --live: #6fd39a;
+    --sh-1: 0 1px 2px rgb(0 0 0 / 40%);
+    --sh-2: 0 12px 32px rgb(0 0 0 / 50%);
+    --st-queued: #b0b8cc;
+    --st-queued-bg: #1e2539;
+    --st-preparing: #c9b0ff;
+    --st-preparing-bg: #2a1f4a;
+    --st-running: #afc0ff;
+    --st-running-bg: #1c2654;
+    --st-done: #7cdca4;
+    --st-done-bg: #123022;
+    --st-failed: #ff9a9a;
+    --st-failed-bg: #3a1519;
+    --st-cancelled: #a3abbe;
+    --st-cancelled-bg: #1f2536;
+    --st-timeout: #f5b565;
+    --st-timeout-bg: #3a2610;
+    --diff-add: #7cdca4;
+    --diff-add-bg: #123022;
+    --diff-del: #ff9a9a;
+    --diff-del-bg: #3a1519;
+  }
+}
