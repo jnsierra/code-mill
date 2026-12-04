@@ -1,6 +1,8 @@
 import {
   FLOW_STEP_TYPE_LABELS,
   agentListResponseSchema,
+  flowExecutionProblems,
+  flowStepPreviewResponseSchema,
   flowDetailResponseSchema,
   flowListResponseSchema,
   flowSaveResponseSchema,
@@ -125,7 +127,9 @@ function FlowList() {
         )}
       </div>
       <p className="notice info block" role="note">
-        Los flujos todavía no se ejecutan: aquí se diseñan, se versionan y se asignan.
+        Un flujo corre cuando se lanza, desde "Nueva ejecución", un agente que lo tiene asignado.
+        Hoy se ejecutan los pasos Agente y Condición; desde Slack un agente con flujo todavía lanza
+        una ejecución suelta.
       </p>
       {list.isPending && <Loading label="Cargando flujos…" />}
       {list.isError && (
@@ -567,6 +571,17 @@ function FlowDetail() {
         </div>
       )}
 
+      {problems.length === 0 && flowExecutionProblems(current.definition).length > 0 && (
+        <div className="card stack">
+          <h2>Este flujo todavía no se puede ejecutar</h2>
+          <p className="muted">
+            La definición es válida y se puede guardar, pero usa pasos que el motor aún no corre.
+            Lanzarlo responde con este mismo aviso.
+          </p>
+          <ProblemList problems={flowExecutionProblems(current.definition)} />
+        </div>
+      )}
+
       <Tabs
         label="Secciones del flujo"
         tabs={[
@@ -592,6 +607,11 @@ function FlowDetail() {
                 )}
               </>
             ),
+          },
+          {
+            id: 'vista-previa',
+            label: 'Vista previa',
+            content: <StepPreview flowId={id} definition={current.definition} />,
           },
           {
             id: 'ajustes',
@@ -691,6 +711,77 @@ function FlowDetail() {
         ]}
       />
     </section>
+  );
+}
+
+/**
+ * Lo que recibiría el agente de un paso. El servidor lo arma con las mismas funciones que usa
+ * la ejecución; aquí solo se muestra.
+ */
+export function StepPreview(props: { flowId: string; definition: FlowDefinition }) {
+  const agentSteps = props.definition.steps.filter((step) => step.type === 'agent');
+  const [selected, setSelected] = useState('');
+  const key = selected || (agentSteps[0]?.key ?? '');
+  const preview = useQuery({
+    queryKey: [...FLOWS_KEY, props.flowId, 'preview', key],
+    queryFn: () =>
+      apiRequest(`/api/flows/${props.flowId}/steps/${key}/preview`, {
+        schema: flowStepPreviewResponseSchema,
+      }),
+    enabled: key !== '',
+  });
+
+  if (agentSteps.length === 0) {
+    return (
+      <div className="card stack">
+        <h2>Vista previa de un paso</h2>
+        <p className="muted">Este flujo no tiene pasos Agente.</p>
+      </div>
+    );
+  }
+  return (
+    <div className="card stack">
+      <h2>Vista previa de un paso</h2>
+      <p className="muted">
+        El prompt que recibiría el agente del paso si el flujo se lanzara ahora, con la versión
+        vigente de ese agente. En el lugar del pedido y de las salidas de otros pasos van unos de
+        ejemplo.
+      </p>
+      <label>
+        Paso
+        <select
+          value={key}
+          onChange={(event) => {
+            setSelected(event.target.value);
+          }}
+        >
+          {agentSteps.map((step) => (
+            <option key={step.key} value={step.key}>
+              {step.key}
+              {step.name !== '' && ` · ${step.name}`}
+            </option>
+          ))}
+        </select>
+      </label>
+      {preview.isPending && <Loading label="Armando la vista previa…" rows={3} />}
+      {preview.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(preview.error)}
+        </p>
+      )}
+      {preview.data && (
+        <>
+          <p className="muted">
+            Agente <span className="mono">{preview.data.agentName}</span> v
+            {preview.data.agentVersion} · {preview.data.engine} · {preview.data.model} ·{' '}
+            {preview.data.repoAccess === 'write' ? 'escribe en el branch' : 'solo lee'}
+            {preview.data.skills.length > 0 &&
+              ` · skills: ${preview.data.skills.map((skill) => `${skill.name} v${skill.version}`).join(', ')}`}
+          </p>
+          <pre className="instruction">{preview.data.prompt}</pre>
+        </>
+      )}
+    </div>
   );
 }
 

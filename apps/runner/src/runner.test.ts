@@ -1,10 +1,10 @@
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { RunnerJob } from '@code-mill/core';
+import { buildRunPrompt, type RunnerJob } from '@code-mill/core';
 import { FakeSandboxDriver, type FakeExecScript } from '@code-mill/sandbox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { fakeEngineScript } from './fake-engine.js';
+import { fakeEngineScript, outputSchemaInPrompt } from './fake-engine.js';
 import { runJob } from './job.js';
 import { NoRepo, type PushOutcome, type RepoJob, type RepoSource } from './repo-mirror.js';
 import { Runner } from './runner.js';
@@ -35,6 +35,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     prompt: 'Rol\n<pedido>\nhola; rm -rf /\n</pedido>',
     maxDurationSeconds: 60,
     maxTurns: 10,
+    structuredOutput: false,
     skills: [
       {
         name: 'explorar',
@@ -604,5 +605,213 @@ describe('el runner', () => {
     await until(() => runner.activeRunIds.length === 0);
     expect(await driver.list()).toEqual([]);
     expect(controlPlane.finished.size).toBe(0);
+  });
+});
+
+describe('salida estructurada de un paso de un flujo', () => {
+  const OUTPUT_DIR = 'home/agent/salida';
+  /** Un motor que, como haría un agente, deja `salida.json` antes de terminar. */
+  const writing =
+    (content: string | Buffer): FakeExecScript =>
+    async (context) => {
+      const dir = join(sandboxRoot, context.sandbox, OUTPUT_DIR);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'salida.json'), content);
+      return quickScript(context);
+    };
+  const outputJob = (overrides: Partial<RunnerJob> = {}) =>
+    makeJob({ structuredOutput: true, skills: [], ...overrides });
+
+  it('prepara la carpeta, recoge salida.json y lo envía tal cual al cerrar', async () => {
+    const text = '{ "tipo": "bug",\n  "resumen": "No paga" }\n';
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: writing(text) });
+    let prepared: readonly string[] = [];
+    const exec = driver.exec.bind(driver);
+    driver.exec = (name, argv, options) => {
+      if (argv[0] === 'mkdir') prepared = argv;
+      return exec(name, argv, options);
+    };
+    const job = outputJob();
+    await runJob(job, env(driver)).done;
+
+    expect(prepared).toEqual(['mkdir', '-p', '/home/agent/artifacts', '/home/agent/salida']);
+    expect(controlPlane.finished.get(job.runId)).toEqual({
+      status: 'succeeded',
+      costUsd: 0.25,
+      output: text,
+    });
+    expect(driver.calls).toEqual([
+      `create ${job.sandboxName}`,
+      `exec ${job.sandboxName} mkdir`,
+      `exec ${job.sandboxName} claude`,
+      `copyOut ${job.sandboxName} /home/agent/artifacts`,
+      `copyOut ${job.sandboxName} /home/agent/salida`,
+      `remove ${job.sandboxName}`,
+    ]);
+    // La salida no es un artefacto: no queda adjunta a la ejecución.
+    expect(controlPlane.artifacts).toEqual([]);
+    expect(await readdir(workDir)).toEqual([]);
+  });
+
+  it('una ejecución suelta no prepara ni recoge esa carpeta', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: writing('{}') });
+    const job = makeJob({ skills: [] });
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0.25 });
+    expect(driver.calls).not.toContain(`copyOut ${job.sandboxName} /home/agent/salida`);
+  });
+
+  it('si el agente no dejó el archivo, la ejecución falla', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
+    const job = outputJob();
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)).toEqual({
+      status: 'failed',
+      error: 'Salida estructurada inválida (salida.json): El agente no dejó el archivo.',
+      costUsd: 0.25,
+    });
+    expect(await driver.list()).toEqual([]);
+  });
+
+  it('un archivo de más de 256 KiB no se envía', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: writing(Buffer.alloc(256 * 1024 + 1, 'a')),
+    });
+    const job = outputJob();
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({
+      status: 'failed',
+      error: 'Salida estructurada inválida (salida.json): Pesa más de 256 KiB.',
+    });
+    expect(controlPlane.finished.get(job.runId)).not.toHaveProperty('output');
+  });
+
+  it('justo en el tope sí se envía', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: writing(Buffer.alloc(256 * 1024, 'a')),
+    });
+    const job = outputJob();
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)?.output).toHaveLength(256 * 1024);
+  });
+
+  it('un enlace simbólico en su lugar no se lee', async () => {
+    const secret = join(workDir, '..', `secreto-${String(Date.now())}.txt`);
+    await writeFile(secret, 'credenciales del host');
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: async (context) => {
+        const dir = join(sandboxRoot, context.sandbox, OUTPUT_DIR);
+        await mkdir(dir, { recursive: true });
+        await symlink(secret, join(dir, 'salida.json'));
+        return quickScript(context);
+      },
+    });
+    const job = outputJob();
+    try {
+      await runJob(job, env(driver)).done;
+    } finally {
+      await rm(secret, { force: true });
+    }
+
+    const finished = controlPlane.finished.get(job.runId);
+    expect(finished).toMatchObject({
+      status: 'failed',
+      error: 'Salida estructurada inválida (salida.json): No es un archivo normal.',
+    });
+    expect(JSON.stringify(finished)).not.toContain('credenciales');
+  });
+
+  it('un paso que escribe sube su branch después de recoger la salida', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: writing('{"ok":true}') });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = outputJob({ repoAccess: 'write', workBranch: 'code-mill/abc12345' });
+    await runJob(job, { ...env(driver), repos }).done;
+
+    expect(controlPlane.finished.get(job.runId)).toEqual({
+      status: 'succeeded',
+      costUsd: 0.25,
+      output: '{"ok":true}',
+    });
+    expect(driver.calls.slice(-3)).toEqual([
+      `copyOut ${job.sandboxName} /home/agent/salida`,
+      `deliver ${job.sandboxName}`,
+      `remove ${job.sandboxName}`,
+    ]);
+  });
+
+  it('sin salida, un paso que escribe no sube nada', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
+    const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+    const job = outputJob({ repoAccess: 'write', workBranch: 'code-mill/abc12345' });
+    await runJob(job, { ...env(driver), repos }).done;
+
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({ status: 'failed' });
+    expect(repos.delivered).toEqual([]);
+    expect(controlPlane.kinds(job.runId)).not.toContain('push');
+  });
+
+  it('si el motor falla no se recoge ninguna salida', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: () => Promise.resolve(2),
+    });
+    const job = outputJob();
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({ status: 'failed' });
+    expect(controlPlane.finished.get(job.runId)?.error).not.toMatch(/salida\.json/);
+    expect(driver.calls).not.toContain(`copyOut ${job.sandboxName} /home/agent/salida`);
+  });
+});
+
+describe('motor simulado', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      tipo: { type: 'string', enum: ['feature', 'bug'] },
+      puntos: { type: 'integer' },
+    },
+    required: ['tipo'],
+  };
+  const prompt = buildRunPrompt({
+    rolePrompt: 'Clasificas pedidos. Ejemplo de salida:\n{\n  "no": "es el esquema"\n}\n',
+    instruction: 'El botón no responde\n{\n  "type": "object"\n}\n',
+    outputSchema: schema,
+  });
+
+  it('encuentra en el prompt el esquema de la salida que se pide', () => {
+    expect(outputSchemaInPrompt(prompt)).toEqual(schema);
+    expect(outputSchemaInPrompt(buildRunPrompt({ rolePrompt: 'Rol.', instruction: 'hola' }))).toBe(
+      null,
+    );
+  });
+
+  it('deja una salida de ejemplo que cumple el esquema, y el runner la recoge', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      cleanOnRemove: true,
+      script: fakeEngineScript(0, sandboxRoot),
+    });
+    const job = makeJob({ structuredOutput: true, skills: [], prompt });
+    await runJob(job, env(driver)).done;
+
+    const finished = controlPlane.finished.get(job.runId);
+    expect(finished?.status).toBe('succeeded');
+    expect(JSON.parse(finished?.output ?? '')).toEqual({ tipo: 'feature', puntos: 0 });
+    // Al eliminar el sandbox simulado no queda nada suyo en el disco.
+    expect(await readdir(sandboxRoot)).toEqual([]);
+  });
+
+  it('sin carpeta de sandboxes se comporta como antes', async () => {
+    const driver = new FakeSandboxDriver({ script: fakeEngineScript(0) });
+    const job = makeJob({ skills: [], prompt });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0 });
   });
 });

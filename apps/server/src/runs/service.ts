@@ -3,9 +3,11 @@ import {
   DEFAULT_SETTINGS,
   MAX_RUN_ATTEMPTS,
   RUNNER_LOST_AFTER_SECONDS,
+  SANDBOX_OUTPUT_FILE,
   assertRunTransition,
   buildRunPrompt,
   isTerminalRunStatus,
+  parseFlowOutput,
   sandboxNameForRun,
   settingsSchema,
   shortIdOf,
@@ -25,6 +27,7 @@ import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
+import { loadStepOutputSchema } from '../flows/step-output.js';
 import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
@@ -57,6 +60,9 @@ const CLAIM_LOCK_ID = 727_003;
 
 /** Tiempo de gracia para que un runner empiece a informar una ejecución recién reclamada. */
 const UNREPORTED_GRACE_MS = 30_000;
+
+/** La conexión o una transacción abierta: dentro de una, `transaction` abre un punto de guardado. */
+export type Transactional = Pick<Db, 'transaction'>;
 
 async function lockRun(tx: DbOrTx, runId: string): Promise<Run> {
   const [run] = await tx.select().from(runs).where(eq(runs.id, runId)).for('update');
@@ -158,13 +164,21 @@ export interface NewRun {
    * que otra ejecución ya subió.
    */
   workBranch?: string;
+  /**
+   * Versión del agente y de sus skills ya resuelta. La usa un paso de un flujo, que corre con lo
+   * que quedó registrado al crear la ejecución del flujo. Sin este dato se toma la vigente.
+   */
+  resolved?: { agentVersionId: string; skillVersionIds: string[] };
+  /** Paso de la ejecución de flujo al que pertenece. Solo lo pone el motor de flujos. */
+  flowRunStepId?: string;
 }
 
 /**
  * Crea una ejecución en cola con la versión vigente del agente y de sus skills ya resueltas:
- * lo que se edite después no cambia lo que esta ejecución va a recibir.
+ * lo que se edite después no cambia lo que esta ejecución va a recibir. Un paso de un flujo
+ * trae la suya en `resolved`.
  */
-export async function createRun(db: Db, input: NewRun): Promise<Run> {
+export async function createRun(db: Transactional, input: NewRun): Promise<Run> {
   try {
     return await insertRun(db, input);
   } catch (error) {
@@ -180,7 +194,7 @@ export async function createRun(db: Db, input: NewRun): Promise<Run> {
   }
 }
 
-async function insertRun(db: Db, input: NewRun): Promise<Run> {
+async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
   return db.transaction(async (tx) => {
     const [agent] = await tx.select().from(agents).where(eq(agents.id, input.agentId));
     if (!agent) throw new HttpError(400, 'invalid_request', 'El agente no existe');
@@ -192,9 +206,32 @@ async function insertRun(db: Db, input: NewRun): Promise<Run> {
       throw new HttpError(409, 'conflict', `El proyecto ${project.name} está inactivo`);
     }
 
-    const version = await latestAgentVersion(tx, agent.id);
-    if (!version) throw new Error(`el agente ${agent.id} no tiene versiones`);
-    const resolved = await resolveAgentSkills(tx, version.id);
+    let version: typeof agentVersions.$inferSelect | undefined;
+    let skillVersionIds: string[];
+    if (input.resolved === undefined) {
+      version = await latestAgentVersion(tx, agent.id);
+      if (!version) throw new Error(`el agente ${agent.id} no tiene versiones`);
+      const resolved = await resolveAgentSkills(tx, version.id);
+      skillVersionIds = resolved.map((skill) => skill.skillVersionId);
+    } else {
+      [version] = await tx
+        .select()
+        .from(agentVersions)
+        .where(
+          and(
+            eq(agentVersions.id, input.resolved.agentVersionId),
+            eq(agentVersions.agentId, agent.id),
+          ),
+        );
+      if (!version) {
+        throw new HttpError(
+          400,
+          'invalid_request',
+          `La versión registrada del agente ${agent.name} no existe`,
+        );
+      }
+      skillVersionIds = input.resolved.skillVersionIds;
+    }
 
     // El id se genera aquí porque el branch de una ejecución que escribe sale de él.
     const id = randomUUID();
@@ -221,6 +258,7 @@ async function insertRun(db: Db, input: NewRun): Promise<Run> {
         origin: input.origin,
         instruction: input.instruction,
         requestedByUserId: input.requestedByUserId,
+        flowRunStepId: input.flowRunStepId ?? null,
         ...(input.slack === undefined
           ? {}
           : {
@@ -231,10 +269,10 @@ async function insertRun(db: Db, input: NewRun): Promise<Run> {
       })
       .returning();
     if (!run) throw new Error('no se pudo crear la ejecución');
-    if (resolved.length > 0) {
+    if (skillVersionIds.length > 0) {
       await tx
         .insert(runSkills)
-        .values(resolved.map((skill) => ({ runId: run.id, skillVersionId: skill.skillVersionId })));
+        .values(skillVersionIds.map((skillVersionId) => ({ runId: run.id, skillVersionId })));
     }
     await appendEvents(tx, run.id, [{ type: 'status', payload: { status: 'queued' } }]);
     await recordAudit(tx, {
@@ -249,6 +287,7 @@ async function insertRun(db: Db, input: NewRun): Promise<Run> {
         origin: input.origin,
         ...(workBranch === null ? {} : { repoAccess, workBranch }),
         ...(input.relaunchOf === undefined ? {} : { relaunchOf: input.relaunchOf }),
+        ...(input.flowRunStepId === undefined ? {} : { flowRunStep: input.flowRunStepId }),
         ...(input.slack === undefined
           ? {}
           : { slackChannel: input.slack.channelId, slackUser: input.slack.userId }),
@@ -260,9 +299,10 @@ async function insertRun(db: Db, input: NewRun): Promise<Run> {
 
 /** Pide cancelar. En cola se cancela ya; con runner, queda en `cancelling` hasta que él confirme. */
 export async function requestCancel(
-  db: Db,
+  db: Transactional,
   runId: string,
   actorUserId: string | null,
+  reason = 'cancelada por un usuario',
 ): Promise<Run> {
   return db.transaction(async (tx) => {
     const run = await lockRun(tx, runId);
@@ -270,13 +310,7 @@ export async function requestCancel(
       throw new HttpError(409, 'conflict', 'La ejecución ya terminó');
     }
     if (run.status !== 'cancelling') {
-      await transition(
-        tx,
-        run,
-        run.status === 'queued' ? 'cancelled' : 'cancelling',
-        {},
-        'cancelada por un usuario',
-      );
+      await transition(tx, run, run.status === 'queued' ? 'cancelled' : 'cancelling', {}, reason);
       await recordAudit(tx, {
         actorUserId,
         action: 'run.cancel',
@@ -299,6 +333,9 @@ async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
     .innerJoin(projects, eq(projects.id, run.projectId))
     .where(eq(agentVersions.id, run.agentVersionId));
   if (!row) throw new Error(`la ejecución ${run.id} apunta a datos que no existen`);
+  // Un paso de un flujo puede declarar una salida estructurada: el prompt le dice dónde dejarla.
+  const outputSchema =
+    run.flowRunStepId === null ? null : await loadStepOutputSchema(tx, run.flowRunStepId);
 
   const versions = await tx
     .select({
@@ -359,9 +396,11 @@ async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
       rolePrompt: row.version.rolePrompt,
       instruction: run.instruction,
       writeBranch: run.repoAccess === 'write' ? run.workBranch : null,
+      outputSchema,
     }),
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
+    structuredOutput: outputSchema !== null,
     skills: jobSkills,
   };
 }
@@ -502,7 +541,25 @@ export async function finishRun(
       final = 'failed';
       error = error ?? `El runner informó "${result.status}" con la ejecución en ${run.status}`;
     }
+    // Un paso de un flujo que declara una salida solo termina bien si la dejó y es válida.
+    let output: Record<string, unknown> | null = null;
+    if (final === 'succeeded' && run.flowRunStepId !== null) {
+      const outputSchema = await loadStepOutputSchema(tx, run.flowRunStepId);
+      if (outputSchema !== null) {
+        const checked =
+          result.output === undefined
+            ? { ok: false as const, problems: ['El agente no dejó el archivo.'] }
+            : parseFlowOutput(outputSchema, result.output);
+        if (checked.ok) {
+          output = checked.output;
+        } else {
+          final = 'failed';
+          error = `Salida estructurada inválida (${SANDBOX_OUTPUT_FILE}): ${checked.problems.join(' ')}`;
+        }
+      }
+    }
     await transition(tx, run, final, {
+      output,
       error: final === 'succeeded' || final === 'cancelled' ? null : error,
       ...(result.costUsd === undefined ? {} : { costUsd: result.costUsd }),
     });

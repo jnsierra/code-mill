@@ -1,5 +1,11 @@
-import type { RunStatus } from '@code-mill/core';
+import type { FlowRunStatus, FlowStepStatus, RunStatus } from '@code-mill/core';
 import { Icon, type IconName } from './icons.js';
+import {
+  FLOW_RUN_STATUS_LABELS,
+  FLOW_RUN_STATUS_TONES,
+  FLOW_STEP_STATUS_LABELS,
+  FLOW_STEP_STATUS_TONES,
+} from './lib/flow-runs.js';
 import { RUN_STATUS_LABELS, RUN_STATUS_TONES, type StatusTone } from './lib/runs.js';
 
 const TONE_ICONS: Record<StatusTone, IconName> = {
@@ -35,6 +41,25 @@ export function StatusBadge({ status, large = false }: { status: RunStatus; larg
   return (
     <Pill tone={tone} spin={status === 'running'} large={large}>
       {RUN_STATUS_LABELS[status]}
+    </Pill>
+  );
+}
+
+/** Estado de una ejecución de flujo. */
+export function FlowStatusBadge(props: { status: FlowRunStatus; large?: boolean }) {
+  const { status, large = false } = props;
+  return (
+    <Pill tone={FLOW_RUN_STATUS_TONES[status]} spin={status === 'running'} large={large}>
+      {FLOW_RUN_STATUS_LABELS[status]}
+    </Pill>
+  );
+}
+
+/** Estado de un paso dentro de una ejecución de flujo. */
+export function StepStatusBadge({ status }: { status: FlowStepStatus }) {
+  return (
+    <Pill tone={FLOW_STEP_STATUS_TONES[status]} spin={status === 'running'}>
+      {FLOW_STEP_STATUS_LABELS[status]}
     </Pill>
   );
 }

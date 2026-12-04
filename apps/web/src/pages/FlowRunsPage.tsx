@@ -1,0 +1,434 @@
+import {
+  FLOW_STEP_TYPE_LABELS,
+  conditionStepOutputSchema,
+  flowRunDetailResponseSchema,
+  flowRunListResponseSchema,
+  flowRunResponseSchema,
+  flowStepStatusSchema,
+  flowRunStatusSchema,
+  isTerminalFlowRunStatus,
+  type FlowRunEventView,
+  type FlowRunStepView,
+  type FlowRunSummary,
+} from '@code-mill/core';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useParams } from 'react-router';
+import { apiRequest, errorMessage } from '../api.js';
+import { CopyButton } from '../CopyButton.js';
+import { Icon } from '../icons.js';
+import { formatDate } from '../lib/files.js';
+import { flowRunDuration, idleStepLabel } from '../lib/flow-runs.js';
+import { ORIGIN_LABELS, excerpt, formatClock, formatCost, formatDuration } from '../lib/runs.js';
+import { Empty, Loading } from '../Loading.js';
+import { useCanOperate } from '../session.js';
+import { FlowStatusBadge, Pill, StepStatusBadge } from '../StatusBadge.js';
+import { Message } from './Message.js';
+import { useNow } from './RunsPage.js';
+
+export const FLOW_RUNS_KEY = ['flow-runs'] as const;
+
+// ---------- Lista ----------
+
+export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; now: number }) {
+  return (
+    <div className="card table-card">
+      <table aria-label="Ejecuciones de flujo">
+        <thead>
+          <tr>
+            <th>Flujo</th>
+            <th>Pedido</th>
+            <th>Agente</th>
+            <th>Proyecto</th>
+            <th>Estado</th>
+            <th className="num">Duración</th>
+            <th className="num">Costo</th>
+            <th>Creada</th>
+          </tr>
+        </thead>
+        <tbody>
+          {flowRuns.map((flowRun) => (
+            <tr key={flowRun.id} className="row-link">
+              <td>
+                <Link className="stretched" to={`/ejecuciones/flujos/${flowRun.id}`}>
+                  {flowRun.flowName}
+                </Link>
+                <span className="cell-sub">
+                  {flowRun.id.slice(0, 8)} · v{flowRun.flowVersion}
+                </span>
+              </td>
+              <td className="wrap muted">{excerpt(flowRun.instruction, 80)}</td>
+              <td className="mono muted">{flowRun.agentName}</td>
+              <td className="mono muted">{flowRun.projectName}</td>
+              <td>
+                <FlowStatusBadge status={flowRun.status} />
+              </td>
+              <td className="num muted">{flowRunDuration(flowRun, now)}</td>
+              <td className="num">{formatCost(flowRun.costUsd)}</td>
+              <td className="muted">{formatDate(flowRun.createdAt)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="table-foot">
+        {flowRuns.length} {flowRuns.length === 1 ? 'ejecución de flujo' : 'ejecuciones de flujo'} ·
+        más recientes primero
+      </p>
+    </div>
+  );
+}
+
+export function FlowRunList() {
+  const list = useQuery({
+    queryKey: [...FLOW_RUNS_KEY, 'list'],
+    queryFn: () => apiRequest('/api/flow-runs?limit=100', { schema: flowRunListResponseSchema }),
+    refetchInterval: 4000,
+  });
+  const flowRuns = list.data?.flowRuns ?? [];
+  const now = useNow(flowRuns.some((flowRun) => !isTerminalFlowRunStatus(flowRun.status)));
+
+  return (
+    <section className="stack">
+      <p>
+        <Link to="..">← Ejecuciones</Link>
+      </p>
+      <div className="page-head">
+        <div>
+          <h1>Ejecuciones de flujo</h1>
+          <p className="muted">
+            Cada pedido que recorrió, o está recorriendo, los pasos de un flujo. Se lanzan desde
+            "Nueva ejecución" con un agente que tiene un flujo asignado.
+          </p>
+        </div>
+      </div>
+      {list.isPending && <Loading label="Cargando ejecuciones de flujo…" rows={5} />}
+      {list.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(list.error)}
+        </p>
+      )}
+      {list.data && flowRuns.length === 0 && (
+        <Empty title="Ningún flujo ha corrido">
+          Asigna un flujo a un agente y lánzalo desde "Nueva ejecución".
+        </Empty>
+      )}
+      {flowRuns.length > 0 && <FlowRunsTable flowRuns={flowRuns} now={now} />}
+    </section>
+  );
+}
+
+// ---------- Detalle ----------
+
+/** Con `key`, pasar de una ejecución de flujo a otra monta el detalle de cero. */
+export function FlowRunDetailRoute() {
+  const { id = '' } = useParams();
+  return <FlowRunDetail key={id} id={id} />;
+}
+
+function json(value: unknown): string {
+  return JSON.stringify(value, null, 2);
+}
+
+/** Lo que dejó un paso: su salida estructurada o, en una Condición, por dónde siguió. */
+function StepResult({ step }: { step: FlowRunStepView }) {
+  if (step.error !== null) return <p className="bad-text">{step.error}</p>;
+  if (step.type === 'condition') {
+    const taken = conditionStepOutputSchema.safeParse(step.output);
+    if (!taken.success) return <span className="muted">—</span>;
+    return (
+      <p>
+        {'value' in taken.data && (
+          <>
+            Valor <span className="mono">{JSON.stringify(taken.data.value)}</span>:{' '}
+          </>
+        )}
+        {taken.data.branch === 'otherwise'
+          ? 'ninguna rama coincide, sigue por la salida por defecto'
+          : `rama ${taken.data.branch + 1}`}{' '}
+        → <span className="mono">{taken.data.next.join(', ')}</span>
+      </p>
+    );
+  }
+  if (step.output === null) {
+    return (
+      <span className="muted">{step.status === 'succeeded' ? 'Sin salida estructurada' : '—'}</span>
+    );
+  }
+  return (
+    <details open>
+      <summary className="muted">Salida estructurada</summary>
+      <pre className="event-text mono">{json(step.output)}</pre>
+    </details>
+  );
+}
+
+export function FlowRunSteps(props: { steps: FlowRunStepView[]; flowFinished: boolean }) {
+  const { steps, flowFinished } = props;
+  return (
+    <div className="card table-card">
+      <table aria-label="Pasos de la ejecución de flujo">
+        <thead>
+          <tr>
+            <th>Paso</th>
+            <th>Tipo</th>
+            <th>Estado</th>
+            <th>Resultado</th>
+            <th className="num">Duración</th>
+            <th className="num">Costo</th>
+            <th>Ejecución</th>
+          </tr>
+        </thead>
+        <tbody>
+          {steps.map((step) => (
+            <tr key={step.key} className={step.status === null ? 'inactive' : undefined}>
+              <td>
+                <span className="mono">{step.key}</span>
+                {step.name !== '' && <span className="cell-sub">{step.name}</span>}
+              </td>
+              <td>
+                {FLOW_STEP_TYPE_LABELS[step.type]}
+                {step.agentName !== null && (
+                  <span className="cell-sub">
+                    {step.agentName}
+                    {step.agentVersion !== null && ` v${step.agentVersion}`}
+                    {step.repoAccess === 'write' && ' · escribe'}
+                  </span>
+                )}
+              </td>
+              <td>
+                {step.status === null ? (
+                  flowFinished ? (
+                    <span className="muted">{idleStepLabel(true)}</span>
+                  ) : (
+                    <Pill tone="queued">{idleStepLabel(false)}</Pill>
+                  )
+                ) : (
+                  <StepStatusBadge status={step.status} />
+                )}
+              </td>
+              <td className="wrap">
+                {step.status === null ? (
+                  <span className="muted">—</span>
+                ) : (
+                  <StepResult step={step} />
+                )}
+              </td>
+              <td className="num muted">
+                {step.startedAt !== null && step.finishedAt !== null
+                  ? formatDuration(step.finishedAt.getTime() - step.startedAt.getTime())
+                  : '—'}
+              </td>
+              <td className="num">{formatCost(step.costUsd)}</td>
+              <td>
+                {step.runId === null ? (
+                  <span className="muted">—</span>
+                ) : (
+                  <Link to={`/ejecuciones/${step.runId}`}>Ver ejecución</Link>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function eventText(event: FlowRunEventView): React.ReactNode {
+  const { payload } = event;
+  const reason = typeof payload.reason === 'string' ? payload.reason : null;
+  const error = typeof payload.error === 'string' ? payload.error : null;
+  if (event.type === 'status') {
+    const status = flowRunStatusSchema.safeParse(payload.status);
+    return (
+      <>
+        {status.success ? <FlowStatusBadge status={status.data} /> : String(payload.status)}
+        {reason !== null && <span className="muted"> {reason}</span>}
+        {error !== null && <span className="bad-text"> {error}</span>}
+      </>
+    );
+  }
+  const status = flowStepStatusSchema.safeParse(payload.status);
+  return (
+    <>
+      Paso <span className="mono">{String(payload.step)}</span>{' '}
+      {status.success ? <StepStatusBadge status={status.data} /> : String(payload.status)}
+      {error !== null && <span className="bad-text"> {error}</span>}
+    </>
+  );
+}
+
+export function FlowRunLog(props: { events: FlowRunEventView[]; startedAt: Date }) {
+  const start = props.startedAt.getTime();
+  return (
+    <ol className="timeline" aria-label="Bitácora del flujo">
+      {props.events.map((event) => (
+        <li key={event.id} className="event">
+          <span
+            className="event-time"
+            title={event.createdAt.toLocaleTimeString('es', { hour12: false })}
+          >
+            {formatClock(event.createdAt.getTime() - start)}
+          </span>
+          <span className="event-kind">
+            <Icon
+              name={event.type === 'status' ? 'flujos' : 'server'}
+              size={12}
+              strokeWidth={2.2}
+            />
+            {event.type === 'status' ? 'Flujo' : 'Paso'}
+          </span>
+          <div className="event-body">
+            <p>{eventText(event)}</p>
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function FlowRunDetail({ id }: { id: string }) {
+  const canOperate = useCanOperate();
+  const client = useQueryClient();
+  const detailKey = [...FLOW_RUNS_KEY, id];
+  const detail = useQuery({
+    queryKey: detailKey,
+    queryFn: () => apiRequest(`/api/flow-runs/${id}`, { schema: flowRunDetailResponseSchema }),
+    // El motor avanza por sondeo: la vista también, mientras el flujo siga abierto.
+    refetchInterval: (query) =>
+      query.state.data && isTerminalFlowRunStatus(query.state.data.flowRun.status) ? false : 2000,
+  });
+  const flowRun = detail.data?.flowRun;
+  const finished = flowRun ? isTerminalFlowRunStatus(flowRun.status) : false;
+  const now = useNow(flowRun !== undefined && !finished);
+  const cancel = useMutation({
+    mutationFn: () =>
+      apiRequest(`/api/flow-runs/${id}/cancel`, { method: 'POST', schema: flowRunResponseSchema }),
+    onSuccess: () => client.invalidateQueries({ queryKey: FLOW_RUNS_KEY }),
+  });
+
+  if (detail.isPending) return <Loading label="Cargando ejecución de flujo…" rows={5} />;
+  if (detail.isError || !flowRun) {
+    return (
+      <Message title="No se pudo abrir la ejecución de flujo">{errorMessage(detail.error)}</Message>
+    );
+  }
+  const { steps, events } = detail.data;
+
+  return (
+    <section className="stack">
+      <p>
+        <Link to="/ejecuciones/flujos">← Ejecuciones de flujo</Link>
+      </p>
+      <div className="run-head">
+        <FlowStatusBadge status={flowRun.status} large />
+        <div>
+          <h1>
+            {flowRun.flowName} <span>v{flowRun.flowVersion} en</span> {flowRun.projectName}
+          </h1>
+          <span className="cell-sub">{flowRun.id}</span>
+        </div>
+        {canOperate && !finished && (
+          <div className="toolbar">
+            <button
+              type="button"
+              className="button danger"
+              disabled={cancel.isPending || flowRun.status === 'cancelling'}
+              onClick={() => {
+                cancel.mutate();
+              }}
+            >
+              <Icon name="stop" size={15} />
+              {flowRun.status === 'cancelling' ? 'Cancelando…' : 'Cancelar flujo'}
+            </button>
+          </div>
+        )}
+      </div>
+      {cancel.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(cancel.error)}
+        </p>
+      )}
+      {flowRun.error !== null && (
+        <p className="notice error with-icon" role="status">
+          <Icon name="x-circle" size={18} />
+          <span>{flowRun.error}</span>
+        </p>
+      )}
+
+      <div className="card fact-strip">
+        <div>
+          <div className="label-caps">Duración</div>
+          <div className="value">{flowRunDuration(flowRun, now)}</div>
+        </div>
+        <div>
+          <div className="label-caps">Costo total</div>
+          <div className="value">
+            {formatCost(flowRun.costUsd)}
+            {flowRun.maxCostUsd !== null && (
+              <span className="muted"> de {formatCost(flowRun.maxCostUsd)}</span>
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="label-caps">Origen</div>
+          <div className="value text">
+            {ORIGIN_LABELS[flowRun.origin]}
+            {flowRun.requestedByEmail !== null && (
+              <span className="muted"> · {flowRun.requestedByEmail}</span>
+            )}
+          </div>
+        </div>
+        <div>
+          <div className="label-caps">{finished ? 'Creada' : 'Vence'}</div>
+          <div className="value text">
+            {formatDate(finished ? flowRun.createdAt : flowRun.deadlineAt)}
+          </div>
+        </div>
+      </div>
+
+      <div className="card branch-strip">
+        <div>
+          <div className="label-caps">Branch del requerimiento</div>
+          <div className="mono">{flowRun.branchName}</div>
+        </div>
+        <CopyButton text={flowRun.branchName} label="Copiar branch" />
+      </div>
+
+      <div className="card stack">
+        <h2>Pedido</h2>
+        <pre className="instruction">{flowRun.instruction}</pre>
+        <p className="muted">
+          Lanzado con el agente{' '}
+          <Link className="mono" to={`/agentes/${flowRun.agentId}`}>
+            {flowRun.agentName}
+          </Link>
+          , que tiene asignado el flujo{' '}
+          <Link className="mono" to={`/flujos/${flowRun.flowId}`}>
+            {flowRun.flowName}
+          </Link>
+          . Corre con la versión {flowRun.flowVersion} del flujo y con las versiones de agentes y
+          skills que estaban vigentes al lanzarlo.
+        </p>
+      </div>
+
+      <h2>Pasos</h2>
+      <FlowRunSteps steps={steps} flowFinished={finished} />
+
+      <section className="card log" aria-label="Bitácora">
+        <div className="log-head">
+          <h2>Bitácora</h2>
+          <span className="mono">
+            {events.length} {events.length === 1 ? 'evento' : 'eventos'}
+          </span>
+          {!finished && (
+            <span className="signal live" role="status">
+              <span className="dot pulse" />
+              Se actualiza sola
+            </span>
+          )}
+        </div>
+        <FlowRunLog events={events} startedAt={flowRun.createdAt} />
+      </section>
+    </section>
+  );
+}

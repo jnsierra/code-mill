@@ -2,7 +2,14 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SANDBOX_NAME_PREFIX, buildRunPrompt, type Engine, type RunnerJob } from '@code-mill/core';
+import {
+  SANDBOX_NAME_PREFIX,
+  buildRunPrompt,
+  flowOutputSchema,
+  parseFlowOutput,
+  type Engine,
+  type RunnerJob,
+} from '@code-mill/core';
 import { SbxDriver, spawnProcess } from '@code-mill/sandbox';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { runJob } from './job.js';
@@ -57,6 +64,7 @@ function job(engine: Engine, model: string): RunnerJob {
     }),
     maxDurationSeconds: 240,
     maxTurns: 15,
+    structuredOutput: false,
     skills: [
       {
         name: 'explorar-repo',
@@ -222,6 +230,38 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
       expect(await ours()).toEqual([]);
     }, 300_000);
 
+    it('dos pasos de un flujo que escriben dejan commits sucesivos en el mismo branch', async () => {
+      // Lo que hace el motor de flujos: dos ejecuciones, una tras otra, sobre el branch del flujo.
+      const branch = `code-mill/${crypto.randomUUID().slice(0, 8)}`;
+      const step = (file: string, subject: string): RunnerJob => ({
+        ...localJob('write'),
+        workBranch: branch,
+        prompt: buildRunPrompt({
+          rolePrompt: 'Haces cambios pequeños en el repositorio en el que estás.',
+          instruction: `Crea un archivo ${file} con la línea "hecho" y haz un commit con el asunto "${subject}". No toques ningún otro archivo.`,
+          writeBranch: branch,
+        }),
+      });
+      const first = step('PASO1.md', 'paso uno');
+      const one = await runLocal(first);
+      const afterOne = git(origin, 'rev-parse', `refs/heads/${branch}`);
+      const second = step('PASO2.md', 'paso dos');
+      const two = await runLocal(second);
+
+      expect(one.controlPlane.finished.get(first.runId)).toMatchObject({ status: 'succeeded' });
+      expect(two.controlPlane.finished.get(second.runId)).toMatchObject({ status: 'succeeded' });
+      // El segundo partió de lo que subió el primero: su commit queda encima, sin forzar.
+      const push = two.events.find((event) => event.type === 'push');
+      expect(push?.payload).toMatchObject({ status: 'pushed', branch, from: afterOne });
+      const log = git(origin, 'log', '--format=%s', `refs/heads/${branch}`).split('\n');
+      expect(log.indexOf('paso dos')).toBeGreaterThanOrEqual(0);
+      expect(log.indexOf('paso dos')).toBeLessThan(log.indexOf('paso uno'));
+      expect(git(origin, 'ls-tree', '--name-only', `refs/heads/${branch}`).split('\n')).toEqual(
+        expect.arrayContaining(['PASO1.md', 'PASO2.md']),
+      );
+      expect(await ours()).toEqual([]);
+    }, 600_000);
+
     it('una ejecución de solo lectura no sube nada aunque el agente haga commits', async () => {
       const target = localJob('read');
       const before = git(origin, 'for-each-ref');
@@ -233,6 +273,70 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
       expect(await ours()).toEqual([]);
     }, 300_000);
   });
+
+  it('un paso de un flujo deja su salida estructurada en salida.json y el runner la recoge', async () => {
+    const outputSchema = flowOutputSchema.parse({
+      type: 'object',
+      properties: {
+        tipo: {
+          type: 'string',
+          enum: ['documentacion', 'codigo'],
+          description: 'Qué contiene sobre todo el repo',
+        },
+        archivos: { type: 'integer', description: 'Archivos en la raíz, sin contar .git' },
+        resumen: { type: 'string' },
+      },
+      required: ['tipo', 'archivos'],
+    });
+    const target: RunnerJob = {
+      ...job('claude', 'sonnet'),
+      skills: [],
+      structuredOutput: true,
+      prompt: buildRunPrompt({
+        rolePrompt: 'Clasificas repositorios. No modifiques el repo.',
+        instruction: 'Clasifica este repositorio.',
+        outputSchema,
+      }),
+    };
+    const { controlPlane, events } = await run(target);
+
+    const finished = controlPlane.finished.get(target.runId);
+    expect(finished).toMatchObject({ status: 'succeeded' });
+    const checked = parseFlowOutput(outputSchema, finished?.output ?? '');
+    expect(checked, finished?.output).toMatchObject({ ok: true });
+    // La salida no viaja como artefacto.
+    expect(controlPlane.artifacts.map((artifact) => artifact.name)).not.toContain('salida.json');
+    expect(
+      events.some(
+        (event) =>
+          event.type === 'log' && String(event.payload.text).includes('salida estructurada'),
+      ),
+    ).toBe(true);
+    expect(await ours()).toEqual([]);
+  }, 300_000);
+
+  it('cancelar mientras el sandbox se prepara no deja ningún sandbox', async () => {
+    const target = job('claude', 'sonnet');
+    const controlPlane = new FakeControlPlane();
+    const running = runJob(target, {
+      controlPlane,
+      driver,
+      repos: new RepoMirror(join(workDir, 'repos')),
+      workDir: join(workDir, 'runs'),
+      sandbox: { memory: '4g', cpus: 2 },
+      log: (message) => {
+        console.log(message);
+      },
+    });
+    // El sandbox todavía se está creando: es lo que pasa al cancelar un flujo recién lanzado.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    running.stop('cancel');
+    await running.done;
+
+    expect(controlPlane.finished.get(target.runId)).toEqual({ status: 'cancelled' });
+    expect(controlPlane.kinds(target.runId)).not.toContain('result');
+    expect(await ours()).toEqual([]);
+  }, 120_000);
 
   it('al superar el tiempo máximo elimina el sandbox y lo informa', async () => {
     const target = { ...job('claude', 'sonnet'), maxDurationSeconds: 12 };

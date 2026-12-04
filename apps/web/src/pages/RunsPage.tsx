@@ -3,6 +3,7 @@ import {
   RUN_STATUSES,
   WORK_BRANCH_PREFIX,
   agentListResponseSchema,
+  flowRunResponseSchema,
   isTerminalRunStatus,
   projectListResponseSchema,
   pushEventPayloadSchema,
@@ -33,6 +34,7 @@ import {
 import { Empty, Loading } from '../Loading.js';
 import { useCanOperate } from '../session.js';
 import { StatusBadge } from '../StatusBadge.js';
+import { FLOW_RUNS_KEY, FlowRunDetailRoute, FlowRunList } from './FlowRunsPage.js';
 import { Message } from './Message.js';
 
 export const RUNS_KEY = ['runs'] as const;
@@ -42,6 +44,8 @@ export function RunsPage() {
     <Routes>
       <Route index element={<RunList />} />
       <Route path="nueva" element={<NewRun />} />
+      <Route path="flujos" element={<FlowRunList />} />
+      <Route path="flujos/:id" element={<FlowRunDetailRoute />} />
       <Route path=":id" element={<RunDetailRoute />} />
       <Route path="*" element={<Message title="Página no encontrada">No existe.</Message>} />
     </Routes>
@@ -126,6 +130,7 @@ export function RunsTable(props: {
                 </Link>
                 <span className="cell-sub">
                   {run.id.slice(0, 8)} · v{run.agentVersion}
+                  {run.flowRunId !== null && ' · paso de un flujo'}
                 </span>
               </td>
               {!compact && <td className="wrap muted">{excerpt(run.instruction, 80)}</td>}
@@ -213,12 +218,18 @@ function RunList() {
           <h1>Ejecuciones</h1>
           <p className="muted">Cada pedido que un agente atendió o está atendiendo.</p>
         </div>
-        {canOperate && (
-          <Link className="button primary" to="nueva">
-            <Icon name="plus" strokeWidth={2.2} />
-            Nueva ejecución
+        <div className="toolbar">
+          <Link className="button" to="flujos">
+            <Icon name="flujos" size={15} />
+            Ejecuciones de flujo
           </Link>
-        )}
+          {canOperate && (
+            <Link className="button primary" to="nueva">
+              <Icon name="plus" strokeWidth={2.2} />
+              Nueva ejecución
+            </Link>
+          )}
+        </div>
       </div>
 
       <form
@@ -326,22 +337,36 @@ function NewRun() {
   const [projectId, setProjectId] = useState('');
   const [instruction, setInstruction] = useState('');
   const [writes, setWrites] = useState(false);
+  const agent = activeAgents.find((candidate) => candidate.id === agentId) ?? activeAgents[0];
+  // Un agente con flujo asignado lanza el flujo, no una ejecución suelta.
+  const flowName = agent?.flowName ?? null;
   const launch = useMutation({
-    mutationFn: () =>
-      apiRequest('/api/runs', {
+    mutationFn: async (): Promise<string> => {
+      const common = {
+        agentId: agent?.id,
+        projectId: projectId || activeProjects[0]?.id,
+        instruction,
+        origin: 'panel',
+      };
+      if (flowName !== null) {
+        const result = await apiRequest('/api/flow-runs', {
+          method: 'POST',
+          body: common,
+          schema: flowRunResponseSchema,
+        });
+        return `../flujos/${result.flowRun.id}`;
+      }
+      const result = await apiRequest('/api/runs', {
         method: 'POST',
-        body: {
-          agentId: agentId || activeAgents[0]?.id,
-          projectId: projectId || activeProjects[0]?.id,
-          instruction,
-          origin: 'panel',
-          repoAccess: writes ? 'write' : 'read',
-        },
+        body: { ...common, repoAccess: writes ? 'write' : 'read' },
         schema: runResponseSchema,
-      }),
-    onSuccess: async (result) => {
+      });
+      return `../${result.run.id}`;
+    },
+    onSuccess: async (target) => {
       await client.invalidateQueries({ queryKey: RUNS_KEY });
-      await navigate(`../${result.run.id}`);
+      await client.invalidateQueries({ queryKey: FLOW_RUNS_KEY });
+      await navigate(target);
     },
   });
 
@@ -364,14 +389,15 @@ function NewRun() {
             Agente
             <select
               required
-              value={agentId || (activeAgents[0]?.id ?? '')}
+              value={agent?.id ?? ''}
               onChange={(event) => {
                 setAgentId(event.target.value);
               }}
             >
-              {activeAgents.map((agent) => (
-                <option key={agent.id} value={agent.id}>
-                  {agent.name} ({agent.engine}, v{agent.version})
+              {activeAgents.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.name} ({option.engine}, v{option.version})
+                  {option.flowName !== null && ` · flujo ${option.flowName}`}
                 </option>
               ))}
             </select>
@@ -405,30 +431,42 @@ function NewRun() {
             }}
           />
         </label>
-        <div>
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={writes}
-              onChange={(event) => {
-                setWrites(event.target.checked);
-              }}
-            />
-            <span>Escribe en un branch</span>
-          </label>
-          <small className="muted">
-            Al terminar, el runner sube los commits del agente a un branch{' '}
-            <span className="mono">{WORK_BRANCH_PREFIX}&lt;id&gt;</span> nuevo. Sin marcar, la
-            ejecución solo lee: lo que cambie se pierde con el sandbox.
-          </small>
-        </div>
-        <p className="muted">
-          Se usa la versión vigente del agente y de sus skills. La instrucción viaja al agente como
-          un dato dentro de su prompt.
-        </p>
+        {flowName === null ? (
+          <>
+            <div>
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={writes}
+                  onChange={(event) => {
+                    setWrites(event.target.checked);
+                  }}
+                />
+                <span>Escribe en un branch</span>
+              </label>
+              <small className="muted">
+                Al terminar, el runner sube los commits del agente a un branch{' '}
+                <span className="mono">{WORK_BRANCH_PREFIX}&lt;id&gt;</span> nuevo. Sin marcar, la
+                ejecución solo lee: lo que cambie se pierde con el sandbox.
+              </small>
+            </div>
+            <p className="muted">
+              Se usa la versión vigente del agente y de sus skills. La instrucción viaja al agente
+              como un dato dentro de su prompt.
+            </p>
+          </>
+        ) : (
+          <p className="notice info block" role="note">
+            Este agente tiene asignado el flujo <span className="mono">{flowName}</span>: se lanza
+            el flujo completo, no una ejecución suelta. Cada paso corre con su propio agente, y los
+            que escriben dejan sus commits en un mismo branch{' '}
+            <span className="mono">{WORK_BRANCH_PREFIX}&lt;id&gt;</span>. Se usan las versiones
+            vigentes del flujo, de sus agentes y de sus skills; el pedido viaja como un dato.
+          </p>
+        )}
         <div>
           <button type="submit" className="button primary" disabled={launch.isPending}>
-            {launch.isPending ? 'Lanzando…' : 'Lanzar'}
+            {launch.isPending ? 'Lanzando…' : flowName === null ? 'Lanzar' : 'Lanzar flujo'}
           </button>
         </div>
         {launch.isError && (
@@ -490,7 +528,7 @@ function RunDetail({ id }: { id: string }) {
   if (detail.isError || !run) {
     return <Message title="No se pudo abrir la ejecución">{errorMessage(detail.error)}</Message>;
   }
-  const { skills, artifacts } = detail.data;
+  const { skills, artifacts, output } = detail.data;
   const error = cancel.error ?? relaunch.error;
   const signal = STREAM_SIGNALS[stream.state];
   const working = run.status === 'running' && stream.state === 'live';
@@ -584,10 +622,27 @@ function RunDetail({ id }: { id: string }) {
         </div>
       )}
 
+      {run.flowRunId !== null && (
+        <p className="notice info block with-icon" role="note">
+          <Icon name="flujos" size={18} />
+          <span>
+            Esta ejecución es un paso de un flujo.{' '}
+            <Link to={`/ejecuciones/flujos/${run.flowRunId}`}>Ver la ejecución del flujo</Link>
+          </span>
+        </p>
+      )}
+
       <div className="card stack">
-        <h2>Pedido</h2>
+        <h2>{run.flowRunId === null ? 'Pedido' : 'Insumos del paso'}</h2>
         <pre className="instruction">{run.instruction}</pre>
       </div>
+
+      {output !== null && (
+        <div className="card stack">
+          <h2>Salida estructurada</h2>
+          <pre className="event-text mono">{JSON.stringify(output, null, 2)}</pre>
+        </div>
+      )}
 
       <div className="run-grid">
         <section className="card log" aria-label="Línea de tiempo">

@@ -43,6 +43,13 @@
       "when": 1796356476691,
       "tag": "0005_flujos",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796357618177,
+      "tag": "0006_motor_de_flujos",
+      "breakpoints": true
     }
   ]
 }

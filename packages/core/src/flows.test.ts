@@ -1,11 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FLOW_LIMITS,
   FLOW_STEP_TYPES,
+  buildFlowStepInstruction,
   describeFlowProblem,
+  exampleFlowOutput,
+  flowExecutionProblems,
+  flowOutputSchema,
+  flowReachability,
   flowTextReferences,
   parseFlowFile,
+  parseFlowOutput,
   sameFlowDefinition,
+  selectFlowStepInputs,
   validateFlowDefinition,
+  validateFlowOutput,
+  type FlowDefinition,
   type FlowProblemCode,
   type FlowValidationContext,
 } from './flows.js';
@@ -692,5 +702,280 @@ describe('utilidades de flujos', () => {
     expect(parseFlowFile('{ no es json')).toMatchObject({ ok: false });
     expect(parseFlowFile('[1, 2]')).toMatchObject({ ok: false });
     expect(parseFlowFile('{"name": "sin-definicion"}')).toMatchObject({ ok: false });
+  });
+});
+
+describe('lo que necesita el motor', () => {
+  const definitionOf = (input: unknown): FlowDefinition => {
+    const { definition, problems } = validateFlowDefinition(input, context);
+    if (definition === null) throw new Error(JSON.stringify(problems));
+    return definition;
+  };
+
+  it('tope de costo y tiempo máximo del flujo son opcionales y tienen límites', () => {
+    const base = { steps: [agent('uno')] };
+    expect(validateFlowDefinition(base, context).problems).toEqual([]);
+    const withLimits = definitionOf({ ...base, maxCostUsd: 2.5, maxDurationSeconds: 3600 });
+    expect(withLimits).toMatchObject({ maxCostUsd: 2.5, maxDurationSeconds: 3600 });
+    // Sin ellos la definición no gana claves: una guardada antes sigue comparando igual.
+    expect(Object.keys(definitionOf(base))).toEqual(['steps']);
+
+    for (const bad of [
+      { maxCostUsd: 0 },
+      { maxCostUsd: -1 },
+      { maxCostUsd: FLOW_LIMITS.maxCostUsd + 1 },
+      { maxDurationSeconds: 59 },
+      { maxDurationSeconds: 3600.5 },
+      { maxDurationSeconds: FLOW_LIMITS.maxDurationSeconds + 1 },
+    ]) {
+      const [problem] = validateFlowDefinition({ ...base, ...bad }, context).problems;
+      expect(problem, JSON.stringify(bad)).toMatchObject({
+        code: 'structure',
+        step: null,
+        field: Object.keys(bad)[0],
+      });
+    }
+  });
+
+  it('flowReachability dice a qué pasos se llega desde cada uno, por todas las ramas', () => {
+    const reach = flowReachability(definitionOf(complete()));
+    const fromCondition = reach.get('decidir');
+    // Cuentan las dos ramas y lo que sigue de cada una, no lo anterior ni el propio paso.
+    for (const key of [
+      'implementar',
+      'revisar',
+      'entregar-branch',
+      'preguntar',
+      'entregar-video',
+    ]) {
+      expect(fromCondition?.has(key), key).toBe(true);
+    }
+    expect(fromCondition?.has('clasificar')).toBe(false);
+    expect(fromCondition?.has('decidir')).toBe(false);
+    expect(reach.get('entregar-branch')?.size).toBe(0);
+    expect(reach.get('clasificar')?.has('clasificar')).toBe(false);
+  });
+
+  it('flowExecutionProblems nombra los pasos que el motor todavía no ejecuta', () => {
+    const problems = flowExecutionProblems(definitionOf(complete()));
+    expect(problems.every((problem) => problem.code === 'not_runnable')).toBe(true);
+    expect(problems.map((problem) => problem.step).sort()).toEqual(
+      [
+        'entregar-branch',
+        'entregar-texto',
+        'entregar-video',
+        'grabar',
+        'preguntar',
+        'revisar',
+      ].sort(),
+    );
+    expect(describeFlowProblem(problems[0] as never)).toMatch(/todavía no se pueden ejecutar/);
+
+    const onlyRunnable = definitionOf({
+      steps: [
+        agent('uno', { next: ['dos'] }),
+        agent('dos', { inputs: { files: [{ step: 'uno' }] } }),
+      ],
+    });
+    expect(flowExecutionProblems(onlyRunnable)).toEqual([
+      expect.objectContaining({ code: 'not_runnable', step: 'dos', field: 'inputs.files' }),
+    ]);
+    expect(flowExecutionProblems(definitionOf({ steps: [agent('uno')] }))).toEqual([]);
+  });
+});
+
+describe('salida estructurada', () => {
+  const schema = flowOutputSchema.parse({
+    type: 'object',
+    properties: {
+      tipo: { type: 'string', enum: ['bug', 'feature'] },
+      resumen: { type: 'string' },
+      puntos: { type: 'integer' },
+      confianza: { type: 'number' },
+      urgente: { type: 'boolean' },
+      etiquetas: { type: 'array', items: { type: 'string' } },
+    },
+    required: ['tipo', 'urgente'],
+  });
+
+  it('acepta una salida que cumple el esquema y descarta lo que no está declarado', () => {
+    expect(
+      validateFlowOutput(schema, {
+        tipo: 'bug',
+        urgente: false,
+        puntos: 3,
+        confianza: 0.5,
+        etiquetas: ['pagos', 'web'],
+        resumen: null,
+        inventado: { a: 1 },
+      }),
+    ).toEqual({
+      ok: true,
+      output: {
+        tipo: 'bug',
+        urgente: false,
+        puntos: 3,
+        confianza: 0.5,
+        etiquetas: ['pagos', 'web'],
+      },
+    });
+  });
+
+  it.each([
+    ['un texto', '"bug"', /debe ser un objeto JSON/],
+    ['una lista', '[]', /debe ser un objeto JSON/],
+    ['null', 'null', /debe ser un objeto JSON/],
+    ['sin un campo obligatorio', '{"tipo":"bug"}', /Falta el campo "urgente"/],
+    ['un obligatorio en null', '{"tipo":null,"urgente":true}', /Falta el campo "tipo"/],
+    [
+      'fuera del enumerado',
+      '{"tipo":"duda","urgente":true}',
+      /"tipo" debe ser uno de: bug, feature/,
+    ],
+    [
+      'entero con decimales',
+      '{"tipo":"bug","urgente":true,"puntos":1.5}',
+      /"puntos" debe ser un número entero/,
+    ],
+    [
+      'número como texto',
+      '{"tipo":"bug","urgente":true,"confianza":"alta"}',
+      /"confianza" debe ser un número/,
+    ],
+    [
+      'booleano como texto',
+      '{"tipo":"bug","urgente":"sí"}',
+      /"urgente" debe ser verdadero o falso/,
+    ],
+    [
+      'lista que no es lista',
+      '{"tipo":"bug","urgente":true,"etiquetas":"a"}',
+      /"etiquetas" debe ser una lista/,
+    ],
+    [
+      'elemento de otro tipo',
+      '{"tipo":"bug","urgente":true,"etiquetas":["a",2]}',
+      /elemento 2 del campo "etiquetas" debe ser un texto/,
+    ],
+    ['JSON roto', '{"tipo": "bug",', /no es JSON válido/],
+    ['vacío', '', /no es JSON válido/],
+  ])('rechaza %s', (_name, text, message) => {
+    const result = parseFlowOutput(schema, text);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.problems.join(' ')).toMatch(message);
+  });
+
+  it('junta todos los problemas de una salida', () => {
+    const result = validateFlowOutput(schema, { tipo: 'duda', puntos: 'tres' });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.problems).toHaveLength(3);
+  });
+
+  it('una lista demasiado larga no pasa', () => {
+    const etiquetas = Array.from({ length: FLOW_LIMITS.maxOutputArrayItems + 1 }, () => 'x');
+    const result = validateFlowOutput(schema, { tipo: 'bug', urgente: true, etiquetas });
+    expect(result.ok).toBe(false);
+  });
+
+  it('nombres de campo heredados de Object no cuentan como presentes', () => {
+    const odd = flowOutputSchema.parse({
+      type: 'object',
+      properties: { toString: { type: 'string' } },
+      required: ['toString'],
+    });
+    expect(validateFlowOutput(odd, {}).ok).toBe(false);
+  });
+
+  it('la salida de ejemplo cumple su propio esquema', () => {
+    const example = exampleFlowOutput(schema.properties);
+    expect(example).toEqual({
+      tipo: 'bug',
+      resumen: 'texto',
+      puntos: 0,
+      confianza: 0,
+      urgente: true,
+      etiquetas: ['texto'],
+    });
+    expect(validateFlowOutput(schema, example)).toEqual({ ok: true, output: example });
+  });
+});
+
+describe('insumos de un paso', () => {
+  const outputs = new Map([['clasificar', { tipo: 'bug', resumen: 'No paga', urgente: true }]]);
+  const inputsOf = (inputs: Step) => {
+    const { definition } = validateFlowDefinition(
+      {
+        steps: [
+          agent(
+            'clasificar',
+            { next: ['otro', 'hacer'] },
+            {
+              output: {
+                type: 'object',
+                properties: {
+                  tipo: { type: 'string' },
+                  resumen: { type: 'string' },
+                  urgente: { type: 'boolean' },
+                },
+              },
+            },
+          ),
+          agent(
+            'otro',
+            { next: ['hacer'] },
+            { output: { type: 'object', properties: { x: { type: 'string' } } } },
+          ),
+          agent('hacer', { inputs }),
+        ],
+      },
+      context,
+    );
+    const step = definition?.steps.find((candidate) => candidate.key === 'hacer');
+    if (step?.type !== 'agent') throw new Error('definición de prueba inválida');
+    return step.inputs;
+  };
+
+  it('por defecto el paso recibe solo el pedido, tal cual', () => {
+    const data = selectFlowStepInputs(inputsOf({}), 'Arregla el pago', outputs);
+    expect(data).toEqual({ request: 'Arregla el pago', outputs: [] });
+    expect(buildFlowStepInstruction(data)).toBe('Arregla el pago');
+  });
+
+  it('elige la salida entera o solo algunos campos', () => {
+    const whole = selectFlowStepInputs(
+      inputsOf({ outputs: [{ step: 'clasificar' }] }),
+      'P',
+      outputs,
+    );
+    expect(whole.outputs).toEqual([{ step: 'clasificar', output: outputs.get('clasificar') }]);
+
+    const some = selectFlowStepInputs(
+      inputsOf({ request: false, outputs: [{ step: 'clasificar', fields: ['resumen', 'tipo'] }] }),
+      'P',
+      outputs,
+    );
+    expect(some).toEqual({
+      request: null,
+      outputs: [{ step: 'clasificar', output: { resumen: 'No paga', tipo: 'bug' } }],
+    });
+    const text = buildFlowStepInstruction(some);
+    expect(text).not.toContain('Pedido original');
+    expect(text).toContain('Salida del paso "clasificar" (JSON):\n\n{\n  "resumen": "No paga",');
+  });
+
+  it('una salida de un paso que no corrió se dice, en vez de inventarla', () => {
+    const data = selectFlowStepInputs(
+      inputsOf({ outputs: [{ step: 'clasificar' }, { step: 'otro' }] }),
+      'Arregla el pago',
+      outputs,
+    );
+    expect(data.outputs[1]).toEqual({ step: 'otro', output: null });
+    const text = buildFlowStepInstruction(data);
+    expect(text.startsWith('Pedido original de la persona:\n\nArregla el pago\n\n')).toBe(true);
+    expect(text).toContain('Salida del paso "otro": ese paso no corrió en esta ejecución.');
+  });
+
+  it('sin pedido ni salidas, el paso lo dice', () => {
+    expect(buildFlowStepInstruction({ request: null, outputs: [] })).toMatch(/no recibe el pedido/);
   });
 });

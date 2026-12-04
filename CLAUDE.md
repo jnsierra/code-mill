@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Una fábrica de software autónoma. Usuarios de Slack mencionan a un agente (`@agente-question`, `@agente-fabric`) y la fábrica ejecuta Claude Code o Codex dentro de un Docker Sandbox sobre el repo del proyecto. Se administra desde un panel web: agentes, skills, proyectos, runners y ejecuciones.
 
-El diseño completo está en `docs/arquitectura.md`. Léelo antes de tomar decisiones de estructura. Incluye la versión 0.1 (flujos que encadenan agentes), diseñada y todavía sin programar: se construye con las fases 12 a 24.
+El diseño completo está en `docs/arquitectura.md`. Léelo antes de tomar decisiones de estructura. Incluye la versión 0.1 (flujos que encadenan agentes), que se construye con las fases 12 a 24; el archivo de cada fase dice qué quedó hecho.
 
 ## Cómo se trabaja en este repo
 
@@ -211,7 +211,7 @@ El push tiene dos barreras que no comparten código, y un cambio en una se repit
 
 ## Flujos
 
-Un flujo es un dato versionado, como un agente o una skill. **Todavía no se ejecuta** (fases 15 y 16): un agente con flujo asignado sigue lanzando ejecuciones sueltas.
+Un flujo es un dato versionado, como un agente o una skill. Se lanza desde el panel o la API con un agente que lo tiene asignado (`POST /api/flow-runs`); desde Slack ese agente todavía lanza ejecuciones sueltas (fase 16). El motor ejecuta los pasos Agente y Condición; los otros cuatro se guardan pero lanzar un flujo que los tenga responde 409.
 
 La forma de la definición y `validateFlowDefinition` están en `packages/core/src/flows.ts`, y los usan igual el servidor y el panel: una regla nueva de validación va ahí, con su código en `FLOW_PROBLEM_CODES` y su prueba en `flows.test.ts`, no en una ruta ni en un componente. El validador devuelve todos los problemas, cada uno con el paso y el campo.
 
@@ -222,6 +222,20 @@ Los pasos citan a los agentes por nombre. Renombrar o desactivar un agente puede
 Un flujo no se borra, se desactiva. Asignarlo a un agente es `PATCH /api/agents/:id` con `flowId`.
 
 Importar un archivo es cosa del panel: lo lee con `parseFlowFile`, lo pone en el editor y se guarda por las rutas de siempre. No hay ruta de importación.
+
+### Motor de flujos
+
+Todo cambio de `flow_runs.status` y de `flow_run_steps` pasa por `apps/server/src/flows/service.ts` (`createFlowRun`, `requestFlowCancel`, `advanceFlowRun`), que valida la transición (`assertFlowRunTransition`, en `packages/core/src/flow-run-status.ts`) y deja el evento en `flow_run_events`. No actualices esas tablas por otro camino. Quien lance flujos desde otro origen (Slack) debe llamar a `createFlowRun`.
+
+El motor no guarda nada en memoria: cada pasada lee la definición y las filas de los pasos y decide de nuevo, con la fila del flujo bloqueada. Lo corre `startFlowEngine` (`flows/engine.ts`) por sondeo; nadie le avisa de que una ejecución terminó. Las pruebas (`apps/server/src/flow-runs.test.ts`) hacen de runner por el protocolo y avanzan el motor a mano con `advanceFlowRuns`.
+
+Un paso Agente es una ejecución normal creada con `createRun`, que acepta una versión ya resuelta (`resolved`) y el paso al que pertenece (`flowRunStepId`). Su pedido lo arman `selectFlowStepInputs` y `buildFlowStepInstruction` (`core`), y el prompt sigue saliendo de `buildRunPrompt`: la vista previa de un paso (`GET /api/flows/:id/steps/:key/preview`) usa esas mismas tres funciones. No antepongas nada al prompt de rol.
+
+La salida estructurada: el runner recoge `/home/agent/salida/salida.json` y la envía tal cual en el cierre; `finishRun` la valida con `parseFlowOutput` contra el esquema del paso (`flows/step-output.ts`) y la guarda en `runs.output`. El runner no la interpreta.
+
+Para agregar un tipo de paso al motor: quítalo de lo que rechaza `flowExecutionProblems` (`core`), dale su caso en `advance` y decide qué estado del flujo usa mientras espera. Un flujo solo llega a un estado final cuando no queda ninguna ejecución suya viva.
+
+Con `RUNNER_DRIVER=fake` el motor simulado deja una `salida.json` de ejemplo (el primer valor de cada enumerado), así que un flujo se puede recorrer en el panel sin gastar tokens.
 
 ## Ejecuciones en el panel
 

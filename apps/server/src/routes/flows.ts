@@ -1,9 +1,20 @@
 import {
+  FLOW_STEP_KEY_PATTERN,
+  WORK_BRANCH_PREFIX,
+  buildFlowStepInstruction,
+  buildRunPrompt,
   createFlowRequestSchema,
+  exampleFlowOutput,
+  flowDefinitionSchema,
+  flowExecutionProblems,
+  flowStepOutputFields,
+  selectFlowStepInputs,
   restoreFlowRequestSchema,
   saveFlowVersionRequestSchema,
   updateFlowRequestSchema,
   type FlowDetailResponse,
+  type FlowOutputValue,
+  type FlowStepPreviewResponse,
   type FlowSummary,
   type FlowVersionContent,
 } from '@code-mill/core';
@@ -12,6 +23,7 @@ import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
+import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { requireAuth } from '../auth/access-control.js';
 import {
   checkFlowDefinition,
@@ -27,6 +39,9 @@ const { agents, flowVersions, flows, users } = schema;
 
 const versionParamsSchema = z.object({ id: z.uuid(), version: z.coerce.number().int().min(1) });
 const exportQuerySchema = z.object({ version: z.coerce.number().int().min(1).optional() });
+const stepParamsSchema = z.object({ id: z.uuid(), key: z.string().regex(FLOW_STEP_KEY_PATTERN) });
+
+const PREVIEW_REQUEST = '(aquí va el pedido de quien lanza el flujo)';
 
 /** Flujos: cualquier sesión los consulta y exporta; solo `admin` los cambia. */
 export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
@@ -125,6 +140,65 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
         createdAt: row.createdAt,
         createdByEmail: await authorEmail(row.createdByUserId),
         definition: row.definition,
+      };
+    },
+  );
+
+  // Lo que recibiría el agente de un paso. Arma el pedido y el prompt con las mismas funciones
+  // que el motor (`selectFlowStepInputs`, `buildFlowStepInstruction`, `buildRunPrompt`); en el
+  // lugar del pedido y de las salidas anteriores van unos de ejemplo.
+  app.get(
+    '/api/flows/:id/steps/:key/preview',
+    { config: { access: 'lector' } },
+    async (request): Promise<FlowStepPreviewResponse> => {
+      const { id, key } = stepParamsSchema.parse(request.params);
+      const query = exportQuerySchema.parse(request.query);
+      await findFlow(id);
+      const row =
+        query.version === undefined
+          ? await latestFlowVersion(db, id)
+          : await findFlowVersion(db, id, query.version);
+      if (!row) throw new Error(`el flujo ${id} no tiene versiones`);
+      const definition = flowDefinitionSchema.parse(row.definition);
+      const step = definition.steps.find((candidate) => candidate.key === key);
+      if (!step) throw new HttpError(404, 'not_found', `El flujo no tiene el paso "${key}"`);
+      if (step.type !== 'agent') {
+        throw new HttpError(
+          400,
+          'invalid_request',
+          'Solo los pasos Agente tienen vista previa del prompt',
+        );
+      }
+      const [agent] = await db.select().from(agents).where(eq(agents.name, step.config.agent));
+      const version = agent ? await latestAgentVersion(db, agent.id) : undefined;
+      if (!agent || !version) {
+        throw new HttpError(409, 'conflict', `El agente "${step.config.agent}" no existe`);
+      }
+
+      const examples = new Map<string, FlowOutputValue>();
+      for (const other of definition.steps) {
+        const fields = flowStepOutputFields(other);
+        if (fields !== null) examples.set(other.key, exampleFlowOutput(fields));
+      }
+      const checked = await checkFlowDefinition(db, definition);
+      const skills = await resolveAgentSkills(db, version.id);
+      return {
+        step: step.key,
+        agentName: agent.name,
+        agentVersion: version.version,
+        engine: version.engine,
+        model: version.model,
+        repoAccess: step.config.repoAccess,
+        prompt: buildRunPrompt({
+          rolePrompt: version.rolePrompt,
+          instruction: buildFlowStepInstruction(
+            selectFlowStepInputs(step.inputs, PREVIEW_REQUEST, examples),
+          ),
+          writeBranch: step.config.repoAccess === 'write' ? `${WORK_BRANCH_PREFIX}<id>` : null,
+          outputSchema: step.config.output ?? null,
+        }),
+        skills: skills.map((skill) => ({ name: skill.name, version: skill.version })),
+        problems: [...checked.problems, ...flowExecutionProblems(definition)],
       };
     },
   );

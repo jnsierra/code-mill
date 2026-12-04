@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema, runnerDriverSchema, userRoleSchema } from './enums.js';
+import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
 import { flowDefinitionSchema } from './flows.js';
 import { runStatusSchema } from './run-status.js';
 
@@ -152,6 +153,82 @@ export const flowVersionSchema = z.object({
 });
 export type FlowVersion = z.infer<typeof flowVersionSchema>;
 
+/** Versión exacta de cada agente y de sus skills, resuelta al crear la ejecución del flujo. */
+export const flowRunResolvedSchema = z.object({
+  /** Por nombre de agente, como lo citan los pasos. */
+  agents: z.record(
+    z.string(),
+    z.object({
+      agentId: id,
+      agentVersionId: id,
+      version: z.number().int(),
+      skills: z.array(
+        z.object({
+          skillId: id,
+          name: z.string(),
+          skillVersionId: id,
+          version: z.number().int(),
+        }),
+      ),
+    }),
+  ),
+});
+export type FlowRunResolved = z.infer<typeof flowRunResolvedSchema>;
+
+export const flowRunSchema = z.object({
+  id,
+  flowId: id,
+  /** Versión exacta del flujo con la que corre. */
+  flowVersionId: id,
+  /** Agente de cara: el que tenía asignado el flujo cuando se lanzó. */
+  agentId: id,
+  projectId: id,
+  origin: runOriginSchema,
+  /** El pedido original. Viaja como dato a los pasos que lo reciben. */
+  instruction: z.string(),
+  requestedByUserId: id.nullable(),
+  status: flowRunStatusSchema,
+  /** Branch `code-mill/<id>` del requerimiento: todos los pasos trabajan sobre él. */
+  branchName: z.string().min(1),
+  resolved: flowRunResolvedSchema,
+  costUsd: z.number().min(0).nullable(),
+  maxCostUsd: z.number().min(0).nullable(),
+  deadlineAt: date,
+  error: z.string().nullable(),
+  createdAt: date,
+  updatedAt: date,
+  finishedAt: date.nullable(),
+});
+export type FlowRun = z.infer<typeof flowRunSchema>;
+
+export const flowRunStepSchema = z.object({
+  id,
+  flowRunId: id,
+  stepKey: z.string().min(1),
+  /** Vuelta del paso, desde 1. Solo una Revisión hará repetir un paso. */
+  iteration: z.number().int().min(1),
+  type: z.string().min(1),
+  status: flowStepStatusSchema,
+  /** Ejecución que corre el paso. `null` si el paso no usa runner. */
+  runId: id.nullable(),
+  input: json.nullable(),
+  output: json.nullable(),
+  error: z.string().nullable(),
+  createdAt: date,
+  updatedAt: date,
+  finishedAt: date.nullable(),
+});
+export type FlowRunStep = z.infer<typeof flowRunStepSchema>;
+
+export const flowRunEventSchema = z.object({
+  id: z.number().int(),
+  flowRunId: id,
+  type: z.string().min(1),
+  payload: json,
+  createdAt: date,
+});
+export type FlowRunEvent = z.infer<typeof flowRunEventSchema>;
+
 // ---------- Runners ----------
 
 export const runnerSchema = z.object({
@@ -195,6 +272,10 @@ export const runSchema = z.object({
   runnerEventCursor: z.number().int().min(0),
   error: z.string().nullable(),
   costUsd: z.number().min(0).nullable(),
+  /** Paso de una ejecución de flujo al que pertenece. `null`: es una ejecución suelta. */
+  flowRunStepId: id.nullable(),
+  /** Salida estructurada del paso, ya validada contra su esquema. */
+  output: json.nullable(),
   createdAt: date,
   updatedAt: date,
   claimedAt: date.nullable(),

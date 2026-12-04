@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema, runnerDriverSchema, type RunnerDriver } from './enums.js';
+import { MAX_STEP_OUTPUT_BYTES } from './prompt.js';
 import { runStatusSchema } from './run-status.js';
 
 /*
@@ -99,6 +100,11 @@ export const runnerJobSchema = z.object({
   prompt: z.string(),
   maxDurationSeconds: z.number().int(),
   maxTurns: z.number().int(),
+  /**
+   * `true`: es un paso de un flujo que declara una salida estructurada. Al terminar bien el
+   * motor, el runner recoge `SANDBOX_OUTPUT_DIR/SANDBOX_OUTPUT_FILE` y lo envía al cerrar.
+   */
+  structuredOutput: z.boolean().default(false),
   skills: z.array(
     z.object({
       name: z.string(),
@@ -127,6 +133,11 @@ export const runnerFinishRequestSchema = z.object({
   status: z.enum(['succeeded', 'failed', 'cancelled', 'timed_out']),
   error: z.string().max(4000).optional(),
   costUsd: z.number().min(0).optional(),
+  /**
+   * Contenido de `salida.json`, tal cual lo dejó el agente. El runner solo mira su tamaño; lo
+   * interpreta y lo valida el plano de control.
+   */
+  output: z.string().max(MAX_STEP_OUTPUT_BYTES).optional(),
 });
 export type RunnerFinishRequest = z.infer<typeof runnerFinishRequestSchema>;
 
@@ -178,6 +189,8 @@ export const runSummarySchema = z.object({
   projectName: z.string(),
   repoAccess: repoAccessSchema,
   workBranch: z.string().nullable(),
+  /** Ejecución de flujo de la que es un paso, o `null` si es una ejecución suelta. */
+  flowRunId: z.uuid().nullable(),
   runnerName: z.string().nullable(),
   requestedByEmail: z.string().nullable(),
   attempt: z.number().int(),
@@ -211,6 +224,8 @@ export const runListResponseSchema = z.object({ runs: z.array(runSummarySchema) 
 export const runResponseSchema = z.object({ run: runSummarySchema });
 export const runDetailResponseSchema = z.object({
   run: runSummarySchema,
+  /** Salida estructurada, si es un paso de un flujo que la declara y ya la dejó. */
+  output: z.record(z.string(), z.unknown()).nullable(),
   skills: z.array(z.object({ name: z.string(), version: z.number().int() })),
   artifacts: z.array(runArtifactViewSchema),
 });

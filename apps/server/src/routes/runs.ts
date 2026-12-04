@@ -21,6 +21,7 @@ import { idParamsSchema } from './params.js';
 const {
   agentVersions,
   agents,
+  flowRunSteps,
   projects,
   runArtifacts,
   runEvents,
@@ -46,6 +47,7 @@ const summaryColumns = {
   projectName: projects.name,
   repoAccess: runs.repoAccess,
   workBranch: runs.workBranch,
+  flowRunId: flowRunSteps.flowRunId,
   runnerName: runners.name,
   requestedByEmail: users.email,
   attempt: runs.attempt,
@@ -70,6 +72,7 @@ export async function selectRuns(
     .innerJoin(agentVersions, eq(agentVersions.id, runs.agentVersionId))
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .leftJoin(runners, eq(runners.id, runs.runnerId))
+    .leftJoin(flowRunSteps, eq(flowRunSteps.id, runs.flowRunStepId))
     .leftJoin(users, eq(users.id, runs.requestedByUserId))
     .where(where)
     .orderBy(
@@ -230,6 +233,7 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
   app.get('/api/runs/:id', { config: { access: 'lector' } }, async (request) => {
     const { id } = idParamsSchema.parse(request.params);
     const run = await loadRunSummary(db, id);
+    const [stored] = await db.select({ output: runs.output }).from(runs).where(eq(runs.id, id));
     const [usedSkills, files] = await Promise.all([
       db
         .select({ name: skills.name, version: skillVersions.version })
@@ -250,7 +254,7 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
         .where(eq(runArtifacts.runId, id))
         .orderBy(asc(runArtifacts.name)),
     ]);
-    return { run, skills: usedSkills, artifacts: files };
+    return { run, output: stored?.output ?? null, skills: usedSkills, artifacts: files };
   });
 
   app.get('/api/runs/:id/events', { config: { access: 'lector' } }, async (request) => {

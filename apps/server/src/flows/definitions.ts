@@ -58,18 +58,19 @@ export async function checkFlowDefinition(
   return validateFlowDefinition(definition, { agents: known });
 }
 
-function rejection(problems: FlowProblem[]): HttpError {
+/** Los primeros problemas en una línea, nombrando el paso y el campo, y cuántos quedan sin nombrar. */
+export function summarizeFlowProblems(problems: FlowProblem[]): string {
   const shown = problems.slice(0, PROBLEMS_IN_MESSAGE).map(describeFlowProblem);
   const rest = problems.length - shown.length;
+  return `${shown.join(' ')}${rest > 0 ? ` (y ${rest} más)` : ''}`;
+}
+
+function rejection(problems: FlowProblem[]): HttpError {
   const count =
     problems.length === 1
       ? 'La definición tiene 1 problema.'
       : `La definición tiene ${problems.length} problemas.`;
-  return new HttpError(
-    400,
-    'invalid_request',
-    `${count} ${shown.join(' ')}${rest > 0 ? ` (y ${rest} más)` : ''}`,
-  );
+  return new HttpError(400, 'invalid_request', `${count} ${summarizeFlowProblems(problems)}`);
 }
 
 export interface SaveFlowOptions {

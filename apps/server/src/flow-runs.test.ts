@@ -1,0 +1,1185 @@
+import { randomBytes } from 'node:crypto';
+import {
+  flowRunDetailResponseSchema,
+  flowRunListResponseSchema,
+  flowRunResponseSchema,
+  flowStepPreviewResponseSchema,
+  runDetailResponseSchema,
+  type FlowRunDetailResponse,
+  type RunnerJob,
+} from '@code-mill/core';
+import { schema } from '@code-mill/db';
+import { asc, eq, inArray } from 'drizzle-orm';
+import type { LightMyRequestResponse } from 'fastify';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { buildApp } from './app.js';
+import { startFlowEngine } from './flows/engine.js';
+import { advanceFlowRun, advanceFlowRuns } from './flows/service.js';
+import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
+
+const { auditLog, flowRunSteps, flowRuns, flowVersions, runSkills, runners, runs, skillVersions } =
+  schema;
+
+/*
+ * El motor de flujos con un runner de mentira: las pruebas hacen de runner llamando al
+ * protocolo (`/api/runner/*`) y hacen avanzar el motor a mano con `advanceFlowRuns`, que es lo
+ * que el plano de control corre por sondeo.
+ */
+
+let ctx: TestContext;
+let admin: LoggedIn;
+let operador: LoggedIn;
+let lector: LoggedIn;
+let projectId: string;
+let skillId: string;
+let counter = 0;
+const agentIds = new Map<string, string>();
+
+interface TestRunner {
+  id: string;
+  token: string;
+  call(path: string, payload?: object): Promise<LightMyRequestResponse>;
+  claim(): Promise<RunnerJob | null>;
+  /** Reclama la siguiente ejecución, la arranca y la cierra. */
+  work(result: {
+    status?: 'succeeded' | 'failed' | 'timed_out';
+    output?: unknown;
+    costUsd?: number;
+    error?: string;
+  }): Promise<RunnerJob>;
+}
+
+async function createRunner(app = ctx.app): Promise<TestRunner> {
+  const created = await admin.request({
+    method: 'POST',
+    url: '/api/runners',
+    payload: { name: `runner-${(counter += 1)}` },
+  });
+  expect(created.statusCode).toBe(201);
+  const { runner, token } = created.json<{ runner: { id: string }; token: string }>();
+  const call = (path: string, payload: object = {}) =>
+    app.inject({
+      method: 'POST',
+      url: `/api/runner/${path}`,
+      headers: { authorization: `Bearer ${token}` },
+      payload,
+    });
+  expect((await call('register', { driver: 'fake', capacity: 8 })).statusCode).toBe(200);
+  const claim = async () => (await call('claim')).json<{ job: RunnerJob | null }>().job;
+  return {
+    id: runner.id,
+    token,
+    call,
+    claim,
+    async work({ status = 'succeeded', output, costUsd, error }) {
+      const job = await claim();
+      if (job === null) throw new Error('no había ninguna ejecución en cola');
+      expect((await call(`runs/${job.runId}/started`)).statusCode).toBe(200);
+      const finished = await call(`runs/${job.runId}/finish`, {
+        status,
+        ...(output === undefined
+          ? {}
+          : { output: typeof output === 'string' ? output : JSON.stringify(output) }),
+        ...(costUsd === undefined ? {} : { costUsd }),
+        ...(error === undefined ? {} : { error }),
+      });
+      expect(finished.statusCode, finished.body).toBe(200);
+      return job;
+    },
+  };
+}
+
+function agentId(name: string): string {
+  const id = agentIds.get(name);
+  if (id === undefined) throw new Error(`no hay agente ${name}`);
+  return id;
+}
+
+const agentPayload = (name: string, rolePrompt = `Eres ${name}.`) => ({
+  engine: 'claude',
+  model: 'sonnet',
+  rolePrompt,
+  maxDurationSeconds: 900,
+  maxTurns: 40,
+  skills: name === 'clasificador' ? [{ skillId, version: null }] : [],
+});
+
+/** Clasifica, decide y sigue con uno de dos agentes que escriben. */
+const threeSteps = (extra: Record<string, unknown> = {}) => ({
+  steps: [
+    {
+      key: 'clasificar',
+      name: 'Clasificar el pedido',
+      type: 'agent',
+      config: {
+        agent: 'clasificador',
+        output: {
+          type: 'object',
+          properties: {
+            tipo: { type: 'string', enum: ['bug', 'feature'] },
+            resumen: { type: 'string' },
+          },
+          required: ['tipo'],
+        },
+      },
+      next: ['decidir'],
+    },
+    {
+      key: 'decidir',
+      type: 'condition',
+      config: {
+        step: 'clasificar',
+        field: 'tipo',
+        branches: [
+          { values: ['bug'], next: ['arreglar'] },
+          { values: ['feature'], next: ['construir'] },
+        ],
+      },
+    },
+    {
+      key: 'arreglar',
+      type: 'agent',
+      config: { agent: 'arreglador', repoAccess: 'write' },
+      inputs: { outputs: [{ step: 'clasificar', fields: ['resumen'] }] },
+      next: ['documentar'],
+    },
+    {
+      key: 'construir',
+      type: 'agent',
+      config: { agent: 'constructor', repoAccess: 'write' },
+      inputs: { request: false, outputs: [{ step: 'clasificar' }] },
+    },
+    {
+      key: 'documentar',
+      type: 'agent',
+      config: { agent: 'constructor', repoAccess: 'write' },
+      inputs: { outputs: [{ step: 'clasificar' }] },
+    },
+  ],
+  ...extra,
+});
+
+/** Un paso que abre dos en paralelo, y uno final que espera a los dos. */
+const parallel = () => ({
+  steps: [
+    { key: 'inicio', type: 'agent', config: { agent: 'clasificador' }, next: ['uno', 'dos'] },
+    { key: 'uno', type: 'agent', config: { agent: 'arreglador' }, next: ['fin'] },
+    { key: 'dos', type: 'agent', config: { agent: 'constructor' }, next: ['fin'] },
+    { key: 'fin', type: 'agent', config: { agent: 'clasificador' } },
+  ],
+});
+
+/** Crea un flujo, se lo asigna a un agente de cara nuevo y devuelve el id de ese agente. */
+async function faceAgentWith(definition: unknown): Promise<{ agentId: string; flowId: string }> {
+  const name = `de-cara-${(counter += 1)}`;
+  const agent = await admin.request({
+    method: 'POST',
+    url: '/api/agents',
+    payload: { name, ...agentPayload(name) },
+  });
+  expect(agent.statusCode, agent.body).toBe(201);
+  const flow = await admin.request({
+    method: 'POST',
+    url: '/api/flows',
+    payload: { name: `flujo-${counter}`, definition },
+  });
+  expect(flow.statusCode, flow.body).toBe(201);
+  const flowId = flow.json<{ flow: { id: string } }>().flow.id;
+  const id = agent.json<{ agentId: string }>().agentId;
+  const assigned = await admin.request({
+    method: 'PATCH',
+    url: `/api/agents/${id}`,
+    payload: { flowId },
+  });
+  expect(assigned.statusCode, assigned.body).toBe(200);
+  return { agentId: id, flowId };
+}
+
+function launchRaw(faceAgentId: string, instruction = 'El botón de pagar no responde') {
+  return operador.request({
+    method: 'POST',
+    url: '/api/flow-runs',
+    payload: { agentId: faceAgentId, projectId, instruction, origin: 'panel' },
+  });
+}
+
+async function launch(definition: unknown, instruction?: string): Promise<string> {
+  const face = await faceAgentWith(definition);
+  const response = await launchRaw(face.agentId, instruction);
+  expect(response.statusCode, response.body).toBe(201);
+  return flowRunResponseSchema.parse(response.json()).flowRun.id;
+}
+
+async function detailOf(id: string): Promise<FlowRunDetailResponse> {
+  const response = await lector.request({ method: 'GET', url: `/api/flow-runs/${id}` });
+  expect(response.statusCode, response.body).toBe(200);
+  return flowRunDetailResponseSchema.parse(response.json());
+}
+
+const stepOf = (detail: FlowRunDetailResponse, key: string) => {
+  const step = detail.steps.find((candidate) => candidate.key === key);
+  if (!step) throw new Error(`la vista no trae el paso ${key}`);
+  return step;
+};
+
+/** Ejecuciones de los pasos de un flujo, en el orden en que se crearon. */
+const runsOf = (flowRunId: string) =>
+  ctx.database.db
+    .select({ run: runs, stepKey: flowRunSteps.stepKey })
+    .from(runs)
+    .innerJoin(flowRunSteps, eq(flowRunSteps.id, runs.flowRunStepId))
+    .where(eq(flowRunSteps.flowRunId, flowRunId))
+    .orderBy(asc(runs.createdAt), asc(runs.id));
+
+const advance = async () => {
+  const result = await advanceFlowRuns(ctx.database.db);
+  expect(result.errors).toEqual([]);
+  return result;
+};
+
+beforeAll(async () => {
+  ctx = await createTestContext();
+  admin = await ctx.loginAs('admin');
+  operador = await ctx.loginAs('operador');
+  lector = await ctx.loginAs('lector');
+
+  const project = await admin.request({
+    method: 'POST',
+    url: '/api/projects',
+    payload: {
+      name: 'demo',
+      repoUrl: 'https://github.com/example/demo.git',
+      defaultBranch: 'main',
+    },
+  });
+  expect(project.statusCode, project.body).toBe(201);
+  projectId = project.json<{ project: { id: string } }>().project.id;
+
+  const skill = await admin.request({
+    method: 'POST',
+    url: '/api/skills',
+    payload: {
+      skillMd: '---\nname: clasificar\ndescription: Clasifica pedidos\n---\nVersión uno.\n',
+      files: [],
+    },
+  });
+  expect(skill.statusCode, skill.body).toBe(201);
+  skillId = skill.json<{ skill: { id: string } }>().skill.id;
+
+  for (const name of ['clasificador', 'arreglador', 'constructor']) {
+    const response = await admin.request({
+      method: 'POST',
+      url: '/api/agents',
+      payload: { name, ...agentPayload(name) },
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    agentIds.set(name, response.json<{ agentId: string }>().agentId);
+  }
+});
+
+afterAll(async () => {
+  await ctx.destroy();
+});
+
+beforeEach(async () => {
+  // Cada prueba empieza sin flujos abiertos ni ejecuciones en cola de la anterior.
+  const { db } = ctx.database;
+  await db.update(flowRunSteps).set({ runId: null });
+  await db.delete(runs);
+  await db.delete(flowRuns);
+  await db.delete(runners);
+});
+
+describe('camino feliz', () => {
+  it('corre el clasificador, decide y sigue con el agente de esa rama, pasando la salida', async () => {
+    const id = await launch(threeSteps());
+    const runner = await createRunner();
+
+    // Al crear, el primer paso ya está en cola con el branch del flujo.
+    let detail = await detailOf(id);
+    expect(detail.flowRun).toMatchObject({ status: 'running', origin: 'panel', costUsd: null });
+    expect(detail.flowRun.branchName).toMatch(/^code-mill\/[a-z0-9]{8}$/);
+    expect(detail.flowRun.requestedByEmail).toBe(operador.user.email);
+    expect(stepOf(detail, 'clasificar')).toMatchObject({ status: 'running', runStatus: 'queued' });
+    expect(stepOf(detail, 'decidir').status).toBeNull();
+
+    const first = await runner.work({
+      output: { tipo: 'bug', resumen: 'El botón no responde', sobra: 'se descarta' },
+      costUsd: 0.1,
+    });
+    expect(first).toMatchObject({
+      agentName: 'clasificador',
+      repoAccess: 'read',
+      workBranch: detail.flowRun.branchName,
+      structuredOutput: true,
+    });
+    // El prompt de rol sigue siendo lo primero; la nota de la salida va antes del pedido.
+    expect(first.prompt.startsWith('Eres clasificador.')).toBe(true);
+    expect(first.prompt).toContain('/home/agent/salida/salida.json');
+    expect(first.prompt).toContain('"enum": [');
+    expect(first.prompt.indexOf('salida.json')).toBeLessThan(first.prompt.indexOf('<pedido>'));
+    expect(first.prompt).toContain('<pedido>\nEl botón de pagar no responde\n</pedido>');
+
+    await advance();
+    detail = await detailOf(id);
+    expect(stepOf(detail, 'clasificar')).toMatchObject({
+      status: 'succeeded',
+      runStatus: 'succeeded',
+      costUsd: 0.1,
+      output: { tipo: 'bug', resumen: 'El botón no responde' },
+    });
+    expect(stepOf(detail, 'decidir')).toMatchObject({
+      status: 'succeeded',
+      runId: null,
+      output: { value: 'bug', branch: 0, next: ['arreglar'] },
+    });
+    expect(stepOf(detail, 'arreglar')).toMatchObject({ status: 'running', repoAccess: 'write' });
+    expect(stepOf(detail, 'construir').status).toBeNull();
+
+    const second = await runner.work({ costUsd: 0.25 });
+    expect(second).toMatchObject({
+      agentName: 'arreglador',
+      repoAccess: 'write',
+      workBranch: detail.flowRun.branchName,
+      structuredOutput: false,
+    });
+    expect(second.prompt.startsWith('Eres arreglador.')).toBe(true);
+    // Recibe el pedido y solo el campo elegido de la salida anterior, todo dentro del pedido.
+    const request = second.prompt.slice(second.prompt.indexOf('<pedido>'));
+    expect(request).toContain('Pedido original de la persona:\n\nEl botón de pagar no responde');
+    expect(request).toContain('Salida del paso "clasificar" (JSON):');
+    expect(request).toContain('"resumen": "El botón no responde"');
+    expect(request).not.toContain('"tipo"');
+
+    await advance();
+    const third = await runner.work({ costUsd: 0.05 });
+    expect(third).toMatchObject({ agentName: 'constructor', repoAccess: 'write' });
+    expect(third.workBranch).toBe(detail.flowRun.branchName);
+
+    const result = await advance();
+    expect(result.finished).toBe(1);
+    detail = await detailOf(id);
+    expect(detail.flowRun).toMatchObject({ status: 'succeeded', error: null });
+    expect(detail.flowRun.costUsd).toBeCloseTo(0.4, 6);
+    expect(detail.flowRun.finishedAt).not.toBeNull();
+    expect(detail.steps.map((step) => [step.key, step.status])).toEqual([
+      ['clasificar', 'succeeded'],
+      ['decidir', 'succeeded'],
+      ['arreglar', 'succeeded'],
+      ['construir', null],
+      ['documentar', 'succeeded'],
+    ]);
+    expect(detail.events.filter((event) => event.type === 'status').at(-1)?.payload).toMatchObject({
+      status: 'succeeded',
+      from: 'running',
+    });
+
+    // Los dos pasos que escriben fueron uno tras otro, sobre el mismo branch.
+    const stepRuns = await runsOf(id);
+    expect(stepRuns.map(({ run, stepKey }) => [stepKey, run.repoAccess, run.workBranch])).toEqual([
+      ['clasificar', 'read', detail.flowRun.branchName],
+      ['arreglar', 'write', detail.flowRun.branchName],
+      ['documentar', 'write', detail.flowRun.branchName],
+    ]);
+    // Las ejecuciones de un flujo no ocupan hilo de Slack.
+    expect(stepRuns.every(({ run }) => run.slackThreadTs === null)).toBe(true);
+  });
+
+  it('la ejecución de un paso enlaza a su flujo y muestra su salida', async () => {
+    const id = await launch(threeSteps());
+    const runner = await createRunner();
+    const job = await runner.work({ output: { tipo: 'feature' } });
+
+    const response = await lector.request({ method: 'GET', url: `/api/runs/${job.runId}` });
+    const run = runDetailResponseSchema.parse(response.json());
+    expect(run.run.flowRunId).toBe(id);
+    expect(run.output).toEqual({ tipo: 'feature' });
+
+    // Con `request: false` el paso no recibe el pedido original.
+    await advance();
+    const next = await runner.claim();
+    expect(next?.agentName).toBe('constructor');
+    expect(next?.prompt).not.toContain('El botón de pagar no responde');
+    expect(next?.prompt).toContain('Salida del paso "clasificar" (JSON):');
+  });
+
+  it('registra la versión del flujo, de cada agente y de cada skill al crear, y esa es la que corre', async () => {
+    const face = await faceAgentWith(threeSteps());
+    const response = await launchRaw(face.agentId);
+    const id = flowRunResponseSchema.parse(response.json()).flowRun.id;
+
+    const [stored] = await ctx.database.db.select().from(flowRuns).where(eq(flowRuns.id, id));
+    expect(Object.keys(stored?.resolved.agents ?? {}).sort()).toEqual([
+      'arreglador',
+      'clasificador',
+      'constructor',
+    ]);
+    expect(stored?.resolved.agents.clasificador).toMatchObject({
+      agentId: agentId('clasificador'),
+      version: 1,
+      skills: [{ name: 'clasificar', version: 1 }],
+    });
+
+    // Después de crear se editan el flujo, el agente del segundo paso y la skill.
+    const edits = await Promise.all([
+      admin.request({
+        method: 'POST',
+        url: `/api/flows/${face.flowId}/versions`,
+        payload: {
+          definition: { steps: [{ key: 'otro', type: 'agent', config: { agent: 'constructor' } }] },
+        },
+      }),
+      admin.request({
+        method: 'POST',
+        url: `/api/agents/${agentId('arreglador')}/versions`,
+        payload: agentPayload('arreglador', 'Rol editado después.'),
+      }),
+      admin.request({
+        method: 'POST',
+        url: `/api/skills/${skillId}/versions`,
+        payload: {
+          skillMd: '---\nname: clasificar\ndescription: Clasifica pedidos\n---\nVersión dos.\n',
+          files: [],
+        },
+      }),
+    ]);
+    expect(edits.map((edit) => edit.statusCode)).toEqual([201, 201, 201]);
+
+    const runner = await createRunner();
+    const first = await runner.work({ output: { tipo: 'bug' } });
+    expect(first.skills).toMatchObject([{ name: 'clasificar', version: 1 }]);
+    await advance();
+    const second = await runner.claim();
+    expect(second?.agentName).toBe('arreglador');
+    expect(second?.prompt.startsWith('Eres arreglador.')).toBe(true);
+
+    const detail = await detailOf(id);
+    expect(detail.flowRun.flowVersion).toBe(1);
+    expect(stepOf(detail, 'arreglar').agentVersion).toBe(1);
+    const used = await ctx.database.db
+      .select({ version: skillVersions.version })
+      .from(runSkills)
+      .innerJoin(skillVersions, eq(skillVersions.id, runSkills.skillVersionId))
+      .where(eq(runSkills.runId, first.runId));
+    expect(used).toEqual([{ version: 1 }]);
+
+    // Restaurar el rol para las demás pruebas.
+    await admin.request({
+      method: 'POST',
+      url: `/api/agents/${agentId('arreglador')}/versions`,
+      payload: agentPayload('arreglador'),
+    });
+  });
+
+  it('queda en la auditoría quién lanzó el flujo y con qué versiones', async () => {
+    const id = await launch(threeSteps());
+    const audits = await ctx.database.db.select().from(auditLog).where(eq(auditLog.entityId, id));
+    expect(audits).toHaveLength(1);
+    expect(audits[0]).toMatchObject({
+      action: 'flow_run.create',
+      entityType: 'flow_run',
+      actorUserId: operador.user.id,
+    });
+    expect(audits[0]?.details).toMatchObject({ flowVersion: 1, project: 'demo' });
+    // La ejecución de cada paso también se audita, con el paso al que pertenece.
+    const [step] = await runsOf(id);
+    const [runAudit] = await ctx.database.db
+      .select()
+      .from(auditLog)
+      .where(eq(auditLog.entityId, step?.run.id ?? ''));
+    expect(runAudit).toMatchObject({ action: 'run.create', actorUserId: operador.user.id });
+    expect(runAudit?.details).toMatchObject({ flowRunStep: step?.run.flowRunStepId });
+  });
+});
+
+describe('salida estructurada', () => {
+  const cases: [string, unknown, RegExp][] = [
+    ['falta el archivo', undefined, /no dejó el archivo/],
+    ['no es JSON', '{tipo: bug', /no es JSON válido/],
+    ['no es un objeto', ['bug'], /debe ser un objeto JSON/],
+    ['falta un campo obligatorio', { resumen: 'x' }, /Falta el campo "tipo"/],
+    ['un valor fuera del enumerado', { tipo: 'otro' }, /"tipo" debe ser uno de: bug, feature/],
+    ['un tipo equivocado', { tipo: 'bug', resumen: 7 }, /"resumen" debe ser un texto/],
+  ];
+
+  it.each(cases)('%s: el paso y el flujo fallan', async (_name, output, message) => {
+    const id = await launch(threeSteps());
+    const runner = await createRunner();
+    const job = await runner.work({ output, costUsd: 0.1 });
+
+    const [run] = await ctx.database.db.select().from(runs).where(eq(runs.id, job.runId));
+    expect(run).toMatchObject({ status: 'failed', output: null });
+    expect(run?.error).toMatch(/^Salida estructurada inválida \(salida\.json\)/);
+    expect(run?.error).toMatch(message);
+
+    await advance();
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toMatch(
+      /^El paso "clasificar" falló: Salida estructurada inválida/,
+    );
+    expect(stepOf(detail, 'clasificar')).toMatchObject({ status: 'failed', output: null });
+    // No se decide ni arranca nada más, y el costo del paso fallido cuenta.
+    expect(stepOf(detail, 'decidir').status).toBeNull();
+    expect(detail.flowRun.costUsd).toBeCloseTo(0.1, 6);
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+
+  it('un paso que no declara salida no la necesita', async () => {
+    const id = await launch({
+      steps: [{ key: 'solo', type: 'agent', config: { agent: 'constructor' } }],
+    });
+    const runner = await createRunner();
+    const job = await runner.work({});
+    expect(job.structuredOutput).toBe(false);
+    expect(job.prompt).not.toContain('salida.json');
+    await advance();
+    expect((await detailOf(id)).flowRun.status).toBe('succeeded');
+  });
+});
+
+describe('paso Condición', () => {
+  const free = (otherwise: string[]) => ({
+    steps: [
+      {
+        key: 'clasificar',
+        type: 'agent',
+        config: {
+          agent: 'clasificador',
+          output: {
+            type: 'object',
+            properties: { tipo: { type: 'string' }, urgente: { type: 'boolean' } },
+            required: [],
+          },
+        },
+        next: ['decidir'],
+      },
+      {
+        key: 'decidir',
+        type: 'condition',
+        config: {
+          step: 'clasificar',
+          field: 'tipo',
+          branches: [{ values: ['bug'], next: ['arreglar'] }],
+          otherwise,
+        },
+      },
+      { key: 'arreglar', type: 'agent', config: { agent: 'arreglador' } },
+      ...(otherwise.length === 0
+        ? []
+        : [{ key: 'construir', type: 'agent', config: { agent: 'constructor' } }]),
+    ],
+  });
+
+  it('sin rama que coincida y sin "otherwise", el flujo falla nombrando el paso', async () => {
+    const id = await launch(free([]));
+    const runner = await createRunner();
+    await runner.work({ output: { tipo: 'pregunta' } });
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toMatch(/^El paso "decidir" falló: Ninguna rama coincide/);
+    expect(detail.flowRun.error).toContain('"pregunta"');
+    expect(stepOf(detail, 'decidir').status).toBe('failed');
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+
+  it('sin rama que coincida sigue por "otherwise"', async () => {
+    const id = await launch(free(['construir']));
+    const runner = await createRunner();
+    await runner.work({ output: { tipo: 'pregunta' } });
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(stepOf(detail, 'decidir').output).toEqual({
+      value: 'pregunta',
+      branch: 'otherwise',
+      next: ['construir'],
+    });
+    expect(stepOf(detail, 'construir').status).toBe('running');
+    expect(stepOf(detail, 'arreglar').status).toBeNull();
+  });
+
+  it('un campo que el agente no dejó no coincide con ninguna rama', async () => {
+    const withOtherwise = await launch(free(['construir']));
+    const runner = await createRunner();
+    await runner.work({ output: { urgente: true } });
+    await advance();
+    expect(stepOf(await detailOf(withOtherwise), 'decidir').output).toEqual({
+      branch: 'otherwise',
+      next: ['construir'],
+    });
+
+    const without = await launch(free([]));
+    // Queda en cola detrás del paso "construir" del flujo anterior.
+    const jobs = [await runner.claim(), await runner.claim()];
+    const classify = jobs.find((job) => job?.agentName === 'clasificador');
+    await runner.call(`runs/${classify?.runId ?? ''}/started`);
+    await runner.call(`runs/${classify?.runId ?? ''}/finish`, {
+      status: 'succeeded',
+      output: JSON.stringify({ urgente: false }),
+    });
+    await advance();
+    expect((await detailOf(without)).flowRun.error).toMatch(/No hay valor para "clasificar\.tipo"/);
+  });
+});
+
+describe('pasos en paralelo', () => {
+  it('los de solo lectura corren a la vez, y el que recibe los dos caminos espera a ambos', async () => {
+    const id = await launch(parallel());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+
+    let detail = await detailOf(id);
+    expect(stepOf(detail, 'uno').status).toBe('running');
+    expect(stepOf(detail, 'dos').status).toBe('running');
+    expect(stepOf(detail, 'fin').status).toBeNull();
+
+    // Los dos están en cola a la vez: un runner con cupo los toma juntos.
+    const jobs = [await runner.claim(), await runner.claim()];
+    expect(jobs.map((job) => job?.agentName).sort()).toEqual(['arreglador', 'constructor']);
+    const finish = async (job: RunnerJob | null) => {
+      await runner.call(`runs/${job?.runId ?? ''}/started`);
+      await runner.call(`runs/${job?.runId ?? ''}/finish`, { status: 'succeeded' });
+    };
+
+    await finish(jobs[0] ?? null);
+    await advance();
+    detail = await detailOf(id);
+    // Terminó uno de los dos caminos: el paso final todavía espera al otro.
+    expect(stepOf(detail, 'fin').status).toBeNull();
+    expect(detail.flowRun.status).toBe('running');
+
+    await finish(jobs[1] ?? null);
+    await advance();
+    expect(stepOf(await detailOf(id), 'fin').status).toBe('running');
+    await runner.work({});
+    await advance();
+    expect((await detailOf(id)).flowRun.status).toBe('succeeded');
+    expect(await runsOf(id)).toHaveLength(4);
+  });
+
+  it('si un paso falla, se cancela el que corría a la vez y el flujo falla cuando este termina', async () => {
+    const id = await launch(parallel());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    const jobs = [await runner.claim(), await runner.claim()];
+    const failing = jobs.find((job) => job?.agentName === 'arreglador');
+    const other = jobs.find((job) => job?.agentName === 'constructor');
+    for (const job of jobs) await runner.call(`runs/${job?.runId ?? ''}/started`);
+    await runner.call(`runs/${failing?.runId ?? ''}/finish`, {
+      status: 'failed',
+      error: 'sin red',
+    });
+
+    await advance();
+    let detail = await detailOf(id);
+    // El otro paso sigue vivo en su sandbox: el flujo no se cierra todavía.
+    expect(detail.flowRun.status).toBe('running');
+    expect(stepOf(detail, 'dos')).toMatchObject({ status: 'running', runStatus: 'cancelling' });
+
+    await runner.call(`runs/${other?.runId ?? ''}/finish`, { status: 'cancelled' });
+    await advance();
+    detail = await detailOf(id);
+    expect(detail.flowRun).toMatchObject({
+      status: 'failed',
+      error: 'El paso "uno" falló: sin red',
+    });
+    expect(stepOf(detail, 'dos').status).toBe('cancelled');
+    expect(stepOf(detail, 'fin').status).toBeNull();
+  });
+
+  it('candado de escritura: dos pasos que escriben no corren a la vez aunque se abran juntos', async () => {
+    const id = await launch(parallel());
+    // El validador no deja guardar esto; se fuerza en la base para probar el candado del motor.
+    const [flowRun] = await ctx.database.db.select().from(flowRuns).where(eq(flowRuns.id, id));
+    const definition = parallel();
+    for (const step of definition.steps) {
+      if (step.key === 'uno' || step.key === 'dos') {
+        Object.assign(step.config, { repoAccess: 'write' });
+      }
+    }
+    await ctx.database.db
+      .update(flowVersions)
+      .set({ definition: definition as never })
+      .where(eq(flowVersions.id, flowRun?.flowVersionId ?? ''));
+
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    let detail = await detailOf(id);
+    expect(stepOf(detail, 'uno').status).toBe('running');
+    expect(stepOf(detail, 'dos').status).toBeNull();
+    await advance();
+    expect(await runsOf(id)).toHaveLength(2);
+
+    await runner.work({});
+    await advance();
+    detail = await detailOf(id);
+    expect(stepOf(detail, 'uno').status).toBe('succeeded');
+    expect(stepOf(detail, 'dos').status).toBe('running');
+    expect(stepOf(detail, 'fin').status).toBeNull();
+  });
+
+  it('dos pasadas del motor a la vez no arrancan dos veces el mismo paso', async () => {
+    const id = await launch(threeSteps());
+    const runner = await createRunner();
+    await runner.work({ output: { tipo: 'bug' } });
+
+    const results = await Promise.all(
+      Array.from({ length: 6 }, () => advanceFlowRuns(ctx.database.db)),
+    );
+    expect(results.flatMap((result) => result.errors)).toEqual([]);
+    expect(await runsOf(id)).toHaveLength(2);
+    const steps = await ctx.database.db
+      .select({ key: flowRunSteps.stepKey })
+      .from(flowRunSteps)
+      .where(eq(flowRunSteps.flowRunId, id));
+    expect(steps.map((step) => step.key).sort()).toEqual(['arreglar', 'clasificar', 'decidir']);
+  });
+
+  it('una pasada no toca un flujo que otra tiene tomado', async () => {
+    const id = await launch(threeSteps());
+    const { db } = ctx.database;
+    await db.transaction(async (tx) => {
+      await tx.select().from(flowRuns).where(eq(flowRuns.id, id)).for('update');
+      expect(await advanceFlowRun(db, id)).toBeNull();
+    });
+    expect((await advanceFlowRun(db, id))?.status).toBe('running');
+  });
+});
+
+describe('cancelar', () => {
+  it('con el paso en un runner: cancela su ejecución y el flujo se cierra cuando esta termina', async () => {
+    const id = await launch(threeSteps());
+    const runner = await createRunner();
+    const job = await runner.claim();
+    await runner.call(`runs/${job?.runId ?? ''}/started`);
+
+    const response = await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(flowRunResponseSchema.parse(response.json()).flowRun.status).toBe('cancelling');
+    const [run] = await ctx.database.db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, job?.runId ?? ''));
+    expect(run?.status).toBe('cancelling');
+    // El runner se entera en su latido.
+    const beat = await runner.call('heartbeat', { activeRunIds: [job?.runId] });
+    expect(beat.json<{ stop: string[] }>().stop).toEqual([job?.runId]);
+
+    // Mientras el runner no confirme, el flujo sigue cancelando: puede haber un sandbox vivo.
+    await advance();
+    expect((await detailOf(id)).flowRun.status).toBe('cancelling');
+    // Pedirlo otra vez no cambia nada ni se audita dos veces.
+    await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+
+    await runner.call(`runs/${job?.runId ?? ''}/finish`, { status: 'cancelled' });
+    await advance();
+    const detail = await detailOf(id);
+    expect(detail.flowRun).toMatchObject({ status: 'cancelled', error: null });
+    expect(stepOf(detail, 'clasificar')).toMatchObject({
+      status: 'cancelled',
+      runStatus: 'cancelled',
+    });
+    expect(stepOf(detail, 'decidir').status).toBeNull();
+
+    const audits = await ctx.database.db.select().from(auditLog).where(eq(auditLog.entityId, id));
+    expect(audits.map((audit) => audit.action).sort()).toEqual([
+      'flow_run.cancel',
+      'flow_run.create',
+    ]);
+    expect(audits.find((audit) => audit.action === 'flow_run.cancel')).toMatchObject({
+      actorUserId: operador.user.id,
+      details: { from: 'running' },
+    });
+  });
+
+  it('mientras el sandbox se prepara: la ejecución reclamada se cancela y no arranca nada más', async () => {
+    const id = await launch(threeSteps());
+    const runner = await createRunner();
+    const job = await runner.claim(); // `preparing`: el runner todavía crea el sandbox
+
+    await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    // Al avisar que el sandbox está listo, el runner recibe la orden de detenerse.
+    const started = await runner.call(`runs/${job?.runId ?? ''}/started`);
+    expect(started.json()).toMatchObject({ status: 'cancelling', stop: true });
+    await runner.call(`runs/${job?.runId ?? ''}/finish`, { status: 'cancelled' });
+    await advance();
+
+    expect((await detailOf(id)).flowRun.status).toBe('cancelled');
+    expect(await runner.claim()).toBeNull();
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+
+  it('con el paso todavía en cola, se cancela en el acto', async () => {
+    const id = await launch(threeSteps());
+    const response = await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    expect(flowRunResponseSchema.parse(response.json()).flowRun.status).toBe('cancelled');
+    const [step] = await runsOf(id);
+    expect(step?.run.status).toBe('cancelled');
+
+    const again = await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    expect(again.statusCode).toBe(409);
+  });
+
+  it('cancelar la ejecución de un paso por su cuenta cancela el flujo', async () => {
+    const id = await launch(threeSteps());
+    const [step] = await runsOf(id);
+    const response = await operador.request({
+      method: 'POST',
+      url: `/api/runs/${step?.run.id ?? ''}/cancel`,
+    });
+    expect(response.statusCode).toBe(200);
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('cancelled');
+    expect(detail.events.map((event) => event.payload.status)).toContain('cancelling');
+  });
+
+  it('un lector no puede lanzar ni cancelar, y sí consultar', async () => {
+    const face = await faceAgentWith(threeSteps());
+    const denied = await lector.request({
+      method: 'POST',
+      url: '/api/flow-runs',
+      payload: { agentId: face.agentId, projectId, instruction: 'hola' },
+    });
+    expect(denied.statusCode).toBe(403);
+    const id = flowRunResponseSchema.parse((await launchRaw(face.agentId)).json()).flowRun.id;
+    const cancel = await lector.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    expect(cancel.statusCode).toBe(403);
+    expect((await detailOf(id)).flowRun.status).toBe('running');
+
+    const list = await lector.request({
+      method: 'GET',
+      url: `/api/flow-runs?agentId=${face.agentId}`,
+    });
+    expect(flowRunListResponseSchema.parse(list.json()).flowRuns.map((row) => row.id)).toEqual([
+      id,
+    ]);
+    const missing = await lector.request({
+      method: 'GET',
+      url: '/api/flow-runs/00000000-0000-4000-8000-000000000000',
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+});
+
+describe('tiempos y costo', () => {
+  it('al vencer el tiempo del flujo cancela el paso en marcha y queda timed_out', async () => {
+    const before = Date.now();
+    const id = await launch(threeSteps({ maxDurationSeconds: 600 }));
+    const detail = await detailOf(id);
+    const seconds = (detail.flowRun.deadlineAt.getTime() - before) / 1000;
+    expect(seconds).toBeGreaterThan(590);
+    expect(seconds).toBeLessThan(610);
+
+    const runner = await createRunner();
+    const job = await runner.claim();
+    await runner.call(`runs/${job?.runId ?? ''}/started`);
+
+    // Antes de la hora no pasa nada.
+    await advanceFlowRuns(ctx.database.db, new Date(before + 500_000));
+    expect((await detailOf(id)).flowRun.status).toBe('running');
+
+    const late = new Date(before + 700_000);
+    await advanceFlowRuns(ctx.database.db, late);
+    const [run] = await ctx.database.db
+      .select()
+      .from(runs)
+      .where(eq(runs.id, job?.runId ?? ''));
+    expect(run?.status).toBe('cancelling');
+    expect((await detailOf(id)).flowRun.status).toBe('running');
+
+    await runner.call(`runs/${job?.runId ?? ''}/finish`, { status: 'cancelled' });
+    await advanceFlowRuns(ctx.database.db, late);
+    expect((await detailOf(id)).flowRun).toMatchObject({
+      status: 'timed_out',
+      error: 'El flujo superó su tiempo máximo',
+    });
+  });
+
+  it('sin tiempo en la definición, el flujo tiene un día', async () => {
+    const before = Date.now();
+    const id = await launch(threeSteps());
+    const hours = ((await detailOf(id)).flowRun.deadlineAt.getTime() - before) / 3_600_000;
+    expect(hours).toBeGreaterThan(23.9);
+    expect(hours).toBeLessThan(24.1);
+  });
+
+  it('un paso que supera su propio tiempo hace fallar el flujo', async () => {
+    const id = await launch(threeSteps());
+    const runner = await createRunner();
+    await runner.work({ status: 'timed_out', error: 'Superó el tiempo máximo de 900 s' });
+    await advance();
+    expect((await detailOf(id)).flowRun).toMatchObject({
+      status: 'failed',
+      error: 'El paso "clasificar" superó su tiempo máximo',
+    });
+  });
+
+  it('al llegar al tope de costo no arranca el paso siguiente', async () => {
+    const id = await launch(threeSteps({ maxCostUsd: 0.5 }));
+    const runner = await createRunner();
+    await runner.work({ output: { tipo: 'bug' }, costUsd: 0.2 });
+    await advance();
+    // Debajo del tope sigue; el segundo paso lo supera, pero no se corta a la mitad.
+    await runner.work({ costUsd: 0.45 });
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.maxCostUsd).toBe(0.5);
+    expect(detail.flowRun.costUsd).toBeCloseTo(0.65, 6);
+    expect(detail.flowRun.error).toBe(
+      'El flujo llegó a su tope de costo (US$ 0.65 de US$ 0.50) y no arrancó más pasos',
+    );
+    expect(stepOf(detail, 'arreglar').status).toBe('succeeded');
+    expect(stepOf(detail, 'documentar').status).toBeNull();
+    expect(await runsOf(id)).toHaveLength(2);
+  });
+
+  it('pasar el tope en el último paso no hace fallar un flujo que ya terminó', async () => {
+    const id = await launch({
+      steps: [{ key: 'solo', type: 'agent', config: { agent: 'constructor' } }],
+      maxCostUsd: 0.1,
+    });
+    const runner = await createRunner();
+    await runner.work({ costUsd: 3 });
+    await advance();
+    expect((await detailOf(id)).flowRun).toMatchObject({ status: 'succeeded', costUsd: 3 });
+  });
+});
+
+describe('reinicio de app', () => {
+  it('otra instancia de la aplicación retoma el flujo donde estaba', async () => {
+    const id = await launch(threeSteps());
+    const first = await createRunner();
+    const job = await first.claim();
+    await first.call(`runs/${job?.runId ?? ''}/started`);
+
+    // La aplicación "se reinicia": otra instancia sobre la misma base, sin nada en memoria.
+    const restarted = await buildApp({
+      db: ctx.database.db,
+      secretsKey: randomBytes(32),
+      artifactsDir: '/tmp',
+      pingDatabase: () => ctx.database.ping(),
+    });
+    const stop = startFlowEngine(ctx.database.db, restarted.log);
+    try {
+      const finished = await restarted.inject({
+        method: 'POST',
+        url: `/api/runner/runs/${job?.runId ?? ''}/finish`,
+        headers: { authorization: `Bearer ${first.token}` },
+        payload: { status: 'succeeded', output: JSON.stringify({ tipo: 'feature' }) },
+      });
+      expect(finished.statusCode, finished.body).toBe(200);
+
+      // El motor avanza solo, por sondeo: nadie le avisa de que la ejecución terminó.
+      await expect
+        .poll(async () => stepOf(await detailOf(id), 'construir').status, {
+          timeout: 10_000,
+          interval: 200,
+        })
+        .toBe('running');
+    } finally {
+      stop();
+      await restarted.close();
+    }
+    expect(stepOf(await detailOf(id), 'decidir').output).toMatchObject({ branch: 1 });
+  });
+});
+
+describe('lo que no se puede lanzar', () => {
+  it('un agente sin flujo asignado', async () => {
+    const response = await launchRaw(agentId('constructor'));
+    expect(response.statusCode).toBe(400);
+    expect(response.json<{ error: string }>().error).toMatch(/no tiene un flujo asignado/);
+  });
+
+  it('un flujo inactivo', async () => {
+    const face = await faceAgentWith(threeSteps());
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/flows/${face.flowId}`,
+      payload: { active: false },
+    });
+    const response = await launchRaw(face.agentId);
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string }>().error).toMatch(/está inactivo/);
+  });
+
+  it('un flujo con pasos que el motor todavía no ejecuta, nombrando el paso', async () => {
+    const face = await faceAgentWith({
+      steps: [
+        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['entregar'] },
+        { key: 'entregar', type: 'delivery', config: { kind: 'branch' } },
+      ],
+    });
+    const response = await launchRaw(face.agentId);
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string }>().error).toMatch(
+      /no se puede ejecutar\. Paso "entregar" \(type\): Los pasos de tipo Entrega todavía no se pueden ejecutar/,
+    );
+    expect(await ctx.database.db.select().from(flowRuns)).toEqual([]);
+  });
+
+  it('un paso que pide archivos de otro', async () => {
+    const face = await faceAgentWith({
+      steps: [
+        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['usar'] },
+        {
+          key: 'usar',
+          type: 'agent',
+          config: { agent: 'arreglador' },
+          inputs: { files: [{ step: 'hacer' }] },
+        },
+      ],
+    });
+    const response = await launchRaw(face.agentId);
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string }>().error).toMatch(/Paso "usar" \(inputs\.files\)/);
+  });
+
+  it('un flujo cuyo agente se desactivó después de guardarlo', async () => {
+    const name = `temporal-${(counter += 1)}`;
+    const created = await admin.request({
+      method: 'POST',
+      url: '/api/agents',
+      payload: { name, ...agentPayload(name) },
+    });
+    const temporalId = created.json<{ agentId: string }>().agentId;
+    const face = await faceAgentWith({
+      steps: [{ key: 'hacer', type: 'agent', config: { agent: name } }],
+    });
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/agents/${temporalId}`,
+      payload: { active: false },
+    });
+
+    const response = await launchRaw(face.agentId);
+    expect(response.statusCode).toBe(409);
+    expect(response.json<{ error: string }>().error).toContain(`El agente "${name}" está inactivo`);
+  });
+
+  it('si un agente se desactiva a mitad del flujo, su paso falla con ese motivo', async () => {
+    const name = `fugaz-${(counter += 1)}`;
+    const created = await admin.request({
+      method: 'POST',
+      url: '/api/agents',
+      payload: { name, ...agentPayload(name) },
+    });
+    const fugazId = created.json<{ agentId: string }>().agentId;
+    const id = await launch({
+      steps: [
+        { key: 'antes', type: 'agent', config: { agent: 'constructor' }, next: ['despues'] },
+        { key: 'despues', type: 'agent', config: { agent: name } },
+      ],
+    });
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/agents/${fugazId}`,
+      payload: { active: false },
+    });
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(detail.flowRun).toMatchObject({
+      status: 'failed',
+      error: `El paso "despues" falló: El agente ${name} está inactivo`,
+    });
+    expect(stepOf(detail, 'despues')).toMatchObject({ status: 'failed', runId: null });
+  });
+});
+
+describe('vista previa de un paso', () => {
+  it('arma el prompt con las mismas piezas que la ejecución', async () => {
+    const face = await faceAgentWith(threeSteps());
+    const response = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/arreglar/preview`,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const preview = flowStepPreviewResponseSchema.parse(response.json());
+    expect(preview).toMatchObject({
+      step: 'arreglar',
+      agentName: 'arreglador',
+      repoAccess: 'write',
+      problems: [],
+    });
+    expect(preview.prompt.startsWith('Eres arreglador.')).toBe(true);
+    expect(preview.prompt).toContain('code-mill/<id>');
+    expect(preview.prompt).toContain('(aquí va el pedido de quien lanza el flujo)');
+    expect(preview.prompt).toContain('Salida del paso "clasificar" (JSON):');
+    expect(preview.prompt).toContain('"resumen": "texto"');
+
+    // Lo que ve la vista previa es lo que recibe el runner, salvo el pedido y las salidas.
+    const id = flowRunResponseSchema.parse((await launchRaw(face.agentId, 'PEDIDO')).json()).flowRun
+      .id;
+    const runner = await createRunner();
+    await runner.work({ output: { tipo: 'bug', resumen: 'texto' } });
+    await advance();
+    const job = await runner.claim();
+    const branch = (await detailOf(id)).flowRun.branchName;
+    expect(job?.prompt).toBe(
+      preview.prompt
+        .replace('code-mill/<id>', branch)
+        .replace('(aquí va el pedido de quien lanza el flujo)', 'PEDIDO'),
+    );
+  });
+
+  it('la del primer paso muestra la nota de la salida y sus skills', async () => {
+    const face = await faceAgentWith(threeSteps());
+    const response = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/clasificar/preview`,
+    });
+    const preview = flowStepPreviewResponseSchema.parse(response.json());
+    expect(preview.prompt).toContain('/home/agent/salida/salida.json');
+    expect(preview.skills).toEqual([{ name: 'clasificar', version: expect.any(Number) as number }]);
+  });
+
+  it('solo existe para pasos Agente que el flujo tiene', async () => {
+    const face = await faceAgentWith(threeSteps());
+    const condition = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/decidir/preview`,
+    });
+    expect(condition.statusCode).toBe(400);
+    const missing = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/no-existe/preview`,
+    });
+    expect(missing.statusCode).toBe(404);
+  });
+});
+
+describe('estado del flujo', () => {
+  it('solo cambia por el servicio: cada cambio deja su evento y no hay saltos inválidos', async () => {
+    const id = await launch(threeSteps());
+    await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    const detail = await detailOf(id);
+    const statuses = detail.events
+      .filter((event) => event.type === 'status')
+      .map((event) => [event.payload.from ?? null, event.payload.status]);
+    expect(statuses).toEqual([
+      [null, 'running'],
+      ['running', 'cancelling'],
+      ['cancelling', 'cancelled'],
+    ]);
+    // Un flujo cerrado no vuelve a avanzar.
+    await advance();
+    const rows = await ctx.database.db
+      .select({ status: flowRuns.status })
+      .from(flowRuns)
+      .where(inArray(flowRuns.id, [id]));
+    expect(rows).toEqual([{ status: 'cancelled' }]);
+  });
+});

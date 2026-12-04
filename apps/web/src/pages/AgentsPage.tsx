@@ -690,8 +690,8 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
           </select>
         </label>
         <p className="muted">
-          Con un flujo asignado, el agente lo lanzará en vez de una ejecución suelta. Los flujos
-          todavía no se ejecutan: por ahora el agente sigue trabajando como siempre.
+          Con un flujo asignado, "Nueva ejecución" lanza el flujo en vez de una ejecución suelta.
+          Desde Slack el agente todavía responde con una ejecución suelta.
         </p>
         <div className="grid-2">
           {secretSelect('Token del bot (xoxb-…)', bot, setBot, agent.slackBotTokenSecret)}

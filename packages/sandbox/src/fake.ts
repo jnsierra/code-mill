@@ -1,4 +1,4 @@
-import { cp, mkdir, readdir } from 'node:fs/promises';
+import { cp, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ExecOptions, ExecResult, SandboxDriver, SandboxInfo, SandboxSpec } from './driver.js';
 
@@ -24,6 +24,8 @@ export interface FakeDriverOptions {
    * Sin ella, `copyIn` solo se anota.
    */
   rootDir?: string;
+  /** Borra de `rootDir` los archivos de un sandbox al eliminarlo, como haría uno de verdad. */
+  cleanOnRemove?: boolean;
   /** Milisegundos que tarda `create`. */
   createDelayMs?: number;
 }
@@ -152,11 +154,15 @@ export class FakeSandboxDriver implements SandboxDriver {
     if (exists) await cp(source, hostPath, { recursive: true });
   }
 
-  remove(name: string): Promise<void> {
+  async remove(name: string): Promise<void> {
     this.calls.push(`remove ${name}`);
     this.sandboxes.get(name)?.abort.abort();
     this.sandboxes.delete(name);
-    return Promise.resolve();
+    // El nombre acaba en una ruta que se borra: solo uno que no pueda salir de `rootDir`.
+    const safeName = /^[a-z0-9][a-z0-9-]{0,62}$/.test(name);
+    if (this.options.rootDir !== undefined && this.options.cleanOnRemove === true && safeName) {
+      await rm(join(this.options.rootDir, name), { recursive: true, force: true });
+    }
   }
 
   list(): Promise<SandboxInfo[]> {

@@ -5,6 +5,8 @@ import {
   agentVersionSkills,
   agentVersions,
   agents,
+  flowRunSteps,
+  flowRuns,
   flowVersions,
   flows,
   projectSlackChannels,
@@ -418,6 +420,154 @@ describe('restricciones de la base', () => {
         .values({ name: 'flujo-fantasma', flowId: '7f1f0a3e-8d4c-4a57-9d0e-2a4a6a3a9b10' });
 
       expect(await violatedConstraint(insert)).toBe('agents_flow_id_flows_id_fk');
+    });
+  });
+  describe('ejecuciones de flujo', () => {
+    let flowId: string;
+    let flowVersionId: string;
+    let otherVersionId: string;
+    let flowCounter = 0;
+
+    beforeAll(async () => {
+      const definition = { steps: [] };
+      const [flow] = await database.db.insert(flows).values({ name: 'f-corre' }).returning();
+      const [other] = await database.db.insert(flows).values({ name: 'f-otro' }).returning();
+      if (!flow || !other) throw new Error('no se crearon los flujos');
+      const [version] = await database.db
+        .insert(flowVersions)
+        .values({ flowId: flow.id, version: 1, definition })
+        .returning();
+      const [otherVersion] = await database.db
+        .insert(flowVersions)
+        .values({ flowId: other.id, version: 1, definition })
+        .returning();
+      if (!version || !otherVersion) throw new Error('no se crearon las versiones');
+      flowId = flow.id;
+      flowVersionId = version.id;
+      otherVersionId = otherVersion.id;
+    });
+
+    const flowRun = (values: Partial<typeof flowRuns.$inferInsert> = {}) =>
+      database.db
+        .insert(flowRuns)
+        .values({
+          flowId,
+          flowVersionId,
+          agentId,
+          projectId,
+          origin: 'panel',
+          instruction: 'hola',
+          branchName: `code-mill/flujo${String((flowCounter += 1))}`,
+          resolved: { agents: {} },
+          deadlineAt: new Date(Date.now() + 60_000),
+          ...values,
+        })
+        .returning();
+
+    it('nace en running, sin costo y sin fecha de cierre', async () => {
+      const [row] = await flowRun();
+      expect(row).toMatchObject({
+        status: 'running',
+        costUsd: null,
+        maxCostUsd: null,
+        finishedAt: null,
+        error: null,
+      });
+    });
+
+    it('la versión registrada tiene que ser del flujo registrado', async () => {
+      expect(await violatedConstraint(flowRun({ flowVersionId: otherVersionId }))).toBe(
+        'flow_runs_flow_version_fk',
+      );
+    });
+
+    it('el branch lleva el prefijo, y el costo y su tope no son negativos', async () => {
+      expect(await violatedConstraint(flowRun({ branchName: 'main' }))).toBe(
+        'flow_runs_branch_prefix',
+      );
+      expect(await violatedConstraint(flowRun({ branchName: 'code-mill/' }))).toBe(
+        'flow_runs_branch_prefix',
+      );
+      expect(await violatedConstraint(flowRun({ costUsd: -1 }))).toBe(
+        'flow_runs_cost_not_negative',
+      );
+      expect(await violatedConstraint(flowRun({ maxCostUsd: 0 }))).toBe(
+        'flow_runs_max_cost_positive',
+      );
+      expect(await violatedConstraint(flowRun({ resolved: [] as never }))).toBe(
+        'flow_runs_resolved_object',
+      );
+    });
+
+    it('no se borra la versión de un flujo que una ejecución usó', async () => {
+      await flowRun();
+      expect(
+        await violatedConstraint(
+          database.db.delete(flowVersions).where(eq(flowVersions.id, flowVersionId)),
+        ),
+      ).toBe('flow_runs_flow_version_fk');
+    });
+
+    it('un paso no se repite en la misma vuelta, y su vuelta empieza en 1', async () => {
+      const [row] = await flowRun();
+      if (!row) throw new Error('no se creó la ejecución de flujo');
+      const step = (iteration?: number) =>
+        database.db.insert(flowRunSteps).values({
+          flowRunId: row.id,
+          stepKey: 'clasificar',
+          type: 'agent',
+          ...(iteration === undefined ? {} : { iteration }),
+        });
+      await step();
+
+      expect(await violatedConstraint(step())).toBe('flow_run_steps_step_iteration_unique');
+      expect(await violatedConstraint(step(0))).toBe('flow_run_steps_iteration_positive');
+      await step(2);
+    });
+
+    it('la ejecución de un paso no lleva hilo de Slack', async () => {
+      const [row] = await flowRun();
+      if (!row) throw new Error('no se creó la ejecución de flujo');
+      const [step] = await database.db
+        .insert(flowRunSteps)
+        .values({ flowRunId: row.id, stepKey: 'uno', type: 'agent' })
+        .returning();
+      if (!step) throw new Error('no se creó el paso');
+      const run = (extra: Partial<typeof runs.$inferInsert> = {}) =>
+        database.db
+          .insert(runs)
+          .values({
+            agentId,
+            agentVersionId,
+            projectId,
+            origin: 'panel',
+            instruction: 'hola',
+            flowRunStepId: step.id,
+            ...extra,
+          })
+          .returning();
+
+      expect(await violatedConstraint(run(newThread()))).toBe('runs_flow_step_without_slack');
+      const [created] = await run();
+      expect(created).toMatchObject({ flowRunStepId: step.id, output: null });
+      // Mientras una ejecución apunte al paso, el paso no se borra.
+      expect(
+        await violatedConstraint(
+          database.db.delete(flowRunSteps).where(eq(flowRunSteps.id, step.id)),
+        ),
+      ).toBe('runs_flow_run_step_id_flow_run_steps_id_fk');
+    });
+
+    it('un paso no puede apuntar a una ejecución que no existe', async () => {
+      const [row] = await flowRun();
+      if (!row) throw new Error('no se creó la ejecución de flujo');
+      const insert = database.db.insert(flowRunSteps).values({
+        flowRunId: row.id,
+        stepKey: 'uno',
+        type: 'agent',
+        runId: '7f1f0a3e-8d4c-4a57-9d0e-2a4a6a3a9b10',
+      });
+      expect(await violatedConstraint(insert)).toBe('flow_run_steps_run_id_runs_id_fk');
     });
   });
 });

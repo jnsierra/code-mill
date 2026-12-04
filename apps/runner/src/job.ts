@@ -1,6 +1,13 @@
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
-import { SANDBOX_ARTIFACTS_DIR, type RunnerFinishRequest, type RunnerJob } from '@code-mill/core';
+import {
+  MAX_STEP_OUTPUT_BYTES,
+  SANDBOX_ARTIFACTS_DIR,
+  SANDBOX_OUTPUT_DIR,
+  SANDBOX_OUTPUT_FILE,
+  type RunnerFinishRequest,
+  type RunnerJob,
+} from '@code-mill/core';
 import { ENGINE_ADAPTERS } from '@code-mill/engines';
 import type { SandboxDriver } from '@code-mill/sandbox';
 import { collectArtifacts } from './artifacts.js';
@@ -141,7 +148,13 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         `${adapter.skillsDir}/${name}`,
       );
     }
-    const prepared = await driver.exec(job.sandboxName, ['mkdir', '-p', SANDBOX_ARTIFACTS_DIR]);
+    const prepared = await driver.exec(job.sandboxName, [
+      'mkdir',
+      '-p',
+      SANDBOX_ARTIFACTS_DIR,
+      // Carpeta de la salida estructurada, fuera del repo y de los artefactos.
+      ...(job.structuredOutput ? [SANDBOX_OUTPUT_DIR] : []),
+    ]);
     if (prepared.exitCode !== 0 && stopped() === null) {
       throw new Error(`no se pudo preparar el sandbox (código ${prepared.exitCode})`);
     }
@@ -190,9 +203,33 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       }
       return { status: 'failed', error: finished.outcome.error ?? 'El motor falló', ...cost };
     }
+    // La salida estructurada se recoge antes del push: sin ella el paso ya falló y no tiene
+    // sentido subir su trabajo.
+    let output: { output?: string } = {};
+    if (job.structuredOutput) {
+      const collected = await collectOutput();
+      if (stopped() !== null) return stoppedResult();
+      if ('problem' in collected) {
+        if (job.repoAccess === 'write') {
+          events.push('log', {
+            level: 'warn',
+            text: `sin salida estructurada: no se sube el branch ${job.workBranch ?? ''}`,
+          });
+        }
+        return {
+          status: 'failed',
+          error: `Salida estructurada inválida (${SANDBOX_OUTPUT_FILE}): ${collected.problem}`,
+          ...cost,
+        };
+      }
+      events.push('log', {
+        text: `salida estructurada: ${SANDBOX_OUTPUT_FILE} (${collected.bytes} bytes)`,
+      });
+      output = { output: collected.text };
+    }
     // Solo lo marcado "escribe" sale del sandbox. De una ejecución de solo lectura no se trae
     // nada: los commits que haya hecho el agente mueren con el sandbox.
-    if (job.repoAccess !== 'write') return { status: 'succeeded', ...cost };
+    if (job.repoAccess !== 'write') return { status: 'succeeded', ...cost, ...output };
 
     // El sandbox sigue vivo: el branch se trae de él, y `run` lo elimina después.
     let push: PushOutcome;
@@ -213,7 +250,32 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     if (push.status === 'rejected') {
       return { status: 'failed', error: `Push rechazado: ${push.reason}`, ...cost };
     }
-    return { status: 'succeeded', ...cost };
+    return { status: 'succeeded', ...cost, ...output };
+  };
+
+  /**
+   * Trae `salida.json` del sandbox. Aquí solo se mira que sea un archivo normal y que no pase
+   * del tope; su contenido lo interpreta y lo valida el plano de control.
+   */
+  const collectOutput = async (): Promise<
+    { text: string; bytes: number } | { problem: string }
+  > => {
+    const hostDir = join(jobDir, 'output');
+    try {
+      await mkdir(jobDir, { recursive: true });
+      await driver.copyOut(job.sandboxName, SANDBOX_OUTPUT_DIR, hostDir);
+    } catch (error) {
+      return { problem: `no se pudo recoger del sandbox: ${(error as Error).message}` };
+    }
+    const path = join(hostDir, SANDBOX_OUTPUT_FILE);
+    const info = await lstat(path).catch(() => null);
+    if (info === null) return { problem: 'El agente no dejó el archivo.' };
+    // Un enlace simbólico creado por el agente podría apuntar a cualquier archivo del host.
+    if (!info.isFile()) return { problem: 'No es un archivo normal.' };
+    if (info.size > MAX_STEP_OUTPUT_BYTES) {
+      return { problem: `Pesa más de ${MAX_STEP_OUTPUT_BYTES / 1024} KiB.` };
+    }
+    return { text: await readFile(path, 'utf8'), bytes: info.size };
   };
 
   /** Trae la carpeta de artefactos del sandbox y la sube. Un fallo aquí no tumba la ejecución. */

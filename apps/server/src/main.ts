@@ -8,6 +8,7 @@ import { buildApp } from './app.js';
 import { deleteExpiredSessions } from './auth/sessions.js';
 import { loadConfig } from './config.js';
 import { ensureFirstAdmin } from './first-admin.js';
+import { startFlowEngine } from './flows/engine.js';
 import { ArtifactStore } from './runs/artifacts.js';
 import { startRunSweeper } from './runs/sweeper.js';
 import { assertMasterKeyMatches } from './secrets/store.js';
@@ -79,6 +80,7 @@ if (firstAdmin === 'created') {
 }
 await deleteExpiredSessions(database.db);
 const stopSweeper = startRunSweeper(database.db, app.log);
+const stopFlowEngine = startFlowEngine(database.db, app.log);
 slack.start();
 
 let closing = false;
@@ -88,6 +90,7 @@ async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'cerrando');
   try {
     stopSweeper();
+    stopFlowEngine();
     await slack.stop();
     await app.close();
     await database.close();

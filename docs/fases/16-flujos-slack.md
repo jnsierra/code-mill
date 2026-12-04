@@ -8,6 +8,8 @@ Que mencionar a un agente de cara con flujo lance el flujo, que el hilo quede li
 
 Fase 15. Leer "Slack en la 0.1" y las reglas 3 y 7.
 
+De la fase 15 (leer sus notas de cierre): `createFlowRun` está en `apps/server/src/flows/service.ts` y hoy solo acepta lo que viene del panel; `flow_runs` todavía no tiene las columnas de Slack ni `slack_reported_at`, que entran con la migración de esta fase junto al índice único; un paso que el motor todavía no ejecuta se rechaza al lanzar, así que Entrega hay que quitarlo de `flowExecutionProblems` y darle su caso en `advance`; y un flujo solo llega a un estado final cuando no queda ninguna ejecución suya viva.
+
 ## Tareas
 
 - [ ] `handler.ts`: si el agente mencionado tiene flujo, llama a `createFlowRun` en lugar de `createRun`. Sin flujo, todo sigue igual.

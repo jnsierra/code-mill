@@ -15,11 +15,13 @@ import {
   unique,
   uniqueIndex,
   uuid,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { users } from './admin.js';
 import { agentVersions, agents } from './agents.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
 import { repoAccessEnum, runOriginEnum, runStatusEnum } from './enums.js';
+import { flowRunSteps } from './flow-runs.js';
 import { projects } from './projects.js';
 import { runners } from './runners.js';
 import { skillVersions } from './skills.js';
@@ -66,6 +68,15 @@ export const runs = pgTable(
     runnerEventCursor: integer('runner_event_cursor').notNull().default(0),
     error: text('error'),
     costUsd: numeric('cost_usd', { precision: 12, scale: 6, mode: 'number' }),
+    /**
+     * Paso de una ejecución de flujo al que pertenece. Vacío: es una ejecución suelta. Las de
+     * un flujo no llevan columnas de Slack: quien publica es el flujo.
+     */
+    flowRunStepId: uuid('flow_run_step_id').references((): AnyPgColumn => flowRunSteps.id, {
+      onDelete: 'restrict',
+    }),
+    /** Salida estructurada del paso, ya validada contra su esquema. */
+    output: jsonb('output').$type<Record<string, unknown>>(),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     claimedAt: timestamp('claimed_at', { withTimezone: true }),
@@ -100,6 +111,10 @@ export const runs = pgTable(
       'runs_work_branch_prefix',
       sql`${t.workBranch} is null or ${t.workBranch} like ${sql.raw(`'${WORK_BRANCH_PREFIX}_%'`)}`,
     ),
+    check(
+      'runs_flow_step_without_slack',
+      sql`${t.flowRunStepId} is null or ${t.slackThreadTs} is null`,
+    ),
     check('runs_cost_not_negative', sql`${t.costUsd} is null or ${t.costUsd} >= 0`),
     // Reclamo de la cola: la más antigua en espera.
     index('runs_queue_idx')
@@ -112,6 +127,7 @@ export const runs = pgTable(
     index('runs_created_at_idx').on(t.createdAt),
     index('runs_agent_id_idx').on(t.agentId),
     index('runs_project_id_idx').on(t.projectId),
+    index('runs_flow_run_step_id_idx').on(t.flowRunStepId),
   ],
 );
 

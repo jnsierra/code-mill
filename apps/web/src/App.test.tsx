@@ -293,14 +293,15 @@ describe('App', () => {
       [['agents'], agents],
     ];
 
-    it('la lista muestra versión, pasos y estado, y avisa de que aún no se ejecutan', () => {
+    it('la lista muestra versión, pasos y estado, y dice cómo se lanza un flujo', () => {
       const html = render('/flujos', session('lector'), undefined, seed());
 
       expect(html).toContain('<h1>Flujos</h1>');
       expect(html).toContain('flujo-de-ayuda');
       expect(html).toContain('Responde dudas.');
       expect(html).toMatch(/<td>v(<!-- -->)?2<\/td>/);
-      expect(html).toContain('Los flujos todavía no se ejecutan');
+      expect(html).toContain('Un flujo corre cuando se lanza');
+      expect(html).not.toContain('todavía no se ejecutan');
     });
 
     it.each(['operador', 'lector'] as const)('%s los ve pero no los cambia', (role) => {
@@ -414,7 +415,8 @@ describe('App', () => {
       expect(html).toMatch(
         new RegExp(`<option value="${flowId}" selected="">flujo-de-ayuda</option>`),
       );
-      expect(html).toContain('Los flujos\n          todavía no se ejecutan'.replace(/\s+/g, ' '));
+      expect(html).toContain('lanza el flujo en vez de una ejecución suelta');
+      expect(html).not.toContain('todavía no se ejecutan');
 
       const list = render('/agentes', session('lector'), undefined, agentSeed);
       expect(list).toContain('<th>Flujo</th>');
@@ -478,6 +480,7 @@ describe('App', () => {
       projectName: 'ejemplo',
       repoAccess: 'write',
       workBranch: 'code-mill/33333333',
+      flowRunId: null,
       runnerName: 'mac',
       requestedByEmail: 'operador@example.com',
       attempt: 1,
@@ -489,7 +492,7 @@ describe('App', () => {
       finishedAt: now,
     };
     const detail = (changes: object = {}) =>
-      [['runs', id], { run: { ...run, ...changes }, skills: [], artifacts: [] }] as [
+      [['runs', id], { run: { ...run, ...changes }, output: null, skills: [], artifacts: [] }] as [
         readonly unknown[],
         unknown,
       ];
@@ -550,6 +553,247 @@ describe('App', () => {
       expect(html).toContain('aaaaaaaaaa segundo cambio');
       expect(html).toContain('Sin commits nuevos');
       expect(html).toContain('rechazado: <!-- -->toca la ruta protegida .github/x');
+    });
+  });
+  describe('ejecuciones de flujo', () => {
+    const now = new Date();
+    const id = '66666666-6666-4666-8666-666666666666';
+    const runId = '77777777-7777-4777-8777-777777777777';
+    const agentId = '44444444-4444-4444-8444-444444444444';
+    const flowRun = {
+      id,
+      status: 'running',
+      origin: 'panel',
+      instruction: 'El botón de pagar no responde',
+      flowId: '55555555-5555-4555-8555-555555555555',
+      flowName: 'flujo-de-desarrollo',
+      flowVersion: 3,
+      agentId,
+      agentName: 'agente-fabric',
+      projectId: '11111111-1111-4111-8111-111111111111',
+      projectName: 'ejemplo',
+      branchName: 'code-mill/66666666',
+      requestedByEmail: 'operador@example.com',
+      error: null,
+      costUsd: 0.35,
+      maxCostUsd: 5,
+      deadlineAt: new Date(now.getTime() + 3_600_000),
+      createdAt: now,
+      finishedAt: null,
+    };
+    const step = (key: string, changes: object = {}) => ({
+      key,
+      name: '',
+      type: 'agent',
+      agentName: 'clasificador',
+      agentVersion: 2,
+      repoAccess: 'read',
+      status: null,
+      runId: null,
+      runStatus: null,
+      costUsd: null,
+      input: null,
+      output: null,
+      error: null,
+      startedAt: null,
+      finishedAt: null,
+      ...changes,
+    });
+    const steps = [
+      step('clasificar', {
+        name: 'Clasificar el pedido',
+        status: 'succeeded',
+        runId,
+        runStatus: 'succeeded',
+        costUsd: 0.1,
+        output: { tipo: 'bug', resumen: 'No paga' },
+        startedAt: now,
+        finishedAt: new Date(now.getTime() + 65_000),
+      }),
+      step('decidir', {
+        type: 'condition',
+        agentName: null,
+        agentVersion: null,
+        repoAccess: null,
+        status: 'succeeded',
+        output: { value: 'bug', branch: 0, next: ['arreglar'] },
+        startedAt: now,
+        finishedAt: now,
+      }),
+      step('arreglar', {
+        agentName: 'arreglador',
+        repoAccess: 'write',
+        status: 'running',
+        runId: agentId,
+        runStatus: 'running',
+        startedAt: now,
+      }),
+      step('construir', { agentName: 'constructor', repoAccess: 'write' }),
+    ];
+    const events = [
+      { id: 1, type: 'status', payload: { status: 'running' }, createdAt: now },
+      { id: 2, type: 'step', payload: { step: 'clasificar', status: 'succeeded' }, createdAt: now },
+    ];
+    const seed = (
+      changes: object = {},
+      stepList: object[] = steps,
+    ): [readonly unknown[], unknown][] => [
+      [['flow-runs', id], { flowRun: { ...flowRun, ...changes }, steps: stepList, events }],
+      [['flow-runs', 'list'], { flowRuns: [{ ...flowRun, ...changes }] }],
+    ];
+    const agents = (flowName: string | null) =>
+      [
+        ['agents'],
+        {
+          agents: [
+            {
+              id: agentId,
+              name: 'agente-fabric',
+              description: '',
+              active: true,
+              version: 2,
+              engine: 'claude',
+              model: 'sonnet',
+              skillCount: 0,
+              slackConfigured: false,
+              flowName,
+            },
+          ],
+        },
+      ] as [readonly unknown[], unknown];
+
+    it('la lista de ejecuciones lleva a las de flujo, y esta las muestra con su estado y costo', () => {
+      expect(render('/ejecuciones', session('lector'))).toContain('Ejecuciones de flujo');
+
+      const html = render('/ejecuciones/flujos', session('lector'), undefined, seed());
+      expect(html).toContain('<h1>Ejecuciones de flujo</h1>');
+      expect(html).toContain(`href="/ejecuciones/flujos/${id}"`);
+      expect(html).toContain('flujo-de-desarrollo');
+      expect(html).toContain('US$ 0.3500');
+      expect(html).toContain('En curso');
+    });
+
+    it('la vista muestra cada paso con su estado, su salida, el costo total, el branch y el enlace a su ejecución', () => {
+      const html = render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, seed());
+
+      expect(html).toContain('flujo-de-desarrollo');
+      expect(html).toContain('Costo total');
+      expect(html).toMatch(/US\$ 0\.3500.*de.*US\$ 5\.00/s);
+      expect(html).toContain('Branch del requerimiento');
+      expect(html).toContain('code-mill/66666666');
+      expect(html).toContain('Copiar branch');
+      expect(html).toContain('El botón de pagar no responde');
+      // Pasos: el terminado con su salida y su enlace, la condición con la rama, el pendiente.
+      expect(html).toContain('Clasificar el pedido');
+      expect(html).toContain('&quot;tipo&quot;: &quot;bug&quot;');
+      expect(html).toContain(`href="/ejecuciones/${runId}"`);
+      expect(html).toContain('1 min 05 s');
+      expect(html).toMatch(/rama 1.*arreglar/s);
+      expect(html).toContain('arreglador<!-- --> v2<!-- --> · escribe');
+      expect(html).toContain('Pendiente');
+      expect(html).not.toContain('No corrió');
+      // Bitácora.
+      expect(html).toContain('Bitácora');
+      expect(html).toContain('Se actualiza sola');
+    });
+
+    it('solo operador y admin pueden cancelar, y solo mientras el flujo sigue abierto', () => {
+      const path = `/ejecuciones/flujos/${id}`;
+      expect(render(path, session('operador'), undefined, seed())).toContain('Cancelar flujo');
+      expect(render(path, session('lector'), undefined, seed())).not.toContain('Cancelar flujo');
+      expect(
+        render(path, session('operador'), undefined, seed({ status: 'cancelling' })),
+      ).toContain('Cancelando…');
+      const done = render(
+        path,
+        session('operador'),
+        undefined,
+        seed({ status: 'succeeded', finishedAt: now }),
+      );
+      expect(done).not.toContain('Cancelar flujo');
+      expect(done).toContain('Terminado');
+    });
+
+    it('un flujo fallido dice por qué, qué paso falló y cuáles no corrieron', () => {
+      const failed = [
+        step('clasificar', {
+          status: 'failed',
+          runId,
+          runStatus: 'failed',
+          error: 'Salida estructurada inválida (salida.json): Falta el campo "tipo".',
+          startedAt: now,
+          finishedAt: now,
+        }),
+        step('construir'),
+      ];
+      const html = render(
+        `/ejecuciones/flujos/${id}`,
+        session('lector'),
+        undefined,
+        seed(
+          {
+            status: 'failed',
+            finishedAt: now,
+            error: 'El paso "clasificar" falló: Salida estructurada inválida',
+          },
+          failed,
+        ),
+      );
+      expect(html).toContain('El paso &quot;clasificar&quot; falló');
+      expect(html).toContain('Falta el campo &quot;tipo&quot;.');
+      expect(html).toContain('Fallido');
+      expect(html).toContain('No corrió');
+      expect(html).not.toContain('Pendiente');
+    });
+
+    it('"Nueva ejecución" lanza el flujo si el agente tiene uno, y no ofrece escribir en un branch', () => {
+      const withFlow = render('/ejecuciones/nueva', session('operador'), undefined, [
+        agents('flujo-de-desarrollo'),
+      ]);
+      expect(withFlow).toContain('tiene asignado el flujo');
+      expect(withFlow).toContain('Lanzar flujo');
+      expect(withFlow).toContain('· flujo flujo-de-desarrollo');
+      expect(withFlow).not.toContain('Escribe en un branch');
+
+      const without = render('/ejecuciones/nueva', session('operador'), undefined, [agents(null)]);
+      expect(without).toContain('Escribe en un branch');
+      expect(without).not.toContain('Lanzar flujo');
+    });
+
+    it('la ejecución de un paso enlaza a su flujo y muestra su salida', () => {
+      const run = {
+        id: runId,
+        status: 'succeeded',
+        origin: 'panel',
+        instruction: 'Pedido original de la persona:',
+        agentId,
+        agentName: 'clasificador',
+        agentVersion: 2,
+        engine: 'claude',
+        model: 'sonnet',
+        projectId: flowRun.projectId,
+        projectName: 'ejemplo',
+        repoAccess: 'read',
+        workBranch: 'code-mill/66666666',
+        flowRunId: id,
+        runnerName: 'mac',
+        requestedByEmail: null,
+        attempt: 1,
+        error: null,
+        costUsd: 0.1,
+        createdAt: now,
+        claimedAt: now,
+        startedAt: now,
+        finishedAt: now,
+      };
+      const html = render(`/ejecuciones/${runId}`, session('lector'), undefined, [
+        [['runs', runId], { run, output: { tipo: 'bug' }, skills: [], artifacts: [] }],
+      ]);
+      expect(html).toContain('es un paso de un flujo');
+      expect(html).toContain(`href="/ejecuciones/flujos/${id}"`);
+      expect(html).toContain('Insumos del paso');
+      expect(html).toContain('Salida estructurada');
+      expect(html).toContain('&quot;tipo&quot;: &quot;bug&quot;');
     });
   });
 });

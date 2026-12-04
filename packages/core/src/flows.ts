@@ -29,6 +29,13 @@ export const FLOW_LIMITS = {
   maxTextLength: 3000,
   minWaitSeconds: 60,
   maxWaitSeconds: 7 * 24 * 60 * 60,
+  /** Tiempo máximo de un flujo completo, esperas incluidas, si la definición no fija otro. */
+  defaultDurationSeconds: 24 * 60 * 60,
+  minDurationSeconds: 60,
+  maxDurationSeconds: 30 * 24 * 60 * 60,
+  maxCostUsd: 10_000,
+  /** Elementos que admite una lista dentro de una salida estructurada. */
+  maxOutputArrayItems: 500,
 } as const;
 
 export const FLOW_STEP_TYPES = [
@@ -303,6 +310,18 @@ export const flowDefinitionSchema = z.strictObject({
     .array(flowStepSchema)
     .min(1, 'El flujo necesita al menos un paso')
     .max(FLOW_LIMITS.maxSteps),
+  /**
+   * Tope de costo del flujo en dólares. Se comprueba entre pasos: no corta uno a la mitad. Sin
+   * él, no hay tope.
+   */
+  maxCostUsd: z.number().positive().max(FLOW_LIMITS.maxCostUsd).optional(),
+  /** Tiempo máximo del flujo completo, esperas incluidas. Sin él, `defaultDurationSeconds`. */
+  maxDurationSeconds: z
+    .number()
+    .int()
+    .min(FLOW_LIMITS.minDurationSeconds)
+    .max(FLOW_LIMITS.maxDurationSeconds)
+    .optional(),
 });
 /** Definición ya validada en su forma, con los valores por defecto puestos. */
 export type FlowDefinition = z.infer<typeof flowDefinitionSchema>;
@@ -325,6 +344,8 @@ export const FLOW_PROBLEM_CODES = [
   'parallel_write',
   'unknown_agent',
   'inactive_agent',
+  /** La definición es válida, pero el motor todavía no ejecuta ese paso. */
+  'not_runnable',
 ] as const;
 export type FlowProblemCode = (typeof FLOW_PROBLEM_CODES)[number];
 
@@ -408,6 +429,228 @@ export function flowTextReferences(value: string): { step: string; field: string
     step: match[1] ?? '',
     field: match[2] ?? '',
   }));
+}
+
+/**
+ * A qué pasos se puede llegar desde cada uno siguiendo las flechas (todas las ramas de una
+ * Condición cuentan). Lo usa el motor para saber si un paso todavía puede recibir otro camino.
+ */
+export function flowReachability(definition: FlowDefinition): Map<string, Set<string>> {
+  const edges = new Map<string, string[]>();
+  for (const step of definition.steps) {
+    if (edges.has(step.key)) continue;
+    edges.set(
+      step.key,
+      flowStepTargets(step).flatMap((group) => group.keys),
+    );
+  }
+  const reach = new Map<string, Set<string>>();
+  for (const key of edges.keys()) {
+    const found = new Set<string>();
+    const pending = [...(edges.get(key) ?? [])];
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      if (found.has(next)) continue;
+      found.add(next);
+      pending.push(...(edges.get(next) ?? []));
+    }
+    reach.set(key, found);
+  }
+  return reach;
+}
+
+// ---------- Lo que el motor todavía no ejecuta ----------
+
+/** Tipos de paso que el motor de flujos ya sabe ejecutar. */
+export const RUNNABLE_FLOW_STEP_TYPES = [
+  'agent',
+  'condition',
+] as const satisfies readonly FlowStepType[];
+
+/**
+ * Lo que impide ejecutar una definición válida con el motor de hoy: pasos de un tipo que aún
+ * no corre y pasos que piden archivos de otro paso.
+ */
+export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[] {
+  const problems: FlowProblem[] = [];
+  for (const step of definition.steps) {
+    if (!(RUNNABLE_FLOW_STEP_TYPES as readonly FlowStepType[]).includes(step.type)) {
+      problems.push({
+        code: 'not_runnable',
+        step: step.key,
+        field: 'type',
+        message: `Los pasos de tipo ${FLOW_STEP_TYPE_LABELS[step.type]} todavía no se pueden ejecutar.`,
+      });
+    } else if (step.type === 'agent' && step.inputs.files.length > 0) {
+      problems.push({
+        code: 'not_runnable',
+        step: step.key,
+        field: 'inputs.files',
+        message: 'Todavía no se pueden pasar archivos de un paso a otro.',
+      });
+    }
+  }
+  return problems;
+}
+
+// ---------- Salida estructurada de un paso ----------
+
+export type FlowOutputValue = Record<string, unknown>;
+
+export type FlowOutputCheck =
+  { ok: true; output: FlowOutputValue } | { ok: false; problems: string[] };
+
+function scalarProblem(
+  field: Exclude<FlowOutputField, { type: 'array' }>,
+  value: unknown,
+): string | null {
+  switch (field.type) {
+    case 'string':
+      if (typeof value !== 'string') return 'debe ser un texto';
+      if (field.enum && !field.enum.includes(value)) {
+        return `debe ser uno de: ${field.enum.join(', ')}`;
+      }
+      return null;
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value) ? null : 'debe ser un número';
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value)
+        ? null
+        : 'debe ser un número entero';
+    case 'boolean':
+      return typeof value === 'boolean' ? null : 'debe ser verdadero o falso';
+  }
+}
+
+/**
+ * Comprueba la salida de un paso contra el esquema que declaró. Devuelve solo los campos
+ * declarados: lo que el agente agregue de más se descarta, y un campo opcional en `null`
+ * cuenta como ausente.
+ */
+export function validateFlowOutput(schema: FlowOutputSchema, value: unknown): FlowOutputCheck {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return { ok: false, problems: ['La salida debe ser un objeto JSON.'] };
+  }
+  const record = value as Record<string, unknown>;
+  const problems: string[] = [];
+  const output: FlowOutputValue = {};
+  for (const [name, field] of Object.entries(schema.properties)) {
+    const found = Object.hasOwn(record, name) ? record[name] : undefined;
+    if (found === undefined || found === null) {
+      if (schema.required.includes(name)) problems.push(`Falta el campo "${name}".`);
+      continue;
+    }
+    if (field.type !== 'array') {
+      const problem = scalarProblem(field, found);
+      if (problem !== null) problems.push(`El campo "${name}" ${problem}.`);
+      else output[name] = found;
+      continue;
+    }
+    if (!Array.isArray(found)) {
+      problems.push(`El campo "${name}" debe ser una lista.`);
+      continue;
+    }
+    if (found.length > FLOW_LIMITS.maxOutputArrayItems) {
+      problems.push(
+        `El campo "${name}" admite como mucho ${FLOW_LIMITS.maxOutputArrayItems} elementos.`,
+      );
+      continue;
+    }
+    const bad = found.findIndex((item) => scalarProblem(field.items, item) !== null);
+    if (bad >= 0) {
+      problems.push(
+        `El elemento ${bad + 1} del campo "${name}" ${scalarProblem(field.items, found[bad]) ?? ''}.`,
+      );
+    } else {
+      output[name] = found;
+    }
+  }
+  return problems.length > 0 ? { ok: false, problems } : { ok: true, output };
+}
+
+/** Lee el texto de `salida.json` y lo comprueba contra el esquema del paso. */
+export function parseFlowOutput(schema: FlowOutputSchema, text: string): FlowOutputCheck {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { ok: false, problems: ['El archivo no es JSON válido.'] };
+  }
+  return validateFlowOutput(schema, value);
+}
+
+function exampleScalar(field: Exclude<FlowOutputField, { type: 'array' }>): unknown {
+  switch (field.type) {
+    case 'string':
+      return field.enum?.[0] ?? 'texto';
+    case 'boolean':
+      return true;
+    default:
+      return 0;
+  }
+}
+
+/** Una salida de ejemplo que cumple el esquema. Sirve para la vista previa de un paso. */
+export function exampleFlowOutput(fields: Record<string, FlowOutputField>): FlowOutputValue {
+  return Object.fromEntries(
+    Object.entries(fields).map(([name, field]) => [
+      name,
+      field.type === 'array' ? [exampleScalar(field.items)] : exampleScalar(field),
+    ]),
+  );
+}
+
+// ---------- Insumos de un paso ----------
+
+/** Lo que recibe un paso que corre un agente, ya elegido según sus `inputs`. */
+export interface FlowStepInputData {
+  /** El pedido original, o `null` si el paso no lo recibe. */
+  request: string | null;
+  /** Salidas de pasos anteriores. `null`: ese paso no corrió o no dejó salida. */
+  outputs: { step: string; output: FlowOutputValue | null }[];
+}
+
+/** Elige, según los `inputs` del paso, qué parte del pedido y de las salidas anteriores recibe. */
+export function selectFlowStepInputs(
+  inputs: FlowStepInputs,
+  request: string,
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+): FlowStepInputData {
+  return {
+    request: inputs.request ? request : null,
+    outputs: inputs.outputs.map((input) => {
+      const output = outputs.get(input.step);
+      if (output === undefined) return { step: input.step, output: null };
+      if (input.fields === undefined) return { step: input.step, output };
+      return {
+        step: input.step,
+        output: Object.fromEntries(
+          input.fields
+            .filter((name) => Object.hasOwn(output, name))
+            .map((name) => [name, output[name]]),
+        ),
+      };
+    }),
+  };
+}
+
+/**
+ * Arma el pedido de un paso Agente con sus insumos. El resultado es un dato: `buildRunPrompt`
+ * lo pone entre las marcas del pedido, igual que el de una ejecución suelta.
+ */
+export function buildFlowStepInstruction(data: FlowStepInputData): string {
+  if (data.outputs.length === 0) {
+    return data.request ?? '(Este paso no recibe el pedido ni salidas de otros pasos.)';
+  }
+  const parts: string[] = [];
+  if (data.request !== null) parts.push(`Pedido original de la persona:\n\n${data.request.trim()}`);
+  for (const { step, output } of data.outputs) {
+    parts.push(
+      output === null
+        ? `Salida del paso "${step}": ese paso no corrió en esta ejecución.`
+        : `Salida del paso "${step}" (JSON):\n\n${JSON.stringify(output, null, 2)}`,
+    );
+  }
+  return parts.join('\n\n');
 }
 
 // ---------- Validador ----------

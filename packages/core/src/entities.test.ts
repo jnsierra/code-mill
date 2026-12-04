@@ -21,6 +21,8 @@ const run = {
   runnerEventCursor: 0,
   error: null,
   costUsd: null,
+  flowRunStepId: null,
+  output: null,
   createdAt: '2026-12-03T16:00:00.000Z',
   updatedAt: '2026-12-03T16:00:00.000Z',
   claimedAt: null,

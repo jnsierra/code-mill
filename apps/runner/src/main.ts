@@ -13,12 +13,18 @@ const log = (message: string) => {
 
 const reposDir = join(config.workDir, 'repos');
 const mirror = new RepoMirror(reposDir, undefined, log);
+// Solo con el driver `fake`: ahí deja el motor simulado lo que un agente dejaría en su sandbox.
+const fakeSandboxesDir = join(config.workDir, 'fake-sandboxes');
 const runner = new Runner({
   controlPlane: new HttpControlPlane(config.baseUrl, config.token),
   ...(config.driver === 'sbx'
     ? { driver: new SbxDriver(), repos: mirror }
     : {
-        driver: new FakeSandboxDriver({ script: fakeEngineScript(config.fakeSeconds) }),
+        driver: new FakeSandboxDriver({
+          rootDir: fakeSandboxesDir,
+          cleanOnRemove: true,
+          script: fakeEngineScript(config.fakeSeconds, fakeSandboxesDir),
+        }),
         repos: new NoRepo(reposDir),
       }),
   driverName: config.driver,

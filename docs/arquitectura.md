@@ -7,7 +7,7 @@ code-mill es una fábrica que recibe pedidos por Slack (`@agente-question`, `@ag
 Este documento tiene dos partes:
 
 - **Lo que existe hoy** (fases 0 a 10, terminadas): despliegue con Docker, base de datos, panel, runner, sandboxes, motores y Slack. Una mención lanza **una** ejecución de **un** agente.
-- **La versión 0.1** (en construcción): **flujos** que encadenan agentes. Está en la sección [Flujos (0.1)](#flujos-01) y se construye con las fases 12 a 24 de [fases/README.md](fases/README.md). De ella ya existe lo de la fase 12: el branch por requerimiento y el push del runner.
+- **La versión 0.1** (en construcción): **flujos** que encadenan agentes. Está en la sección [Flujos (0.1)](#flujos-01) y se construye con las fases 12 a 24 de [fases/README.md](fases/README.md). De ella ya existe el branch por requerimiento y el push del runner (fase 12), los flujos como datos (fase 14) y el motor que ejecuta los pasos Agente y Condición lanzado desde el panel (fase 15).
 
 Se desarrolla y corre en el Mac. El despliegue en Linux en AWS (fase 11) está aplazado y fuera de la 0.1.
 
@@ -53,7 +53,7 @@ El plano de control es determinista: no hay un LLM escuchando Slack. Los LLM viv
 - **Agentes:** en `agents` va lo no versionado (nombre, descripción, activo y las referencias a los dos secretos de Slack). En `agent_versions`, lo versionado: motor (`claude` | `codex`), modelo, prompt de rol, límites (de 30 s a 4 h, hasta 500 turnos) y skills (hasta 50). No se borran: se desactivan. Un agente sin tokens de Slack es válido: se lanza desde el panel o la API y no atiende menciones.
 - **Skills:** `SKILL.md` y adjuntos, versionadas. El nombre sale del frontmatter y no se puede cambiar. Guardar sin cambios responde 409. No se borra una skill que usa un agente o usó una ejecución.
 - **Runners:** nombre, token, driver, capacidad, `enabled` y último latido. No hay columna de estado: "en línea" se deduce del latido. El token es `cmr_` más 32 bytes, se muestra una sola vez y se guarda su SHA-256.
-- **Ejecuciones:** agente y versión exacta, proyecto, origen (`slack`, `panel`, `api`), hilo de Slack, estado, intento, costo, error, `repo_access` (`read` por defecto, o `write`) y `work_branch` (el branch `code-mill/<id>` sobre el que trabaja; vacío si trabaja sobre el branch base). Sus skills ya resueltas quedan en `run_skills`; sus eventos en `run_events`; sus archivos en `run_artifacts` (solo la clave en disco, no el contenido). No hay columna de resultado: el texto final es el último evento `result`.
+- **Ejecuciones:** agente y versión exacta, proyecto, origen (`slack`, `panel`, `api`), hilo de Slack, estado, intento, costo, error, `repo_access` (`read` por defecto, o `write`), `work_branch` (el branch `code-mill/<id>` sobre el que trabaja; vacío si trabaja sobre el branch base) y, si es un paso de un flujo, `flow_run_step_id` y `output` (su salida estructurada ya validada). Sus skills ya resueltas quedan en `run_skills`; sus eventos en `run_events`; sus archivos en `run_artifacts` (solo la clave en disco, no el contenido). No hay columna de resultado: el texto final es el último evento `result`.
 - **Secretos:** cifrados con AES-256-GCM. `encrypted_value` es `versión(1) | iv(12) | etiqueta(16) | cifrado`, con el id del secreto como dato autenticado. **No hay rotación de la clave maestra.** Rotar un secreto conserva su id; no se borra uno en uso.
 - **Usuarios del panel:** roles `admin`, `operador`, `lector`. Correo único sin distinguir mayúsculas.
 - **Ajustes globales:** `max_concurrent_runs` (4 por defecto, hasta 32) y `paused`.
@@ -81,7 +81,7 @@ Volver a `queued` existe para la recuperación de un runner perdido.
 Tres entradas, un mismo camino:
 
 1. **Slack:** mención a la app de un agente en un canal asociado a un proyecto. El hilo queda ligado a la ejecución; las respuestas en el hilo son nuevas entradas.
-2. **Panel:** botón "Nueva ejecución" (agente, proyecto, instrucción y la casilla "Escribe en un branch").
+2. **Panel:** botón "Nueva ejecución" (agente, proyecto, instrucción y la casilla "Escribe en un branch"). Si el agente tiene un flujo asignado, el mismo botón lanza el flujo (`POST /api/flow-runs`) y no hay casilla: ver [Flujos](#flujos-01).
 3. **API:** `POST /api/runs`, con `repoAccess: 'write'` si debe escribir.
 
 Por Slack las ejecuciones sueltas son siempre de solo lectura.
@@ -94,7 +94,7 @@ Camino común:
 4. Los eventos del motor suben por lotes al plano de control, se guardan y se ven en vivo en el panel. `runs.runner_event_cursor` cuenta los aceptados: un lote reenviado no se duplica y uno adelantado se rechaza con 409. Tipos: `status` (solo lo escribe el servidor), `log`, `message`, `tool_use`, `tool_result`, `result`, `error`, `usage` y `push` (el resultado de subir el branch: `pushed` con sus commits, `unchanged` o `rejected` con el motivo). El runner recorta cada texto a 16 000 caracteres.
 5. Al terminar el motor, el runner sube los artefactos y, si la ejecución escribe y el motor terminó bien, trae su branch del sandbox y lo sube al remoto (ver [Branches y push](#branches-y-push)). Después **elimina el sandbox** y solo entonces informa el final. Un push rechazado deja la ejecución `failed` con `Push rechazado: <motivo>`.
 
-**Prompt.** `buildRunPrompt` (`packages/core/src/prompt.ts`) arma: prompt de rol, la nota de la carpeta de artefactos, un aviso de que lo que sigue es un dato, y el pedido entre `<pedido>` y `</pedido>`. Las marcas que traiga el pedido se neutralizan para que no pueda cerrarlas. Esta función es la que hace cumplir la regla 1. A una ejecución que escribe le agrega, antes del pedido, en qué branch entrega su trabajo, que debe dejarlo en commits y que no haga push.
+**Prompt.** `buildRunPrompt` (`packages/core/src/prompt.ts`) arma: prompt de rol, la nota de la carpeta de artefactos, un aviso de que lo que sigue es un dato, y el pedido entre `<pedido>` y `</pedido>`. Las marcas que traiga el pedido se neutralizan para que no pueda cerrarlas. Esta función es la que hace cumplir la regla 1. A una ejecución que escribe le agrega, antes del pedido, en qué branch entrega su trabajo, que debe dejarlo en commits y que no haga push. A un paso de un flujo que declara una salida estructurada le agrega, también antes del pedido, la ruta de `salida.json` y el esquema. El prompt de rol va siempre primero, sin nada delante.
 
 **Cancelar.** En cola pasa a `cancelled` en el acto. Con runner pasa a `cancelling`; el runner se entera en el siguiente latido o envío de eventos y elimina el sandbox con `sbx rm --force`, porque matar el `sbx exec` del host no detiene el proceso de dentro (el `exec` pendiente termina con código 137). Un runner no puede informar `cancelled` por su cuenta.
 
@@ -228,15 +228,15 @@ Cookie `codemill_session` (`HttpOnly`, `SameSite=Lax`, y `Secure` salvo en `loca
 ## Panel web
 
 - Tablero: ejecuciones activas, cola, estado de runners, pausa general.
-- Ejecuciones: lista con filtros; detalle con log en vivo (SSE), artefactos, el branch de trabajo con botón de copiar, cancelar y relanzar.
+- Ejecuciones: lista con filtros; detalle con log en vivo (SSE), artefactos, el branch de trabajo con botón de copiar, cancelar y relanzar. "Nueva ejecución" lanza el flujo si el agente tiene uno. Las ejecuciones de flujo tienen su lista y su vista (`/ejecuciones/flujos`): cada paso con su estado, su salida y el enlace a su ejecución, el costo total, el branch, la bitácora y cancelar. La vista se refresca por sondeo cada 2 s.
 - Agentes: crear, editar, activar, historial de versiones, asistente de conexión con Slack y selector de flujo.
-- Flujos: lista, historial de versiones, y un editor provisional de la definición como JSON que muestra los problemas del validador; exportar e importar como archivo JSON.
+- Flujos: lista, historial de versiones, y un editor provisional de la definición como JSON que muestra los problemas del validador; exportar e importar como archivo JSON. Vista previa del prompt de cada paso Agente.
 - Skills: editor de `SKILL.md`, archivos, versiones, a qué agentes está asignada.
 - Proyectos, Runners, Secretos, Usuarios, Ajustes.
 
 ## Flujos (0.1)
 
-> Diseño aprobado. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md). Ya está programado lo de la fase 12 ([Branches y push](#branches-y-push) y las columnas de `projects` y `runs` que usa) y lo de la fase 14: las tablas `flows` y `flow_versions`, `agents.flow_id`, la [definición de un flujo y su validador](#tipos-de-paso) y la pantalla Flujos. **Los flujos todavía no se ejecutan**: un agente con flujo asignado sigue lanzando ejecuciones sueltas hasta las fases 15 y 16.
+> Diseño aprobado. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md). Ya está programado lo de la fase 12 ([Branches y push](#branches-y-push) y las columnas de `projects` y `runs` que usa), lo de la fase 14 (las tablas `flows` y `flow_versions`, `agents.flow_id`, la [definición de un flujo y su validador](#tipos-de-paso) y la pantalla Flujos) y lo de la fase 15: [el motor](#el-motor), con los pasos Agente y Condición, la salida estructurada y la vista de una ejecución de flujo. **Un flujo se lanza hoy solo desde el panel o la API.** Desde Slack, un agente con flujo asignado sigue lanzando ejecuciones sueltas hasta la fase 16. Los pasos Pregunta, Revisión, Grabación y Entrega se pueden guardar pero no ejecutar: lanzar un flujo que los tenga responde 409 nombrando el paso.
 
 ### La idea
 
@@ -259,10 +259,10 @@ Un agente de cara puede tener un flujo asignado. Sin flujo se comporta como hoy.
 | `flows` | **Hecho (fase 14).** `name` único (minúsculas, números y guiones), `description`, `active`. No se borran: se desactivan. Uno inactivo no se puede asignar; los agentes que ya lo tenían lo conservan. |
 | `flow_versions` | **Hecho (fase 14).** `flow_id`, `version`, `definition` (JSON, guardada con sus valores por defecto ya puestos), autor. Inmutables; la vigente es la de número mayor. Toda versión nace en una sola función, `saveFlow` (`apps/server/src/flows/definitions.ts`), que valida, responde 409 si no hay cambios y audita. |
 | `agents` | **Hecho (fase 14).** `flow_id`, nulo o un flujo. No versionado, auditado (`agent.flow_assign`, `agent.flow_unassign`). Se cambia con `PATCH /api/agents/:id`. |
-| `flow_runs` | Flujo y versión, agente de cara, proyecto, origen, pedido, columnas de Slack, `status`, `branch_name`, `resolved` (versión exacta de cada agente y skill, resuelta al crear), `cost_usd`, `max_cost_usd`, `deadline_at`, `error`, `slack_reported_at`. Índice único parcial: un flujo activo por canal, hilo y agente de cara. |
-| `flow_run_steps` | `flow_run_id`, `step_key`, `iteration`, `type`, `status`, `run_id` (nulo si el paso no usa runner), `input`, `output`, `waiting_until` y los datos de la pregunta (mensaje de Slack, respuesta, quién respondió). |
-| `flow_run_events` | Bitácora del flujo: cambios de estado, respuestas de Slack, push. |
-| `runs` | `repo_access` (`read` \| `write`) y `work_branch` ya existen (fase 12). Faltan `kind` (`agent` \| `recording`), `flow_run_step_id` y `output` (JSON). Una grabación no tiene agente. Las ejecuciones de un flujo no llevan columnas de Slack: quien publica es el flujo. |
+| `flow_runs` | **Hecho (fase 15), salvo Slack.** Flujo y versión (clave foránea compuesta), agente de cara, proyecto, origen, pedido, quién lo lanzó, `status`, `branch_name`, `resolved` (versión exacta de cada agente y skill, resuelta al crear), `cost_usd`, `max_cost_usd`, `deadline_at`, `error`. **Faltan (fase 16):** las columnas de Slack, `slack_reported_at` y el índice único parcial de un flujo activo por canal, hilo y agente de cara. |
+| `flow_run_steps` | **Hecho (fase 15), salvo las esperas.** `flow_run_id`, `step_key`, `iteration`, `type`, `status`, `run_id` (nulo si el paso no usa runner), `input`, `output`, `error`. Un paso solo tiene fila desde que arranca. **Faltan (fase 17):** `waiting_until` y los datos de la pregunta (mensaje de Slack, respuesta, quién respondió). |
+| `flow_run_events` | **Hecho (fase 15).** Bitácora del flujo: cambios de estado del flujo (`status`) y de cada paso (`step`). Las respuestas de Slack llegan con sus fases; el push queda en los eventos de la ejecución del paso. |
+| `runs` | `repo_access` (`read` \| `write`) y `work_branch` ya existen (fase 12); `flow_run_step_id` y `output` (JSON), desde la fase 15. Falta `kind` (`agent` \| `recording`): una grabación no tiene agente. Las ejecuciones de un flujo no llevan columnas de Slack (lo impone la base): quien publica es el flujo. |
 | `runners` | `recording_capacity` (0 o 1): ese host tiene el simulador. |
 
 Un agente de fondo no necesita nada nuevo: es un agente sin tokens de Slack.
@@ -289,9 +289,14 @@ La definición de un flujo es un objeto con `steps`: la lista de pasos. Cada pas
 - **Insumos** (`inputs`, en pasos Agente y Revisión): `request` (el pedido original, sí por defecto), `outputs` (salidas de pasos anteriores, enteras o solo algunos campos) y `files` (los archivos de un paso anterior).
 - **Referencias en textos:** una Entrega o una Pregunta pueden citar `{{paso.campo}}`.
 - **Configuración por tipo:** `agent`: `agent`, `repoAccess` (`read` por defecto) y `output`. `condition`: `step`, `field`, `branches` (`values` y `next`) y `otherwise`. `question`: `text`, `options` (`value` y `label`, de 2 a 5), `timeoutSeconds` y `defaultOption`; deja su respuesta en el campo `respuesta`. `review`: `agent`, `reviews` y `maxRounds` (1 a 10); deja `veredicto` y `observaciones`. `recording`: `test` (un nombre fijo, o `step` y `field` de donde sale) y `source` (`base` o `branch`). `delivery`: `kind` `text`, `branch` o `files`.
+- **Del flujo entero**, junto a `steps` y opcionales: `maxCostUsd` (tope de costo) y `maxDurationSeconds` (tiempo máximo, de 60 s a 30 días; sin él, 24 horas).
 - Límites: 50 pasos, 10 destinos por paso, 30 campos por salida.
 
-**Salida estructurada.** El paso declara un esquema (subconjunto de JSON Schema: objeto con campos de tipo simple, listas y enumerados). El agente deja `salida.json` en una carpeta fija del sandbox; el runner lo sube (tope de 256 KiB) y el servidor lo valida. Una salida inválida hace fallar el paso. El mecanismo no depende del motor.
+**Salida estructurada.** El paso declara un esquema (subconjunto de JSON Schema: objeto con campos de tipo simple, listas y enumerados). El agente deja `salida.json` en una carpeta fija del sandbox, `/home/agent/salida`, fuera del repo y de la carpeta de artefactos; el prompt le dice la ruta y el esquema. Al terminar bien el motor, el runner lo recoge (solo un archivo normal y de 256 KiB como mucho) y lo envía, tal cual, al cerrar la ejecución; el servidor lo interpreta y lo valida (`parseFlowOutput`, en `core`) y lo guarda en `runs.output`. Si falta o es inválido, la ejecución queda `failed` con `Salida estructurada inválida (salida.json): …` y con ella el paso. Se guardan solo los campos declarados; un campo opcional en `null` cuenta como ausente. Si el runner no encuentra el archivo, la ejecución falla sin subir su branch; si el archivo existe pero no cumple el esquema, eso lo ve el servidor cuando el branch ya subió. El mecanismo no depende del motor: no se usan `--json-schema` de Claude Code ni `--output-schema` de Codex.
+
+**Insumos de un paso Agente.** `selectFlowStepInputs` elige el pedido original y las salidas anteriores (enteras o los campos pedidos) y `buildFlowStepInstruction` arma con ellos el pedido de la ejecución del paso. Ese texto es un dato: `buildRunPrompt` lo pone entre las marcas del pedido, igual que el de una ejecución suelta. Con solo el pedido original, el paso lo recibe tal cual. Una salida de un paso que no corrió (quedó en una rama que no se tomó) se dice con esas palabras, no se inventa.
+
+**Condición.** Compara con igualdad estricta el campo de la salida anterior con los valores de cada rama y toma la primera que coincida. Si ninguna coincide, o el campo no existe o su paso no corrió, sigue por `otherwise`; sin `otherwise`, el paso falla. Su salida deja el valor comparado, la rama y a dónde siguió.
 
 **Pregunta.** No hay LLM: la respuesta solo se compara con las opciones. Vale el botón o un texto idéntico a una opción, y solo de un usuario permitido del proyecto.
 
@@ -319,6 +324,21 @@ La definición de un flujo es un objeto con `steps`: la lista de pasos. Cada pas
 | `succeeded`, `failed`, `cancelled`, `timed_out` | Finales | ninguno |
 
 Todo cambio pasa por `apps/server/src/flows/service.ts`, igual que los de una ejecución pasan por `runs/service.ts`. El motor avanza por sondeo, como el aviso final de Slack, para sobrevivir a un reinicio de `app`. Cancelar el flujo cancela su ejecución activa con `requestCancel`.
+
+Los estados y sus transiciones están en `packages/core/src/flow-run-status.ts` (`assertFlowRunTransition`). Las dos esperas existen desde ya, pero el motor no las usa hasta las fases 17 y 20. Un paso tiene su propio estado (`running`, `succeeded`, `failed`, `cancelled`, `timed_out`) y solo tiene fila desde que arranca.
+
+### El motor
+
+Programado en la fase 15 (`apps/server/src/flows/service.ts`; el sondeo, cada 2 s, en `flows/engine.ts`).
+
+- **Crear** (`createFlowRun`). Vuelve a validar la definición contra los agentes de hoy y rechaza con 409 lo que no se puede ejecutar: una definición que dejó de ser válida, un flujo inactivo, pasos de un tipo que el motor aún no corre y pasos que piden archivos de otro. Resuelve y guarda la versión del flujo, de cada agente y de cada skill; fija el branch (`code-mill/` más los 8 primeros caracteres del id de la ejecución de flujo) y la hora límite; y arranca el primer paso en la misma transacción.
+- **Avanzar.** El motor no guarda nada en memoria: cada pasada lee la definición y las filas de los pasos y decide de nuevo. Recoge los pasos cuya ejecución terminó, decide si hay que cerrar el flujo y arranca los pasos que ya pueden correr.
+- **Cuándo arranca un paso.** Cuando algún camino abierto llega a él y ningún otro paso pendiente o en marcha puede todavía llegar. Así el paso al que llegan varios caminos espera a todos los que se hayan abierto y no se queda esperando una rama que no se tomó.
+- **Paso Agente.** Una ejecución normal (`createRun`) con la versión del agente y de las skills que quedó registrada en el flujo, sobre el branch del flujo: los pasos que leen ven lo que los anteriores subieron, y los que escriben dejan commits sucesivos en el mismo branch. Si el agente o el proyecto se desactivaron a mitad del flujo, el paso falla con ese motivo.
+- **Candado de avance.** Quien avanza un flujo tiene bloqueada su fila (`FOR UPDATE SKIP LOCKED` en el sondeo): dos pasadas no avanzan el mismo flujo.
+- **Candado de escritura.** Bajo ese mismo bloqueo se comprueba que no haya otro paso que escribe en marcha antes de arrancar uno. Los de solo lectura corren en paralelo, también junto a uno que escribe.
+- **Cerrar.** El flujo solo pasa a un estado final cuando no queda ninguna ejecución suya viva, o sea ningún sandbox. Si un paso falla, se pide cancelar a los que corrían a la vez y el flujo queda `failed` con `El paso "x" falló: …` cuando terminan. Cancelar el flujo lo deja en `cancelling` hasta que el runner confirma. Cancelar por su cuenta la ejecución de un paso equivale a cancelar el flujo.
+- **Reinicio.** Como todo sale de la base, tras un reinicio de `app` la primera pasada retoma cada flujo donde estaba.
 
 ### Branches y push
 
@@ -389,8 +409,8 @@ Maestro, Metro y el simulador corren en el Mac del runner, no en el sandbox.
 
 ### Tiempos, costo y concurrencia
 
-- Tiempo máximo por paso (el del agente), por espera (`waiting_until`) y por flujo completo (`deadline_at`, que incluye las esperas).
-- El costo de un flujo es la suma de sus pasos; Codex no informa costo. `max_cost_usd` es opcional y se comprueba entre pasos: no corta un paso a la mitad.
+- Tiempo máximo por paso (el del agente), por espera (`waiting_until`) y por flujo completo (`deadline_at`, que incluye las esperas). `deadline_at` se fija al crear: ahora más `maxDurationSeconds` de la definición, o 24 horas. Al vencer, el motor cancela los pasos en marcha y el flujo queda `timed_out`. Un paso que supera su propio tiempo hace fallar el flujo (`failed`).
+- El costo de un flujo es la suma de sus pasos; Codex no informa costo. `max_cost_usd` es opcional (sale de `maxCostUsd` de la definición) y se comprueba entre pasos: no corta un paso a la mitad. Al llegar al tope no arranca más pasos y el flujo queda `failed`; si el que lo pasó era el último, el flujo termina bien.
 - La concurrencia global cuenta sandboxes. Las grabaciones tienen su propio cupo, uno por simulador.
 
 ### Riesgos conocidos
@@ -433,7 +453,7 @@ docker-compose.yml, Dockerfile, CLAUDE.md, AGENTS.md
 
 ## Reglas
 
-Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa. Ya rigen, desde la fase 12, la regla 11 y lo que la regla 5 dice de las credenciales de git. Desde la fase 14 rige lo que la regla 8 dice de crear, editar y asignar flujos.
+Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa. Ya rigen, desde la fase 12, la regla 11 y lo que la regla 5 dice de las credenciales de git. Desde la fase 14 rige lo que la regla 8 dice de crear, editar y asignar flujos. Desde la fase 15, lo que la regla 4 dice de los flujos, y de la regla 6 el tiempo máximo por paso y por flujo; lanzar y cancelar un flujo desde el panel se audita (`flow_run.create`, `flow_run.cancel`).
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox. **(0.1)** Tampoco elige comandos: un paso Grabación recibe solo el nombre de una prueba que existe en el repo, y el runner lo valida.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
@@ -472,7 +492,8 @@ Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que 
 
 - `docker compose up` deja el panel accesible e iniciar sesión funciona con la base recién migrada.
 - Unitarias (Vitest): estados de ejecución, reclamo concurrente sin duplicados, parseo de eventos de cada motor, con un `SandboxDriver` falso. El espejo y el push se prueban con `git` real sobre repos locales: un caso por cada rechazo de la barrera 1 (con un hook que lo deja pasar todo) y de la barrera 2 (con `git push` directo y el hook fijado).
-- Integración: `pnpm test:sbx` completa una ejecución con cada motor, comprueba que Claude arranca sin servidores MCP, sube el branch de una que escribe a un remoto local, comprueba que una de solo lectura no sube nada, y al final `sbx ls` no muestra sandboxes `cm-`.
+- Integración: `pnpm test:sbx` completa una ejecución con cada motor, comprueba que Claude arranca sin servidores MCP, sube el branch de una que escribe a un remoto local, comprueba que una de solo lectura no sube nada, que un paso de un flujo deja una `salida.json` que cumple su esquema y que cancelar mientras el sandbox se prepara no deja ninguno, y al final `sbx ls` no muestra sandboxes `cm-`.
+- El motor de flujos se prueba en `apps/server/src/flow-runs.test.ts` con un runner de mentira (la prueba habla el protocolo del runner) y avanzando el motor a mano.
 
 Recorrido manual de punta a punta, con un runner real:
 

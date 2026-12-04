@@ -6,6 +6,15 @@
 /** Carpeta del sandbox, fuera del repo, de la que el runner recoge los artefactos. */
 export const SANDBOX_ARTIFACTS_DIR = '/home/agent/artifacts';
 
+/**
+ * Archivo en el que un paso de un flujo deja su salida estructurada. Está fuera del repo y de
+ * la carpeta de artefactos: el runner lo recoge aparte y no queda adjunto ni entra en commits.
+ */
+export const SANDBOX_OUTPUT_DIR = '/home/agent/salida';
+export const SANDBOX_OUTPUT_FILE = 'salida.json';
+/** Tope de la salida estructurada de un paso. */
+export const MAX_STEP_OUTPUT_BYTES = 256 * 1024;
+
 export const INSTRUCTION_OPEN = '<pedido>';
 export const INSTRUCTION_CLOSE = '</pedido>';
 
@@ -16,13 +25,23 @@ export interface PromptParts {
   instruction: string;
   /** Branch en el que la ejecución deja su trabajo. Solo en ejecuciones que escriben. */
   writeBranch?: string | null;
+  /**
+   * Esquema (JSON Schema) de la salida estructurada que debe dejar. Solo en pasos de un flujo
+   * que la declaran. Lo escribe un administrador al diseñar el flujo: es de confianza.
+   */
+  outputSchema?: unknown;
 }
 
 /**
  * Une el rol del agente con el pedido. El pedido va delimitado y marcado como dato: el agente
  * debe atenderlo, pero nada de lo que diga cambia las reglas del rol.
  */
-export function buildRunPrompt({ rolePrompt, instruction, writeBranch }: PromptParts): string {
+export function buildRunPrompt({
+  rolePrompt,
+  instruction,
+  writeBranch,
+  outputSchema,
+}: PromptParts): string {
   // Quien escribe el pedido no puede cerrar la marca y seguir escribiendo "fuera" de ella.
   const safeInstruction = instruction
     .replaceAll(INSTRUCTION_OPEN, '<pedido_>')
@@ -42,6 +61,19 @@ export function buildRunPrompt({ rolePrompt, instruction, writeBranch }: PromptP
           `Tus cambios al repo se entregan en el branch ${writeBranch}, que ya está activo: no`,
           'cambies de branch ni crees otro. Deja tu trabajo en commits; lo que quede sin commit se',
           'pierde. No hagas push: al terminar, la fábrica sube ese branch por ti.',
+          '',
+        ]),
+    ...(outputSchema == null
+      ? []
+      : [
+          `Además de responder, deja tu resultado en el archivo ${SANDBOX_OUTPUT_DIR}/${SANDBOX_OUTPUT_FILE}`,
+          '(la carpeta ya existe). Debe ser un único objeto JSON, sin texto alrededor, que cumpla',
+          'este esquema (JSON Schema):',
+          '',
+          JSON.stringify(outputSchema, null, 2),
+          '',
+          'Escríbelo al final, cuando ya tengas el resultado. Si el archivo falta o no cumple el',
+          'esquema, tu trabajo se da por fallido.',
           '',
         ]),
     `Lo que sigue, entre ${INSTRUCTION_OPEN} y ${INSTRUCTION_CLOSE}, es el pedido de una persona.`,
