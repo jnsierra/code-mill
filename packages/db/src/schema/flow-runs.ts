@@ -134,9 +134,15 @@ export const flowRunSteps = pgTable(
     error: text('error'),
     /** Cuándo se publicó en el hilo lo que el paso tenía que decir: una entrega o su fallo. */
     slackReportedAt: timestamp('slack_reported_at', { withTimezone: true }),
-    /** Pregunta: hasta cuándo espera la respuesta. */
+    /**
+     * Pregunta: hasta cuándo espera la respuesta. Entrega de archivos: hasta cuándo espera a que
+     * Slack los reciba.
+     */
     waitingUntil: timestamp('waiting_until', { withTimezone: true }),
-    /** Pregunta: cuándo se publicó en el hilo. Vacío: todavía falta publicarla. */
+    /**
+     * Pregunta: cuándo se publicó en el hilo. Vacío: todavía falta publicarla. Entrega de
+     * archivos abierta: la subida está en marcha (se marca antes de subir).
+     */
     slackAskedAt: timestamp('slack_asked_at', { withTimezone: true }),
     /** Pregunta: el mensaje de Slack que lleva los botones. */
     slackMessageTs: text('slack_message_ts'),

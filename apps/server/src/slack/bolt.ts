@@ -1,7 +1,7 @@
 import { App, LogLevel, SocketModeReceiver, type Logger } from '@slack/bolt';
-import { WebClient, type KnownBlock } from '@slack/web-api';
+import { ErrorCode, WebClient, type KnownBlock } from '@slack/web-api';
 import { createReadStream } from 'node:fs';
-import type { SlackApi } from './api.js';
+import { SlackRejectedError, type SlackApi } from './api.js';
 import { QUESTION_ACTION_PATTERN } from './questions.js';
 import type { SlackConnect } from './manager.js';
 
@@ -94,6 +94,27 @@ export function webSlackApi(client: WebClient, botUserId?: string): SlackApi {
         filename,
         file: createReadStream(path),
       });
+    },
+    async uploadFiles({ channel, threadTs, text, files }) {
+      try {
+        // Un solo `files.completeUploadExternal` comparte todos los archivos en un mensaje: si
+        // alguno no sube, no se publica nada.
+        await client.filesUploadV2({
+          channel_id: channel,
+          thread_ts: threadTs,
+          ...(text === '' ? {} : { initial_comment: text }),
+          file_uploads: files.map((file) => ({
+            filename: file.filename,
+            file: createReadStream(file.path),
+          })),
+        });
+      } catch (error) {
+        const { code, data } = error as { code?: unknown; data?: { error?: unknown } };
+        if (code === ErrorCode.PlatformError) {
+          throw new SlackRejectedError(typeof data?.error === 'string' ? data.error : 'error');
+        }
+        throw error;
+      }
     },
   };
 }

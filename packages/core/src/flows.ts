@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
+import { SANDBOX_INPUTS_DIR } from './prompt.js';
 
 /*
  * Definición de un flujo: la lista de pasos que encadena agentes. La comparten el servidor (que
@@ -36,6 +37,12 @@ export const FLOW_LIMITS = {
   maxCostUsd: 10_000,
   /** Elementos que admite una lista dentro de una salida estructurada. */
   maxOutputArrayItems: 500,
+  /** Archivos de pasos anteriores que puede recibir un paso, entre todos sus orígenes. */
+  maxInputFiles: 20,
+  /** Lo que pueden pesar, sumados, los archivos que recibe un paso. */
+  maxInputFilesBytes: 200 * 1024 * 1024,
+  /** Lo que puede pesar cada archivo que una Entrega sube al hilo. */
+  maxDeliveryFileBytes: 50 * 1024 * 1024,
 } as const;
 
 export const FLOW_STEP_TYPES = [
@@ -500,7 +507,7 @@ export const RUNNABLE_FLOW_STEP_TYPES = [
 
 /**
  * Lo que impide ejecutar una definición válida con el motor de hoy: pasos de un tipo que aún
- * no corre, pasos que piden archivos de otro paso y entregas de archivos.
+ * no corre.
  */
 export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[] {
   const problems: FlowProblem[] = [];
@@ -512,24 +519,20 @@ export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[]
         field: 'type',
         message: `Los pasos de tipo ${FLOW_STEP_TYPE_LABELS[step.type]} todavía no se pueden ejecutar.`,
       });
-    } else if ((step.type === 'agent' || step.type === 'review') && step.inputs.files.length > 0) {
-      problems.push({
-        code: 'not_runnable',
-        step: step.key,
-        field: 'inputs.files',
-        message: 'Todavía no se pueden pasar archivos de un paso a otro.',
-      });
-    } else if (step.type === 'delivery' && step.config.kind === 'files') {
-      problems.push({
-        code: 'not_runnable',
-        step: step.key,
-        field: 'config.kind',
-        message: 'Todavía no se pueden entregar archivos.',
-      });
     }
   }
   return problems;
 }
+
+/**
+ * Tipos de paso que pueden dejar archivos: los que corren en un runner. De ellos salen los
+ * archivos que recibe otro paso (`inputs.files`) y los que sube una Entrega de archivos.
+ */
+export const FLOW_STEP_TYPES_WITH_FILES = [
+  'agent',
+  'review',
+  'recording',
+] as const satisfies readonly FlowStepType[];
 
 // ---------- Textos con referencias ----------
 
@@ -690,10 +693,44 @@ export interface FlowStepInputData {
   request: string | null;
   /** Salidas de pasos anteriores. `null`: ese paso no corrió o no dejó salida. */
   outputs: { step: string; output: FlowOutputValue | null }[];
+  /**
+   * Archivos de pasos anteriores, uno por cada origen pedido en `inputs.files`. `null`: ese paso
+   * no corrió. El runner los deja en `SANDBOX_INPUTS_DIR/<paso>/`.
+   */
+  files?: FlowStepInputFiles[];
   /** Solo en la vuelta de un autor: las observaciones de la Revisión que le devolvió el trabajo. */
   review?: FlowStepReviewInput;
   /** Solo en un paso Revisión: qué revisa, en qué vuelta va y qué observó en la anterior. */
   reviewing?: FlowStepReviewingInput;
+}
+
+/** Un archivo que un paso recibe de otro: un artefacto de la ejecución de ese paso. */
+export interface FlowStepInputFile {
+  artifactId: string;
+  name: string;
+  sizeBytes: number;
+}
+
+export interface FlowStepInputFiles {
+  /** Clave del paso que los dejó. */
+  step: string;
+  files: FlowStepInputFile[] | null;
+}
+
+/** Carpeta del sandbox donde quedan los archivos recibidos de un paso. */
+export const sandboxInputsDirFor = (step: string): string => `${SANDBOX_INPUTS_DIR}/${step}`;
+
+/** Tamaño de un archivo para leerlo en un texto: `12,3 KiB`. */
+export function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KiB', 'MiB', 'GiB'];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value.toFixed(1).replace('.', ',')} ${units[unit] ?? ''}`;
 }
 
 export interface FlowStepReviewInput {
@@ -746,7 +783,13 @@ export function selectFlowStepInputs(
  * lo pone entre las marcas del pedido, igual que el de una ejecución suelta.
  */
 export function buildFlowStepInstruction(data: FlowStepInputData): string {
-  if (data.outputs.length === 0 && data.review === undefined && data.reviewing === undefined) {
+  const received = data.files ?? [];
+  if (
+    data.outputs.length === 0 &&
+    received.length === 0 &&
+    data.review === undefined &&
+    data.reviewing === undefined
+  ) {
     return data.request ?? '(Este paso no recibe el pedido ni salidas de otros pasos.)';
   }
   const parts: string[] = [];
@@ -757,6 +800,22 @@ export function buildFlowStepInstruction(data: FlowStepInputData): string {
         ? `Salida del paso "${step}": ese paso no corrió en esta ejecución.`
         : `Salida del paso "${step}" (JSON):\n\n${JSON.stringify(output, null, 2)}`,
     );
+  }
+  // La lista de archivos recibidos. Los nombres los puso un agente: van aquí, dentro del pedido,
+  // como dato. La carpeta es fija y la arma el runner.
+  for (const { step, files } of received) {
+    if (files === null) {
+      parts.push(`Archivos del paso "${step}": ese paso no corrió en esta ejecución.`);
+    } else if (files.length === 0) {
+      parts.push(`Archivos del paso "${step}": ese paso no dejó ningún archivo.`);
+    } else {
+      const dir = sandboxInputsDirFor(step);
+      parts.push(
+        `Archivos que dejó el paso "${step}". Ya están en la carpeta ${dir}/ (fuera del repo; son copias):\n\n${files
+          .map((file) => `- ${dir}/${file.name} (${formatFileSize(file.sizeBytes)})`)
+          .join('\n')}`,
+      );
+    }
   }
   if (data.reviewing !== undefined) {
     const { step, round, maxRounds, previous } = data.reviewing;
@@ -1004,8 +1063,26 @@ export function validateFlowDefinition(
       if (stepIsUsable) for (const name of rest) checkRef(step, field, input.step, name);
     });
     inputs.files.forEach((input, index) => {
-      checkRef(step, `inputs.files.${index}`, input.step);
+      checkFilesRef(step, `inputs.files.${index}`, input.step);
     });
+  };
+  /** Una referencia a los archivos de un paso anterior: tiene que ser uno que pueda dejarlos. */
+  const checkFilesRef = (step: FlowStep, field: string, refKey: string) => {
+    const before = problems.length;
+    checkRef(step, field, refKey);
+    const target = byKey.get(refKey);
+    if (
+      problems.length === before &&
+      target &&
+      !(FLOW_STEP_TYPES_WITH_FILES as readonly FlowStepType[]).includes(target.type)
+    ) {
+      add(
+        'unknown_step',
+        step,
+        field,
+        `Pide los archivos de "${refKey}", que es un paso ${FLOW_STEP_TYPE_LABELS[target.type]} y no deja archivos.`,
+      );
+    }
   };
 
   const agents = new Map(context.agents.map((agent) => [agent.name, agent.active]));
@@ -1119,7 +1196,7 @@ export function validateFlowDefinition(
         break;
       case 'delivery':
         checkText(step, 'config.text', step.config.text);
-        if (step.config.kind === 'files') checkRef(step, 'config.step', step.config.step);
+        if (step.config.kind === 'files') checkFilesRef(step, 'config.step', step.config.step);
         break;
     }
   }

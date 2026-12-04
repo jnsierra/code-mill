@@ -23,7 +23,9 @@ const runner = new Runner({
         driver: new FakeSandboxDriver({
           rootDir: fakeSandboxesDir,
           cleanOnRemove: true,
-          script: fakeEngineScript(config.fakeSeconds, fakeSandboxesDir),
+          script: fakeEngineScript(config.fakeSeconds, fakeSandboxesDir, {
+            artifacts: config.fakeArtifacts,
+          }),
         }),
         repos: new NoRepo(reposDir),
       }),

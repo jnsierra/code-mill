@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-/** Nombre de un artefacto: un solo segmento, sin rutas. */
-export const ARTIFACT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+export { ARTIFACT_NAME_PATTERN } from '@code-mill/core';
 export const MAX_ARTIFACT_BYTES = 50 * 1024 * 1024;
 
 /**

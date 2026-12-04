@@ -12,6 +12,7 @@ import {
   flowOutputSchema,
   flowReachability,
   flowTextReferences,
+  formatFileSize,
   parseFlowFile,
   parseFlowOutput,
   renderFlowText,
@@ -804,27 +805,107 @@ describe('lo que necesita el motor', () => {
 
   it('flowExecutionProblems nombra los pasos que el motor todavía no ejecuta', () => {
     const problems = flowExecutionProblems(definitionOf(complete()));
-    expect(problems.every((problem) => problem.code === 'not_runnable')).toBe(true);
-    expect(problems.map((problem) => problem.step).sort()).toEqual(
-      ['entregar-video', 'grabar'].sort(),
-    );
-    // De las entregas, solo la de archivos sigue sin poder ejecutarse.
-    expect(problems.find((problem) => problem.step === 'entregar-video')).toMatchObject({
-      field: 'config.kind',
-      message: 'Todavía no se pueden entregar archivos.',
-    });
+    // Solo la Grabación sigue sin poder ejecutarse: la Entrega de archivos ya corre.
+    expect(problems).toEqual([
+      expect.objectContaining({ code: 'not_runnable', step: 'grabar', field: 'type' }),
+    ]);
     expect(describeFlowProblem(problems[0] as never)).toMatch(/todavía no se pueden ejecutar/);
 
-    const onlyRunnable = definitionOf({
+    const withFiles = definitionOf({
       steps: [
         agent('uno', { next: ['dos'] }),
-        agent('dos', { inputs: { files: [{ step: 'uno' }] } }),
+        agent('dos', { inputs: { files: [{ step: 'uno' }] }, next: ['tres'] }),
+        { key: 'tres', type: 'delivery', config: { kind: 'files', step: 'dos' } },
       ],
     });
-    expect(flowExecutionProblems(onlyRunnable)).toEqual([
-      expect.objectContaining({ code: 'not_runnable', step: 'dos', field: 'inputs.files' }),
+    expect(flowExecutionProblems(withFiles)).toEqual([]);
+  });
+});
+
+describe('archivos entre pasos', () => {
+  const file = (name: string, sizeBytes: number) => ({
+    artifactId: '00000000-0000-4000-8000-000000000001',
+    name,
+    sizeBytes,
+  });
+
+  it('la nota del pedido lista los archivos recibidos, con la carpeta de cada paso', () => {
+    const text = buildFlowStepInstruction({
+      request: 'Arma el manual',
+      outputs: [],
+      files: [
+        { step: 'capturar', files: [file('inicio.png', 2048), file('pago.png', 5 * 1024 * 1024)] },
+        { step: 'grabar', files: null },
+        { step: 'redactar', files: [] },
+      ],
+    });
+    expect(text).toContain('Pedido original de la persona:\n\nArma el manual');
+    expect(text).toContain(
+      'Archivos que dejó el paso "capturar". Ya están en la carpeta /home/agent/insumos/capturar/',
+    );
+    expect(text).toContain('- /home/agent/insumos/capturar/inicio.png (2,0 KiB)');
+    expect(text).toContain('- /home/agent/insumos/capturar/pago.png (5,0 MiB)');
+    expect(text).toContain('Archivos del paso "grabar": ese paso no corrió en esta ejecución.');
+    expect(text).toContain('Archivos del paso "redactar": ese paso no dejó ningún archivo.');
+  });
+
+  it('sin archivos pedidos, el pedido viaja tal cual', () => {
+    expect(buildFlowStepInstruction({ request: 'Hola', outputs: [], files: [] })).toBe('Hola');
+  });
+
+  it('formatFileSize escribe el tamaño para leerlo', () => {
+    expect(formatFileSize(0)).toBe('0 B');
+    expect(formatFileSize(1023)).toBe('1023 B');
+    expect(formatFileSize(1536)).toBe('1,5 KiB');
+    expect(formatFileSize(50 * 1024 * 1024)).toBe('50,0 MiB');
+  });
+
+  it('el validador rechaza pedir archivos a un paso que no los deja', () => {
+    const { problems } = validateFlowDefinition(
+      {
+        steps: [
+          agent('uno', { next: ['avisar'] }),
+          {
+            key: 'avisar',
+            type: 'delivery',
+            config: { kind: 'text', text: 'Hola' },
+            next: ['dos'],
+          },
+          agent('dos', { inputs: { files: [{ step: 'avisar' }] }, next: ['entregar'] }),
+          { key: 'entregar', type: 'delivery', config: { kind: 'files', step: 'avisar' } },
+        ],
+      },
+      context,
+    );
+    expect(problems).toEqual([
+      expect.objectContaining({ code: 'unknown_step', step: 'dos', field: 'inputs.files.0' }),
+      expect.objectContaining({ code: 'unknown_step', step: 'entregar', field: 'config.step' }),
     ]);
-    expect(flowExecutionProblems(definitionOf({ steps: [agent('uno')] }))).toEqual([]);
+    expect(problems[0]?.message).toMatch(/es un paso Entrega y no deja archivos/);
+  });
+
+  it('acepta los archivos de un Agente, de una Revisión y de una Grabación', () => {
+    const { problems } = validateFlowDefinition(
+      {
+        steps: [
+          writer('uno', { next: ['rev'] }),
+          {
+            key: 'rev',
+            type: 'review',
+            config: { agent: 'revisor', reviews: 'uno', maxRounds: 2 },
+            next: ['grabar'],
+          },
+          { key: 'grabar', type: 'recording', config: { test: 'a.yaml' }, next: ['dos'] },
+          agent('dos', {
+            inputs: { files: [{ step: 'uno' }, { step: 'rev' }, { step: 'grabar' }] },
+            next: ['entregar'],
+          }),
+          { key: 'entregar', type: 'delivery', config: { kind: 'files', step: 'dos' } },
+        ],
+      },
+      context,
+    );
+    expect(problems).toEqual([]);
   });
 });
 

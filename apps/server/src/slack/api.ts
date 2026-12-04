@@ -28,6 +28,30 @@ export interface SlackMessageUpdate {
   blocks: SlackBlock[];
 }
 
+/** Varios archivos que se publican juntos, en un solo mensaje. */
+export interface SlackFilesUpload {
+  channel: string;
+  threadTs: string;
+  /** Texto que acompaña a los archivos. Vacío: van solos. */
+  text: string;
+  files: { filename: string; path: string }[];
+}
+
+/**
+ * Slack respondió que no: el archivo no cabe, el tipo no se admite, falta un permiso, el canal
+ * no existe. Reintentar no cambia nada. Cualquier otro error (red, límite de peticiones) se
+ * toma por pasajero.
+ */
+export class SlackRejectedError extends Error {
+  constructor(
+    /** Código que dio Slack, por ejemplo `file_too_large` o `missing_scope`. */
+    readonly reason: string,
+  ) {
+    super(`Slack rechazó la petición: ${reason}`);
+    this.name = 'SlackRejectedError';
+  }
+}
+
 /** Lo que code-mill usa de la API de Slack con el token del bot de un agente. */
 export interface SlackApi {
   postMessage(post: SlackPost): Promise<void>;
@@ -44,6 +68,11 @@ export interface SlackApi {
     filename: string;
     path: string;
   }): Promise<void>;
+  /**
+   * Sube varios archivos al hilo como un solo mensaje, con su texto: o salen todos o no sale
+   * ninguno. Lanza `SlackRejectedError` si Slack los rechaza.
+   */
+  uploadFiles(upload: SlackFilesUpload): Promise<void>;
 }
 
 /** Evento tal como llega por Socket Mode: el identificador del sobre y su contenido. */

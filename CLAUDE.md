@@ -182,7 +182,7 @@ Todo cambio de estado de una ejecución pasa por `apps/server/src/runs/service.t
 
 El runner (`apps/runner`) solo conoce al plano de control por la interfaz `ControlPlane` y a los sandboxes por `SandboxDriver` (`packages/sandbox`); sus pruebas usan un plano de control en memoria y `FakeSandboxDriver`. Regla que no se rompe: el sandbox se elimina siempre, y antes de informar el final. Los comandos van al driver como lista de argumentos, nunca como línea de shell.
 
-Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env.runner` y corre `pnpm runner`. Con `RUNNER_DRIVER=fake` no hace falta `sbx`: el motor simulado escribe con el formato real de cada motor. Un runner muerto con `kill -9` tarda unos 45 s en darse por perdido.
+Para probar a mano: crea un runner en la pantalla Runners, pon su token en `.env.runner` y corre `pnpm runner`. Con `RUNNER_DRIVER=fake` no hace falta `sbx`: el motor simulado escribe con el formato real de cada motor y, con `RUNNER_FAKE_ARTIFACTS=1`, deja además una imagen y un documento como artefactos, para recorrer un flujo que pasa y entrega archivos. Un runner muerto con `kill -9` tarda unos 45 s en darse por perdido.
 
 ## Sandbox y motores
 
@@ -211,7 +211,7 @@ El push tiene dos barreras que no comparten código, y un cambio en una se repit
 
 ## Flujos
 
-Un flujo es un dato versionado, como un agente o una skill. Se lanza con un agente que lo tiene asignado: desde el panel o la API (`POST /api/flow-runs`) o mencionándolo en Slack. El motor ejecuta los pasos Agente, Condición, Pregunta, Revisión y Entrega (de texto y de branch); los demás se guardan pero lanzar un flujo que los tenga responde 409.
+Un flujo es un dato versionado, como un agente o una skill. Se lanza con un agente que lo tiene asignado: desde el panel o la API (`POST /api/flow-runs`) o mencionándolo en Slack. El motor ejecuta los pasos Agente, Condición, Pregunta, Revisión y Entrega (de texto, de branch y de archivos); la Grabación se guarda pero lanzar un flujo que la tenga responde 409.
 
 La forma de la definición y `validateFlowDefinition` están en `packages/core/src/flows.ts`, y los usan igual el servidor y el panel: una regla nueva de validación va ahí, con su código en `FLOW_PROBLEM_CODES` y su prueba en `flows.test.ts`, no en una ruta ni en un componente. El validador devuelve todos los problemas, cada uno con el paso y el campo.
 
@@ -241,11 +241,17 @@ Un paso Pregunta tampoco habla con Slack al abrirse: queda en `running` sin ejec
 
 Un paso Revisión corre a su agente siempre con `repo_access = read` y con la salida fija `REVIEW_OUTPUT_SCHEMA` (`core`). Es el único paso que da vueltas: cada una es otra fila de `flow_run_steps` con la misma clave y otra `iteration`, también para su autor, cuya fila lleva en `input.review` de qué vuelta de la revisión vienen las observaciones. Por eso `advance` y la vista (`routes/flow-runs.ts`) miran la última fila de cada clave por `iteration`; no supongas una fila por paso. Al llegar a `maxRounds` con observaciones, el motor crea una fila `question` con la clave de la Revisión (`startReviewQuestion`): de ahí en adelante es una pregunta como cualquier otra, y `advance` lee su respuesta (`REVIEW_QUESTION_ANSWERS`) para seguir o cancelar el flujo. Quien arranca un agente como paso, sea Agente, Revisión o la vuelta de un autor, es `startAgentRun`.
 
+Los archivos de un paso son los artefactos de su ejecución. Un paso con `inputs.files` recibe los de la última vuelta que terminó bien de cada paso nombrado: el motor guarda la lista en `flow_run_steps.input.files` (`stepInputs`), de ahí sale `inputFiles` del trabajo (`loadStepInputFiles`, en `flows/step-output.ts`) y de ahí también lo único que entrega `GET /api/runner/runs/:id/input-files/:artifactId`. No sirvas un artefacto a un runner por otro camino. El runner los deja en `/home/agent/insumos/<paso>/<nombre>` (`writeInputFiles`, en `job.ts`, que vuelve a validar nombres y topes) y el pedido los lista (`buildFlowStepInstruction`); los nombres los puso un agente, así que van dentro del pedido, nunca fuera. Topes en `FLOW_LIMITS`.
+
+Una Entrega de archivos es la única Entrega que espera: con hilo queda en `running` sin ejecución, con `waiting_until`, hasta que `reportFileDeliveries` (`slack/notifier.ts`) sube los archivos en un solo mensaje y la cierra con `finishFileDelivery`; un rechazo de Slack (`SlackRejectedError`) la deja `failed`, y un error pasajero se reintenta hasta que el motor la vence. Sin hilo termina en el acto. Como una pregunta, se cierra con una actualización condicional: no la cierres con `closeStep`. Una fila `running` sin ejecución es una pregunta o una entrega de archivos; mira el `type`.
+
 Con `RUNNER_DRIVER=fake` el motor simulado deja una `salida.json` de ejemplo (el primer valor de cada enumerado), así que un flujo se puede recorrer en el panel sin gastar tokens.
 
 ## Ejecuciones en el panel
 
 El log en vivo es SSE: `GET /api/runs/:id/stream` (`apps/server/src/routes/runs.ts`), con reanudación por `Last-Event-ID` o `?after=`. Es la única ruta que escribe la respuesta a mano (`reply.hijack()`); toda ruta así debe registrarse en el `preClose` para cortarse al apagar. En el panel el flujo se abre con `useRunStream` (`apps/web/src/lib/run-stream.ts`), nunca con `EventSource` directo: ese módulo reintenta cuando el navegador ya no lo hace. El componente que lo use lleva `key` con el id de la ejecución.
+
+Los artefactos se sirven siempre como descarga, con el tipo que da `contentTypeFor` (`routes/runner-protocol.ts`) según la extensión: nunca HTML ni SVG. El panel muestra imágenes y video de los pasos de un flujo con `StepFiles` (`apps/web/src/StepFiles.tsx`), en `<img>` y `<video>`; no abras un artefacto en un `<iframe>` ni como página.
 
 Los esquemas de ejecuciones, tablero y ajustes están en `packages/core/src/runs-api.ts`. Textos y formato de estados, duración y costo, en `apps/web/src/lib/runs.ts`.
 

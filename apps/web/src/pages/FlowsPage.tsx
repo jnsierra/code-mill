@@ -262,7 +262,10 @@ function FormatHelp() {
               (nombre del agente), <span className="mono">repoAccess</span> (
               <span className="mono">read</span> o <span className="mono">write</span>),{' '}
               <span className="mono">output</span> (esquema de su salida) e{' '}
-              <span className="mono">inputs</span> (pedido, salidas y archivos que recibe).
+              <span className="mono">inputs</span> (pedido, salidas y archivos que recibe). Con{' '}
+              <span className="mono">inputs.files</span> recibe los archivos que dejó otro paso (
+              <span className="mono">{'[{ "step": "…" }]'}</span>), en una carpeta del sandbox que
+              su pedido le indica: hasta 20 archivos y 200 MiB entre todos.
             </span>
           </li>
           <li>
@@ -307,7 +310,10 @@ function FormatHelp() {
               <span className="mono">delivery</span> · <span className="mono">kind</span>:{' '}
               <span className="mono">text</span> (con <span className="mono">text</span>),{' '}
               <span className="mono">branch</span> o <span className="mono">files</span> (con{' '}
-              <span className="mono">step</span>).
+              <span className="mono">step</span>: sube al hilo, en un solo mensaje, todos los
+              archivos que dejó ese paso, con el <span className="mono">text</span> si lo lleva).
+              Cada archivo puede pesar hasta 50 MiB; si alguno no cabe o Slack los rechaza, el paso
+              falla y no se publica ninguno.
             </span>
           </li>
         </ul>

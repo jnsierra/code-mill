@@ -22,6 +22,8 @@ const envSchema = z.object({
   RUNNER_SANDBOX_CPUS: z.coerce.number().int().min(1).max(64).default(2),
   /** Solo con el driver `fake`: cuánto dura cada ejecución simulada. */
   RUNNER_FAKE_SECONDS: z.coerce.number().min(0).max(3600).default(3),
+  /** Solo con el driver `fake`: `1` para que cada ejecución simulada deje una imagen y un documento. */
+  RUNNER_FAKE_ARTIFACTS: z.enum(['0', '1']).default('0'),
 });
 
 export interface RunnerConfig {
@@ -33,6 +35,7 @@ export interface RunnerConfig {
   workDir: string;
   pollMs: number;
   fakeSeconds: number;
+  fakeArtifacts: boolean;
 }
 
 export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
@@ -53,5 +56,6 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
     workDir: resolve(parsed.data.RUNNER_WORK_DIR),
     pollMs: parsed.data.RUNNER_POLL_SECONDS * 1000,
     fakeSeconds: parsed.data.RUNNER_FAKE_SECONDS,
+    fakeArtifacts: parsed.data.RUNNER_FAKE_ARTIFACTS === '1',
   };
 }

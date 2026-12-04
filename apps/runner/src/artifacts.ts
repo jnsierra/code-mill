@@ -13,7 +13,7 @@ export interface CollectedArtifact {
 export interface ArtifactCollection {
   artifacts: CollectedArtifact[];
   /** Lo que se dejó fuera y por qué. */
-  skipped: string[];
+  skipped: { reason: string; tooLarge?: { name: string; sizeBytes: number } }[];
 }
 
 /** Convierte una ruta relativa en un nombre que el plano de control acepta. */
@@ -46,11 +46,14 @@ export async function collectArtifacts(dir: string): Promise<ArtifactCollection>
       }
       const info = await lstat(path);
       if (!info.isFile()) {
-        result.skipped.push(`${shown}: no es un archivo normal`);
+        result.skipped.push({ reason: `${shown}: no es un archivo normal` });
       } else if (info.size > MAX_ARTIFACT_BYTES) {
-        result.skipped.push(`${shown}: pesa más de ${MAX_ARTIFACT_BYTES / 1024 / 1024} MiB`);
+        result.skipped.push({
+          reason: `${shown}: pesa más de ${MAX_ARTIFACT_BYTES / 1024 / 1024} MiB`,
+          tooLarge: { name: artifactName(shown), sizeBytes: info.size },
+        });
       } else if (result.artifacts.length >= MAX_ARTIFACTS) {
-        result.skipped.push(`${shown}: ya hay ${MAX_ARTIFACTS} artefactos`);
+        result.skipped.push({ reason: `${shown}: ya hay ${MAX_ARTIFACTS} artefactos` });
       } else {
         let name = artifactName(shown);
         for (let copy = 2; names.has(name); copy += 1) name = `${copy}-${artifactName(shown)}`;

@@ -6,9 +6,12 @@ import {
   runnerRegisterRequestSchema,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
+import { eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
+import { createReadStream } from 'node:fs';
 import { z } from 'zod';
 import { requireRunner } from '../auth/access-control.js';
+import { loadStepInputFiles } from '../flows/step-output.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import {
@@ -27,6 +30,8 @@ import {
   releaseRun,
 } from '../runs/service.js';
 import { idParamsSchema } from './params.js';
+
+const inputFileParamsSchema = z.object({ id: z.uuid(), artifactId: z.uuid() });
 
 const artifactParamsSchema = z.object({
   id: z.uuid(),
@@ -111,6 +116,31 @@ export function registerRunnerProtocolRoutes(
     },
   );
 
+  // Un archivo que el paso recibe de un paso anterior. El runner solo puede pedir los que el
+  // motor eligió para esta ejecución, que son artefactos de pasos de su misma ejecución de
+  // flujo: con el id de cualquier otro artefacto responde 404.
+  app.get('/api/runner/runs/:id/input-files/:artifactId', access, async (request, reply) => {
+    const runner = requireRunner(request);
+    const { id, artifactId } = inputFileParamsSchema.parse(request.params);
+    await assertRunHeldBy(db, runner, id);
+    const [run] = await db
+      .select({ flowRunStepId: schema.runs.flowRunStepId })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, id));
+    const allowed =
+      run?.flowRunStepId == null ? [] : await loadStepInputFiles(db, run.flowRunStepId);
+    const [artifact] = allowed.some((file) => file.artifactId === artifactId)
+      ? await db.select().from(schema.runArtifacts).where(eq(schema.runArtifacts.id, artifactId))
+      : [];
+    if (!artifact) {
+      throw new HttpError(404, 'not_found', 'Ese archivo no es un insumo de esta ejecución');
+    }
+    return reply
+      .header('content-type', 'application/octet-stream')
+      .header('content-length', artifact.sizeBytes)
+      .send(createReadStream(artifacts.pathOf(artifact.storageKey)));
+  });
+
   app.post('/api/runner/runs/:id/finish', access, async (request) => {
     const { id } = idParamsSchema.parse(request.params);
     const body = runnerFinishRequestSchema.parse(request.body);
@@ -123,10 +153,34 @@ export function registerRunnerProtocolRoutes(
   });
 }
 
-/** Tipo con el que el panel servirá el artefacto. Nunca HTML ni nada que el navegador ejecute. */
-function contentTypeFor(name: string): string {
-  const extension = name.split('.').pop()?.toLowerCase() ?? '';
-  if (['txt', 'log', 'md', 'diff', 'patch'].includes(extension)) return 'text/plain; charset=utf-8';
-  if (extension === 'json') return 'application/json';
-  return 'application/octet-stream';
+const CONTENT_TYPES: Record<string, string> = {
+  txt: 'text/plain; charset=utf-8',
+  log: 'text/plain; charset=utf-8',
+  diff: 'text/plain; charset=utf-8',
+  patch: 'text/plain; charset=utf-8',
+  md: 'text/markdown; charset=utf-8',
+  markdown: 'text/markdown; charset=utf-8',
+  json: 'application/json',
+  pdf: 'application/pdf',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  mp4: 'video/mp4',
+  m4v: 'video/mp4',
+  mov: 'video/quicktime',
+  webm: 'video/webm',
+};
+
+/**
+ * Tipo con el que el panel servirá el artefacto, según su extensión: texto, Markdown, JSON, PDF,
+ * imagen o video. Nunca HTML ni nada que el navegador ejecute; SVG tampoco, porque puede llevar
+ * scripts. Lo demás sale como bytes.
+ */
+export function contentTypeFor(name: string): string {
+  const extension = name.includes('.') ? (name.split('.').pop()?.toLowerCase() ?? '') : '';
+  return Object.hasOwn(CONTENT_TYPES, extension)
+    ? (CONTENT_TYPES[extension] ?? 'application/octet-stream')
+    : 'application/octet-stream';
 }

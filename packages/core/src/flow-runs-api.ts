@@ -58,6 +58,17 @@ export const flowRunSummarySchema = z.object({
 });
 export type FlowRunSummary = z.infer<typeof flowRunSummarySchema>;
 
+/** Un archivo que dejó un paso: un artefacto de su ejecución. Se descarga por la ruta de ella. */
+export const flowRunStepFileViewSchema = z.object({
+  id: z.uuid(),
+  /** Ejecución a la que pertenece: `/api/runs/<runId>/artifacts/<id>`. */
+  runId: z.uuid(),
+  name: z.string(),
+  contentType: z.string(),
+  sizeBytes: z.number().int(),
+});
+export type FlowRunStepFileView = z.infer<typeof flowRunStepFileViewSchema>;
+
 /** Una vuelta de un paso que corre un agente: su ejecución, lo que recibió y lo que dejó. */
 export const flowRunRoundViewSchema = z.object({
   /** Vuelta del paso, desde 1. */
@@ -69,6 +80,8 @@ export const flowRunRoundViewSchema = z.object({
   input: z.record(z.string(), z.unknown()).nullable(),
   output: z.record(z.string(), z.unknown()).nullable(),
   error: z.string().nullable(),
+  /** Archivos que dejó esta vuelta. */
+  files: z.array(flowRunStepFileViewSchema),
   startedAt: z.coerce.date(),
   finishedAt: z.coerce.date().nullable(),
 });
@@ -116,6 +129,11 @@ export const flowRunStepViewSchema = z.object({
   answeredBySlackUserId: z.string().nullable(),
   startedAt: z.coerce.date().nullable(),
   finishedAt: z.coerce.date().nullable(),
+  /**
+   * Archivos del paso: los que dejó su última vuelta o, en una Entrega de archivos, los que
+   * entrega.
+   */
+  files: z.array(flowRunStepFileViewSchema),
   /** Vueltas del paso, de la primera a la última. Vacía si no arrancó. */
   rounds: z.array(flowRunRoundViewSchema),
   /** Solo en una Revisión: tope de vueltas y la pregunta que abrió al llegar a él. */
@@ -149,6 +167,42 @@ export const conditionStepOutputSchema = z.object({
   next: z.array(z.string()),
 });
 export type ConditionStepOutput = z.infer<typeof conditionStepOutputSchema>;
+
+/** Lo que un paso guarda de los archivos que recibe de otros (`flow_run_steps.input.files`). */
+export const flowStepInputFilesSchema = z.array(
+  z.object({
+    step: z.string(),
+    files: z
+      .array(z.object({ artifactId: z.uuid(), name: z.string(), sizeBytes: z.number().int() }))
+      .nullable(),
+  }),
+);
+
+/** Un archivo de una Entrega de archivos. */
+export const deliveryFileSchema = z.object({
+  artifactId: z.uuid(),
+  runId: z.uuid(),
+  name: z.string(),
+  sizeBytes: z.number().int(),
+  contentType: z.string(),
+});
+export type DeliveryFile = z.infer<typeof deliveryFileSchema>;
+
+/**
+ * Lo que una Entrega de archivos guarda al abrirse (`flow_run_steps.input`) y deja como salida
+ * al cerrarse bien: el texto ya armado y los archivos, que son artefactos del paso de origen.
+ */
+export const fileDeliverySchema = z.object({
+  kind: z.literal('files'),
+  /** Paso del que salen los archivos. */
+  step: z.string(),
+  text: z.string(),
+  files: z.array(deliveryFileSchema),
+});
+export type FileDelivery = z.infer<typeof fileDeliverySchema>;
+
+/** Cuánto espera una Entrega de archivos a que Slack los reciba. Después, el paso falla. */
+export const FILE_DELIVERY_TIMEOUT_SECONDS = 15 * 60;
 
 /** Una opción de una Pregunta: el valor fijo que deja como respuesta y lo que dice su botón. */
 export const questionOptionSchema = z.object({ value: z.string(), label: z.string() });

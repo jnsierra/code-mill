@@ -19,6 +19,20 @@ export const RUNNER_LOST_AFTER_SECONDS = 45;
 /** Veces que una ejecución puede volver a la cola por perder su runner antes de darla por fallida. */
 export const MAX_RUN_ATTEMPTS = 3;
 
+/** Nombre de un artefacto: un solo segmento, sin rutas. */
+export const ARTIFACT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+
+/**
+ * Clave que lleva el evento `log` con el que el runner avisa de que dejó fuera un artefacto por
+ * pesar más del tope: `{ name, sizeBytes }`. Ese archivo no llega al plano de control; con este
+ * dato, una Entrega de archivos del paso puede fallar diciendo cuál fue.
+ */
+export const OVERSIZED_ARTIFACT_EVENT_KEY = 'oversizedArtifact';
+export const oversizedArtifactSchema = z.object({
+  name: z.string(),
+  sizeBytes: z.number().int().min(0),
+});
+
 // ---------- Eventos de una ejecución ----------
 
 /**
@@ -105,6 +119,22 @@ export const runnerJobSchema = z.object({
    * motor, el runner recoge `SANDBOX_OUTPUT_DIR/SANDBOX_OUTPUT_FILE` y lo envía al cerrar.
    */
   structuredOutput: z.boolean().default(false),
+  /**
+   * Archivos de pasos anteriores del mismo flujo que este paso recibe. El runner los descarga
+   * (`GET /api/runner/runs/:id/input-files/:artifactId`) y los deja en
+   * `SANDBOX_INPUTS_DIR/<step>/<name>`, fuera del repo.
+   */
+  inputFiles: z
+    .array(
+      z.object({
+        artifactId: z.uuid(),
+        /** Clave del paso que lo dejó. */
+        step: z.string(),
+        name: z.string(),
+        sizeBytes: z.number().int().min(0),
+      }),
+    )
+    .default([]),
   skills: z.array(
     z.object({
       name: z.string(),

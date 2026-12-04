@@ -286,14 +286,29 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
         .where(and(eq(runArtifacts.id, artifactId), eq(runArtifacts.runId, id)));
       if (!artifact) throw new HttpError(404, 'not_found', 'El artefacto no existe');
       // Siempre como descarga: lo escribió un agente y no debe abrirse como página del panel.
-      return reply
+      // Una imagen o un video sí se ven dentro del panel, en `<img>` y `<video>`, que no
+      // ejecutan nada; el tipo sale de la extensión (`contentTypeFor`) y nunca es HTML ni SVG.
+      reply
         .header('content-type', artifact.contentType)
-        .header('content-length', artifact.sizeBytes)
+        .header('accept-ranges', 'bytes')
         .header(
           'content-disposition',
           `attachment; filename="${artifact.name.replace(/[^A-Za-z0-9._-]/g, '_')}"`,
-        )
-        .send(createReadStream(artifacts.pathOf(artifact.storageKey)));
+        );
+      const path = artifacts.pathOf(artifact.storageKey);
+      // Un reproductor de video pide el archivo por tramos (`Range`); sin eso Safari no lo abre.
+      const range = byteRange(request.headers.range, artifact.sizeBytes);
+      if (range === 'invalid') {
+        return reply.code(416).header('content-range', `bytes */${artifact.sizeBytes}`).send();
+      }
+      if (range === null) {
+        return reply.header('content-length', artifact.sizeBytes).send(createReadStream(path));
+      }
+      return reply
+        .code(206)
+        .header('content-range', `bytes ${range.start}-${range.end}/${artifact.sizeBytes}`)
+        .header('content-length', range.end - range.start + 1)
+        .send(createReadStream(path, range));
     },
   );
 
@@ -303,4 +318,27 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
     await requestCancel(db, id, actor.id);
     return { run: await loadRunSummary(db, id) };
   });
+}
+
+/**
+ * El tramo que pide una cabecera `Range` de un solo intervalo (`bytes=a-b`, `bytes=a-` o
+ * `bytes=-n`). `null`: no hay cabecera o no se entiende, y se sirve el archivo entero.
+ * `'invalid'`: el tramo cae fuera del archivo.
+ */
+export function byteRange(
+  header: string | undefined,
+  size: number,
+): { start: number; end: number } | 'invalid' | null {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '');
+  if (!match || (match[1] === '' && match[2] === '')) return null;
+  const last = size - 1;
+  if (match[1] === '') {
+    const suffix = Number(match[2]);
+    if (suffix === 0 || size === 0) return 'invalid';
+    return { start: Math.max(0, size - suffix), end: last };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === '' ? last : Math.min(Number(match[2]), last);
+  if (start > last || start > end) return 'invalid';
+  return { start, end };
 }

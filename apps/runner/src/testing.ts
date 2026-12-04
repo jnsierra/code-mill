@@ -48,6 +48,23 @@ export class FakeControlPlane implements ControlPlane {
     this.artifacts.push({ runId, name, text: content.toString() });
     return Promise.resolve();
   }
+  /** Contenido de los archivos que se pueden descargar, por id de artefacto. */
+  inputFiles = new Map<string, Buffer>();
+  downloads: { runId: string; artifactId: string }[] = [];
+  downloadInputFile(runId: string, artifactId: string, maxBytes: number) {
+    this.assertOwned(runId);
+    this.downloads.push({ runId, artifactId });
+    const content = this.inputFiles.get(artifactId);
+    if (content === undefined) {
+      return Promise.reject(
+        new ControlPlaneError(404, 'Ese archivo no es un insumo de esta ejecución'),
+      );
+    }
+    if (content.length > maxBytes) {
+      return Promise.reject(new Error(`el archivo pesa más de ${maxBytes} bytes`));
+    }
+    return Promise.resolve(content);
+  }
   finish(runId: string, result: RunnerFinishRequest) {
     this.assertOwned(runId);
     this.finished.set(runId, result);

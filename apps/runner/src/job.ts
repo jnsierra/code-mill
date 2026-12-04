@@ -1,8 +1,13 @@
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import {
+  ARTIFACT_NAME_PATTERN,
+  FLOW_LIMITS,
+  FLOW_STEP_KEY_PATTERN,
   MAX_STEP_OUTPUT_BYTES,
+  OVERSIZED_ARTIFACT_EVENT_KEY,
   SANDBOX_ARTIFACTS_DIR,
+  SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
   type RunnerFinishRequest,
@@ -10,7 +15,7 @@ import {
 } from '@code-mill/core';
 import { ENGINE_ADAPTERS } from '@code-mill/engines';
 import type { SandboxDriver } from '@code-mill/sandbox';
-import { collectArtifacts } from './artifacts.js';
+import { MAX_ARTIFACT_BYTES, collectArtifacts } from './artifacts.js';
 import { RunNotOwnedError, type ControlPlane } from './control-plane.js';
 import { EventSender } from './event-sender.js';
 import type { PushOutcome, RepoSource } from './repo-mirror.js';
@@ -58,6 +63,50 @@ async function writeSkills(job: RunnerJob, dir: string): Promise<string[]> {
     names.push(skill.name);
   }
   return names;
+}
+
+/**
+ * Descarga los archivos que el trabajo recibe de pasos anteriores y los deja en una carpeta del
+ * host, una subcarpeta por paso de origen. La lista viene del plano de control, pero el paso y
+ * el nombre acaban en una ruta: aquí se vuelve a comprobar su forma, que nada salga de la
+ * carpeta, y los topes de cantidad y de tamaño.
+ */
+async function writeInputFiles(
+  job: RunnerJob,
+  controlPlane: ControlPlane,
+  dir: string,
+): Promise<void> {
+  if (job.inputFiles.length > FLOW_LIMITS.maxInputFiles) {
+    throw new Error(
+      `el paso recibe ${job.inputFiles.length} archivos y el máximo es ${FLOW_LIMITS.maxInputFiles}`,
+    );
+  }
+  const root = resolve(dir);
+  await mkdir(root, { recursive: true });
+  let total = 0;
+  for (const file of job.inputFiles) {
+    if (!FLOW_STEP_KEY_PATTERN.test(file.step) || !ARTIFACT_NAME_PATTERN.test(file.name)) {
+      throw new Error(`archivo de insumo con nombre inválido: ${file.step}/${file.name}`);
+    }
+    const target = resolve(root, file.step, file.name);
+    if (dirname(dirname(target)) !== root) {
+      throw new Error(`archivo de insumo con ruta inválida: ${file.step}/${file.name}`);
+    }
+    const content = await controlPlane.downloadInputFile(
+      job.runId,
+      file.artifactId,
+      MAX_ARTIFACT_BYTES,
+    );
+    total += content.length;
+    if (total > FLOW_LIMITS.maxInputFilesBytes) {
+      throw new Error(
+        `los archivos que recibe el paso pesan más de ${FLOW_LIMITS.maxInputFilesBytes / 1024 / 1024} MiB`,
+      );
+    }
+    await mkdir(dirname(target), { recursive: true });
+    // `wx`: dos archivos con el mismo paso y nombre no se pisan; el segundo es un error.
+    await writeFile(target, content, { flag: 'wx' });
+  }
 }
 
 /** Parte la salida en líneas completas, aunque lleguen en trozos. */
@@ -147,6 +196,19 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         join(jobDir, 'skills', name),
         `${adapter.skillsDir}/${name}`,
       );
+    }
+    // Archivos de pasos anteriores del flujo: a una carpeta fija, también fuera del repo.
+    if (job.inputFiles.length > 0) {
+      await writeInputFiles(job, controlPlane, join(jobDir, 'inputs'));
+      if (stopped() !== null) return stoppedResult();
+      await driver.copyIn(job.sandboxName, join(jobDir, 'inputs'), SANDBOX_INPUTS_DIR);
+      events.push('log', {
+        text: `insumos: ${job.inputFiles.length} ${
+          job.inputFiles.length === 1 ? 'archivo' : 'archivos'
+        } en ${SANDBOX_INPUTS_DIR} (${job.inputFiles
+          .map((file) => `${file.step}/${file.name}`)
+          .join(', ')})`,
+      });
     }
     const prepared = await driver.exec(job.sandboxName, [
       'mkdir',
@@ -292,8 +354,14 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
           text: `artefacto: ${artifact.name} (${artifact.content.length} bytes)`,
         });
       }
-      for (const reason of skipped)
-        events.push('log', { level: 'warn', text: `artefacto omitido: ${reason}` });
+      for (const { reason, tooLarge } of skipped) {
+        events.push('log', {
+          level: 'warn',
+          text: `artefacto omitido: ${reason}`,
+          // Queda como dato: una Entrega de archivos de este paso falla diciendo cuál no cupo.
+          ...(tooLarge === undefined ? {} : { [OVERSIZED_ARTIFACT_EVENT_KEY]: tooLarge }),
+        });
+      }
     } catch (error) {
       if (error instanceof RunNotOwnedError) throw error;
       events.push('log', {

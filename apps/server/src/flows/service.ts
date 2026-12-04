@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import {
   ACTIVE_FLOW_RUN_STATUSES,
+  FILE_DELIVERY_TIMEOUT_SECONDS,
   FLOW_LIMITS,
   FLOW_STEP_TYPE_LABELS,
+  OVERSIZED_ARTIFACT_EVENT_KEY,
   REVIEW_QUESTION_ANSWERS,
   REVIEW_QUESTION_TIMEOUT_SECONDS,
   assertFlowRunTransition,
   buildFlowStepInstruction,
   conditionStepOutputSchema,
   escapeSlackText,
+  fileDeliverySchema,
   flowDefinitionSchema,
+  formatFileSize,
   flowExecutionProblems,
   flowReachability,
   isTerminalFlowRunStatus,
   isTerminalRunStatus,
+  oversizedArtifactSchema,
   questionStepInputSchema,
   renderFlowText,
   reviewStepOutputSchema,
@@ -22,6 +27,8 @@ import {
   workBranchName,
   workBranchProblem,
   type ConditionStepOutput,
+  type DeliveryFile,
+  type FileDelivery,
   type FlowDefinition,
   type FlowOutputValue,
   type FlowRun,
@@ -29,6 +36,7 @@ import {
   type FlowRunStatus,
   type FlowStep,
   type FlowStepInputData,
+  type FlowStepInputs,
   type FlowStepStatus,
   type QuestionOption,
   type QuestionStepInput,
@@ -59,8 +67,18 @@ import { checkFlowDefinition, latestFlowVersion, summarizeFlowProblems } from '.
  * escribe en marcha antes de arrancar uno.
  */
 
-const { agents, flowRunEvents, flowRunSteps, flowRuns, flowVersions, flows, projects, runs } =
-  schema;
+const {
+  agents,
+  flowRunEvents,
+  flowRunSteps,
+  flowRuns,
+  flowVersions,
+  flows,
+  projects,
+  runArtifacts,
+  runEvents,
+  runs,
+} = schema;
 
 type FlowRunRow = typeof flowRuns.$inferSelect;
 type StepRow = typeof flowRunSteps.$inferSelect;
@@ -491,6 +509,104 @@ const questionExpired = (row: Pick<StepRow, 'stepKey'>): string =>
 const isOpenQuestion = (row: StepRow): boolean =>
   row.status === 'running' && row.type === 'question' && row.runId === null;
 
+/** Una Entrega de archivos que espera a que Slack los reciba. Tampoco usa runner. */
+const isOpenDelivery = (row: StepRow): boolean =>
+  row.status === 'running' && row.type === 'delivery' && row.runId === null;
+
+/**
+ * Los archivos que dejó un paso: los artefactos de su última vuelta que terminó bien. `null` si
+ * el paso no corrió (o todavía no terminó bien ninguna vuelta).
+ */
+async function stepFiles(tx: DbOrTx, rows: StepRow[], key: string): Promise<DeliveryFile[] | null> {
+  const runId = stepFilesRun(rows, key);
+  if (runId === null) return null;
+  const files = await tx
+    .select({
+      artifactId: runArtifacts.id,
+      runId: runArtifacts.runId,
+      name: runArtifacts.name,
+      sizeBytes: runArtifacts.sizeBytes,
+      contentType: runArtifacts.contentType,
+    })
+    .from(runArtifacts)
+    .where(eq(runArtifacts.runId, runId))
+    .orderBy(asc(runArtifacts.name));
+  return files;
+}
+
+/** La ejecución de la que salen los archivos de un paso: la de su última vuelta que terminó bien. */
+function stepFilesRun(rows: StepRow[], key: string): string | null {
+  const source = rows
+    .filter((row) => row.stepKey === key && row.runId !== null && row.status === 'succeeded')
+    .sort((left, right) => right.iteration - left.iteration)[0];
+  return source?.runId ?? null;
+}
+
+/**
+ * Archivos que una ejecución quiso dejar y no llegaron a ser artefactos por pesar más del tope.
+ * El runner los deja dichos en un evento `log` (`OVERSIZED_ARTIFACT_EVENT_KEY`).
+ */
+async function oversizedArtifacts(
+  tx: DbOrTx,
+  runId: string,
+): Promise<{ name: string; sizeBytes: number }[]> {
+  const events = await tx
+    .select({ payload: runEvents.payload })
+    .from(runEvents)
+    .where(
+      and(
+        eq(runEvents.runId, runId),
+        eq(runEvents.type, 'log'),
+        sql`${runEvents.payload} ? ${OVERSIZED_ARTIFACT_EVENT_KEY}`,
+      ),
+    )
+    .orderBy(asc(runEvents.seq));
+  return events.flatMap((event) => {
+    const parsed = oversizedArtifactSchema.safeParse(event.payload[OVERSIZED_ARTIFACT_EVENT_KEY]);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** Los insumos de un paso que corre un agente: el pedido, las salidas y los archivos elegidos. */
+async function stepInputs(
+  tx: DbOrTx,
+  rows: StepRow[],
+  inputs: FlowStepInputs,
+  request: string,
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+): Promise<FlowStepInputData> {
+  const data = selectFlowStepInputs(inputs, request, outputs);
+  const sources = [...new Set(inputs.files.map((input) => input.step))];
+  if (sources.length === 0) return data;
+  const files: NonNullable<FlowStepInputData['files']> = [];
+  for (const step of sources) {
+    const found = await stepFiles(tx, rows, step);
+    files.push({
+      step,
+      files:
+        found?.map((file) => ({
+          artifactId: file.artifactId,
+          name: file.name,
+          sizeBytes: file.sizeBytes,
+        })) ?? null,
+    });
+  }
+  return { ...data, files };
+}
+
+/** Por qué los archivos que recibiría un paso pasan de los topes, o `null` si caben. */
+function inputFilesProblem(input: FlowStepInputData): string | null {
+  const files = (input.files ?? []).flatMap((source) => source.files ?? []);
+  if (files.length > FLOW_LIMITS.maxInputFiles) {
+    return `El paso recibiría ${files.length} archivos de pasos anteriores y el máximo es ${FLOW_LIMITS.maxInputFiles}`;
+  }
+  const total = files.reduce((sum, file) => sum + file.sizeBytes, 0);
+  if (total > FLOW_LIMITS.maxInputFilesBytes) {
+    return `Los archivos que el paso recibiría de pasos anteriores pesan ${formatFileSize(total)} y el máximo es ${formatFileSize(FLOW_LIMITS.maxInputFilesBytes)}`;
+  }
+  return null;
+}
+
 /** Pide cancelar la ejecución de un paso. `true` si ya quedó cerrada (estaba en cola). */
 async function cancelStepRun(
   tx: Tx,
@@ -554,27 +670,22 @@ async function runCondition(
 const MAX_DELIVERY_CHARS = 11_000;
 
 /**
- * Un paso Entrega: deja armado el mensaje para el hilo. No usa runner ni habla con Slack: el
- * paso termina aquí, y quien publica los avisos (`slack/notifier.ts`) lo lleva al hilo por
- * sondeo. Los campos de salidas anteriores entran como dato, escapados. En un flujo que no
- * nació en Slack no hay hilo: el texto queda solo en la salida del paso.
+ * Un paso Entrega: deja armado el mensaje para el hilo. No usa runner ni habla con Slack: quien
+ * publica los avisos (`slack/notifier.ts`) lo lleva al hilo por sondeo. Los campos de salidas
+ * anteriores entran como dato, escapados. En un flujo que no nació en Slack no hay hilo: la
+ * entrega queda solo en la salida del paso.
+ *
+ * La de texto y la de branch terminan aquí. La de archivos, en un flujo con hilo, queda abierta
+ * hasta que Slack los reciba o los rechace (`finishFileDelivery`): si no llegan, el paso falla.
  */
 async function runDelivery(
   tx: DbOrTx,
   flowRun: FlowRunRow,
   step: Extract<FlowStep, { type: 'delivery' }>,
   outputs: ReadonlyMap<string, FlowOutputValue>,
+  rows: StepRow[],
+  now: Date,
 ): Promise<void> {
-  const [row] = await tx
-    .insert(flowRunSteps)
-    .values({ flowRunId: flowRun.id, stepKey: step.key, type: step.type })
-    .returning();
-  if (!row) throw new Error('no se pudo registrar el paso');
-  if (step.config.kind === 'files') {
-    // `createFlowRun` ya lo rechaza; esto cubre una versión guardada antes de esa regla.
-    await closeStep(tx, row, 'failed', { error: 'Todavía no se pueden entregar archivos' });
-    return;
-  }
   const rendered =
     step.config.text === undefined
       ? ''
@@ -583,13 +694,126 @@ async function runDelivery(
     step.config.kind === 'branch' ? [rendered, `Branch: \`${flowRun.branchName}\``] : [rendered];
   let text = parts.filter((part) => part.trim() !== '').join('\n\n');
   if (text.length > MAX_DELIVERY_CHARS) text = `${text.slice(0, MAX_DELIVERY_CHARS)}…`;
-  await closeStep(tx, row, 'succeeded', {
-    output: {
-      kind: step.config.kind,
-      text,
-      ...(step.config.kind === 'branch' ? { branch: flowRun.branchName } : {}),
-    },
+
+  if (step.config.kind !== 'files') {
+    const [row] = await tx
+      .insert(flowRunSteps)
+      .values({ flowRunId: flowRun.id, stepKey: step.key, type: step.type })
+      .returning();
+    if (!row) throw new Error('no se pudo registrar el paso');
+    await closeStep(tx, row, 'succeeded', {
+      output: {
+        kind: step.config.kind,
+        text,
+        ...(step.config.kind === 'branch' ? { branch: flowRun.branchName } : {}),
+      },
+    });
+    return;
+  }
+
+  const source = step.config.step;
+  const files = await stepFiles(tx, rows, source);
+  const delivery: FileDelivery = { kind: 'files', step: source, text, files: files ?? [] };
+  const waits = flowRun.slackThreadTs !== null;
+  const waitingUntil = new Date(now.getTime() + FILE_DELIVERY_TIMEOUT_SECONDS * 1000);
+  const [row] = await tx
+    .insert(flowRunSteps)
+    .values({
+      flowRunId: flowRun.id,
+      stepKey: step.key,
+      type: step.type,
+      input: { ...delivery },
+      ...(waits ? { waitingUntil } : {}),
+    })
+    .returning();
+  if (!row) throw new Error('no se pudo registrar el paso');
+  const limit = FLOW_LIMITS.maxDeliveryFileBytes;
+  const tooBig = (items: { name: string; sizeBytes: number }[]): string =>
+    `No se entregó ningún archivo: ${items
+      .map((file) => `${file.name} pesa ${formatFileSize(file.sizeBytes)}`)
+      .join(', ')}, y el máximo por archivo es ${formatFileSize(limit)}`;
+  // Lo que el paso de origen quiso dejar y no cupo ni como artefacto: la entrega estaría
+  // incompleta, así que no sale.
+  const sourceRun = stepFilesRun(rows, source);
+  const dropped = sourceRun === null ? [] : await oversizedArtifacts(tx, sourceRun);
+  if (dropped.length > 0) {
+    await closeStep(tx, row, 'failed', { error: tooBig(dropped) });
+    return;
+  }
+  if (files === null || files.length === 0) {
+    await closeStep(tx, row, 'failed', {
+      error:
+        files === null
+          ? `No hay archivos que entregar: el paso "${source}" no corrió en esta ejecución`
+          : `No hay archivos que entregar: el paso "${source}" no dejó ninguno`,
+    });
+    return;
+  }
+  const big = files.filter((file) => file.sizeBytes > limit);
+  if (big.length > 0) {
+    await closeStep(tx, row, 'failed', { error: tooBig(big) });
+    return;
+  }
+  if (!waits) {
+    // Sin hilo no hay dónde subirlos: quedan en la salida del paso, como una entrega de texto.
+    await closeStep(tx, row, 'succeeded', { output: { ...delivery } }, { files: files.length });
+    return;
+  }
+  await addEvent(tx, flowRun.id, 'step', {
+    step: step.key,
+    status: 'running',
+    files: files.length,
+    waitingUntil: waitingUntil.toISOString(),
   });
+}
+
+export type FileDeliveryResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Cierra una Entrega de archivos abierta: Slack los recibió, o los rechazó. La llama quien
+ * publica (`slack/notifier.ts`). La actualización es condicional: si el flujo se canceló o la
+ * entrega venció mientras tanto, no cuenta. Bien cerrada, queda marcada como ya publicada (el
+ * texto salió junto a los archivos); fallida, su aviso sale por el sondeo como el de cualquier
+ * paso. Después el flujo avanza sin esperar al motor.
+ */
+export async function finishFileDelivery(
+  db: Db,
+  stepId: string,
+  result: FileDeliveryResult,
+  now = new Date(),
+): Promise<boolean> {
+  const closed = await db.transaction(async (tx) => {
+    const [found] = await tx.select().from(flowRunSteps).where(eq(flowRunSteps.id, stepId));
+    if (found?.type !== 'delivery') return null;
+    const delivery = fileDeliverySchema.safeParse(found.input);
+    const [step] = await tx
+      .update(flowRunSteps)
+      .set({
+        status: result.ok ? 'succeeded' : 'failed',
+        output: result.ok && delivery.success ? { ...delivery.data } : null,
+        error: result.ok ? null : result.error,
+        finishedAt: new Date(),
+        ...(result.ok ? { slackReportedAt: new Date() } : {}),
+      })
+      .where(and(eq(flowRunSteps.id, found.id), eq(flowRunSteps.status, 'running')))
+      .returning();
+    if (!step) return null;
+    await addEvent(tx, step.flowRunId, 'step', {
+      step: step.stepKey,
+      status: step.status,
+      ...(result.ok
+        ? { files: delivery.success ? delivery.data.files.length : 0, published: 'slack' }
+        : { error: result.error }),
+    });
+    return step;
+  });
+  if (closed === null) return false;
+  try {
+    await advanceFlowRun(db, closed.flowRunId, now);
+  } catch {
+    // La entrega ya quedó cerrada: el sondeo del motor reintenta y deja el error en el log.
+  }
+  return true;
 }
 
 /** Tope del texto de una Pregunta: el de un bloque de texto de Slack. */
@@ -677,6 +901,11 @@ async function startAgentRun(tx: Tx, flowRun: FlowRunRow, step: AgentRun): Promi
     await closeStep(tx, row, 'failed', {
       error: `La ejecución del flujo no registró la versión del agente ${step.agent}`,
     });
+    return;
+  }
+  const tooMuch = inputFilesProblem(step.input);
+  if (tooMuch !== null) {
+    await closeStep(tx, row, 'failed', { error: tooMuch });
     return;
   }
   try {
@@ -851,6 +1080,16 @@ async function advance(
         collected = true;
         continue;
       }
+      if (isOpenDelivery(row)) {
+        // Una Entrega de archivos la cierra quien publica (`finishFileDelivery`); aquí, solo su
+        // vencimiento. Sin plazo guardado no hay a quién esperar: vence ya.
+        if (row.waitingUntil !== null && now.getTime() < row.waitingUntil.getTime()) continue;
+        await closeQuestion(tx, row, 'failed', {
+          error: 'Slack no recibió los archivos a tiempo: no se publicó ninguno',
+        });
+        collected = true;
+        continue;
+      }
       if (row.status !== 'running' || row.runId === null) continue;
       const [run] = await tx
         .select({ status: runs.status, error: runs.error, output: runs.output })
@@ -944,8 +1183,9 @@ async function advance(
       }
       let closedNow = false;
       for (const row of active) {
-        if (isOpenQuestion(row)) {
-          // Una pregunta abierta se cierra aquí mismo: no hay runner que esperar.
+        if (isOpenQuestion(row) || isOpenDelivery(row)) {
+          // Una pregunta abierta, o una entrega que espera a Slack, se cierra aquí mismo: no
+          // hay runner que esperar.
           await closeQuestion(tx, row, 'cancelled', {}, { reason: closing.reason });
           closedNow = true;
           continue;
@@ -1045,7 +1285,9 @@ async function advance(
     let started = false;
     let blockedByCost = false;
     let writerActive = active.some((row) => row.type !== 'question' && writes(row.stepKey));
-    const reviewRun = (review: ReviewStep, round: number, previous: StepRow | undefined) =>
+    const inputsOf = (inputs: FlowStepInputs) =>
+      stepInputs(tx, rows, inputs, flowRun.instruction, outputs);
+    const reviewRun = async (review: ReviewStep, round: number, previous: StepRow | undefined) =>
       startAgentRun(tx, flowRun, {
         key: review.key,
         type: 'review',
@@ -1054,7 +1296,7 @@ async function advance(
         repoAccess: 'read',
         iteration: round,
         input: {
-          ...selectFlowStepInputs(review.inputs, flowRun.instruction, outputs),
+          ...(await inputsOf(review.inputs)),
           reviewing: {
             step: review.config.reviews,
             round,
@@ -1089,7 +1331,7 @@ async function advance(
         repoAccess: author.config.repoAccess,
         iteration: (previous?.iteration ?? 0) + 1,
         input: {
-          ...selectFlowStepInputs(author.inputs, flowRun.instruction, outputs),
+          ...(await inputsOf(author.inputs)),
           review: {
             step: review.key,
             round: loop.round,
@@ -1120,7 +1362,7 @@ async function advance(
           agent: step.config.agent,
           repoAccess: step.config.repoAccess,
           iteration: 1,
-          input: selectFlowStepInputs(step.inputs, flowRun.instruction, outputs),
+          input: await inputsOf(step.inputs),
         });
         writerActive ||= step.config.repoAccess === 'write';
         started = true;
@@ -1132,7 +1374,7 @@ async function advance(
         await reviewRun(step, 1, undefined);
         started = true;
       } else if (step.type === 'delivery') {
-        await runDelivery(tx, flowRun, step, outputs);
+        await runDelivery(tx, flowRun, step, outputs, rows, now);
         started = true;
       } else if (step.type === 'question') {
         await startQuestion(tx, flowRun, step, outputs, now);

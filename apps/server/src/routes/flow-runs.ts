@@ -1,8 +1,10 @@
 import {
+  fileDeliverySchema,
   flowDefinitionSchema,
   flowRunListQuerySchema,
   launchFlowRunRequestSchema,
   type FlowRunDetailResponse,
+  type FlowRunStepFileView,
   type FlowRunStepView,
   type FlowRunSummary,
 } from '@code-mill/core';
@@ -23,6 +25,7 @@ const {
   flowVersions,
   flows,
   projects,
+  runArtifacts,
   runs,
   users,
 } = schema;
@@ -121,6 +124,23 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
               .from(runs)
               .where(inArray(runs.id, runIds));
       const runById = new Map(stepRuns.map((run) => [run.id, run]));
+      // Los archivos que dejó cada ejecución: los artefactos de los pasos.
+      const stepFiles =
+        runIds.length === 0
+          ? []
+          : await db
+              .select({
+                id: runArtifacts.id,
+                runId: runArtifacts.runId,
+                name: runArtifacts.name,
+                contentType: runArtifacts.contentType,
+                sizeBytes: runArtifacts.sizeBytes,
+              })
+              .from(runArtifacts)
+              .where(inArray(runArtifacts.runId, runIds))
+              .orderBy(asc(runArtifacts.name));
+      const filesOf = (runId: string | null): FlowRunStepFileView[] =>
+        runId === null ? [] : stepFiles.filter((file) => file.runId === runId);
       const steps: FlowRunStepView[] = definition.steps.map((step) => {
         // Las vueltas del paso, de la primera a la última. La pregunta que abre una Revisión al
         // llegar a su máximo lleva la clave de la Revisión y otro tipo: va aparte.
@@ -145,10 +165,22 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
             input: round.input,
             output: round.output,
             error: round.error,
+            files: filesOf(round.runId),
             startedAt: round.createdAt,
             finishedAt: round.finishedAt,
           };
         });
+        // Una Entrega de archivos no tiene ejecución: sus archivos son los que entrega.
+        const delivered = fileDeliverySchema.safeParse(row?.input);
+        const files = delivered.success
+          ? delivered.data.files.map((file) => ({
+              id: file.artifactId,
+              runId: file.runId,
+              name: file.name,
+              contentType: file.contentType,
+              sizeBytes: file.sizeBytes,
+            }))
+          : filesOf(row?.runId ?? null);
         const costs = rounds.flatMap((round) => (round.costUsd === null ? [] : [round.costUsd]));
         const run = row?.runId == null ? undefined : runById.get(row.runId);
         const agentName =
@@ -176,6 +208,7 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
           answeredBySlackUserId: row?.answeredBySlackUserId ?? null,
           startedAt: own[0]?.createdAt ?? null,
           finishedAt: row?.finishedAt ?? null,
+          files,
           rounds,
           maxRounds: step.type === 'review' ? step.config.maxRounds : null,
           reviewQuestion:

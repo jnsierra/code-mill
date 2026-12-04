@@ -971,6 +971,40 @@ a.stretched:focus-visible::after {
   padding-left: var(--s-4);
 }
 
+/* Archivos de un paso de un flujo */
+
+.step-files {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.step-files > ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--s-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step-file {
+  display: grid;
+  align-content: start;
+  gap: var(--s-1);
+  min-width: 0;
+}
+
+.step-file img,
+.step-file video {
+  display: block;
+  width: 100%;
+  max-height: 240px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  object-fit: contain;
+}
+
 /* Pestañas */
 
 .tabs {

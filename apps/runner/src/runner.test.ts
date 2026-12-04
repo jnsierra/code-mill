@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  truncate,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildRunPrompt, type RunnerJob } from '@code-mill/core';
@@ -36,6 +45,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     maxDurationSeconds: 60,
     maxTurns: 10,
     structuredOutput: false,
+    inputFiles: [],
     skills: [
       {
         name: 'explorar',
@@ -359,6 +369,32 @@ describe('un trabajo', () => {
       .filter((event) => event.type === 'log')
       .map((event) => event.payload.text);
     expect(logs).toContain('artefacto omitido: enlace: no es un archivo normal');
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+  });
+
+  it('un artefacto de más de 50 MiB se omite y queda dicho como dato, con su nombre y su tamaño', async () => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
+    const job = makeJob({ skills: [] });
+    const artifacts = join(sandboxRoot, job.sandboxName, 'home/agent/artifacts');
+    await mkdir(join(artifacts, 'videos'), { recursive: true });
+    await writeFile(join(artifacts, 'manual.md'), '# Manual');
+    // Un archivo disperso: ocupa el tamaño sin escribir 50 MiB en el disco.
+    const size = 50 * 1024 * 1024 + 1;
+    await writeFile(join(artifacts, 'videos/recorrido.mp4'), '');
+    await truncate(join(artifacts, 'videos/recorrido.mp4'), size);
+
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.artifacts.map((artifact) => artifact.name)).toEqual(['manual.md']);
+    const skipped = (controlPlane.events.get(job.runId) ?? []).filter(
+      (event) => event.type === 'log' && String(event.payload.text).startsWith('artefacto omitido'),
+    );
+    expect(skipped.map((event) => event.payload)).toEqual([
+      {
+        level: 'warn',
+        text: 'artefacto omitido: videos/recorrido.mp4: pesa más de 50 MiB',
+        oversizedArtifact: { name: 'videos__recorrido.mp4', sizeBytes: size },
+      },
+    ]);
     expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
   });
 
@@ -770,6 +806,149 @@ describe('salida estructurada de un paso de un flujo', () => {
   });
 });
 
+describe('archivos de pasos anteriores', () => {
+  const ID = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+  const input = (n: number, step: string, name: string, content: string) => {
+    controlPlane.inputFiles.set(ID(n), Buffer.from(content));
+    return { artifactId: ID(n), step, name, sizeBytes: content.length };
+  };
+  /** Un motor que, como haría un agente, lee lo que recibió antes de responder. */
+  const reading =
+    (seen: Record<string, string>): FakeExecScript =>
+    async (context) => {
+      const root = join(sandboxRoot, context.sandbox, 'home/agent/insumos');
+      for (const entry of await readdir(root, { withFileTypes: true, recursive: true })) {
+        if (!entry.isFile()) continue;
+        const path = join(entry.parentPath, entry.name);
+        seen[path.slice(root.length + 1)] = await readFile(path, 'utf8');
+      }
+      return quickScript(context);
+    };
+
+  it('los descarga y los copia a la carpeta fija del sandbox antes de arrancar el motor', async () => {
+    const seen: Record<string, string> = {};
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: reading(seen) });
+    const job = makeJob({
+      skills: [],
+      inputFiles: [
+        input(1, 'capturar', 'inicio.png', 'png-1'),
+        input(2, 'capturar', 'pago.png', 'png-2'),
+        input(3, 'redactar', 'texto.md', '# Texto'),
+      ],
+    });
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({ status: 'succeeded' });
+    expect(controlPlane.downloads).toEqual([
+      { runId: job.runId, artifactId: ID(1) },
+      { runId: job.runId, artifactId: ID(2) },
+      { runId: job.runId, artifactId: ID(3) },
+    ]);
+    // Una subcarpeta por paso de origen, fuera del repo.
+    expect(seen).toEqual({
+      'capturar/inicio.png': 'png-1',
+      'capturar/pago.png': 'png-2',
+      'redactar/texto.md': '# Texto',
+    });
+    expect(driver.calls).toEqual([
+      `create ${job.sandboxName}`,
+      `copyIn ${job.sandboxName} /home/agent/insumos`,
+      `exec ${job.sandboxName} mkdir`,
+      `exec ${job.sandboxName} claude`,
+      `copyOut ${job.sandboxName} /home/agent/artifacts`,
+      `remove ${job.sandboxName}`,
+    ]);
+    const logs = (controlPlane.events.get(job.runId) ?? [])
+      .filter((event) => event.type === 'log')
+      .map((event) => String(event.payload.text));
+    expect(logs).toContain(
+      'insumos: 3 archivos en /home/agent/insumos (capturar/inicio.png, capturar/pago.png, redactar/texto.md)',
+    );
+    // Lo recibido no vuelve como artefacto, y en el host no queda nada.
+    expect(controlPlane.artifacts).toEqual([]);
+    expect(await readdir(workDir)).toEqual([]);
+  });
+
+  it('sin archivos que recibir no descarga ni copia nada', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({ skills: [] });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.downloads).toEqual([]);
+    expect(driver.calls.some((call) => call.startsWith('copyIn'))).toBe(false);
+  });
+
+  it.each([
+    ['un paso con una ruta', '../fuera', 'a.txt'],
+    ['un paso que no es una clave', 'Capturar', 'a.txt'],
+    ['un nombre con una ruta', 'capturar', '../../etc/passwd'],
+    ['un nombre con una carpeta', 'capturar', 'sub/a.txt'],
+    ['un nombre que parece una opción', 'capturar', '-rf'],
+  ])('%s no se escribe: la ejecución falla sin arrancar el motor', async (_case, step, name) => {
+    const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
+    const job = makeJob({ skills: [], inputFiles: [input(1, step, name, 'x')] });
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('archivo de insumo con nombre inválido') as string,
+    });
+    expect(controlPlane.downloads).toEqual([]);
+    expect(driver.calls).toEqual([`create ${job.sandboxName}`, `remove ${job.sandboxName}`]);
+    expect(await readdir(workDir)).toEqual([]);
+  });
+
+  it('más archivos que el tope: falla sin descargar ninguno', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({
+      skills: [],
+      inputFiles: Array.from({ length: 21 }, (_, index) =>
+        input(index + 1, 'capturar', `captura-${index}.png`, 'x'),
+      ),
+    });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({
+      status: 'failed',
+      error: 'Falló el runner: el paso recibe 21 archivos y el máximo es 20',
+    });
+    expect(controlPlane.downloads).toEqual([]);
+    expect(driver.calls.at(-1)).toBe(`remove ${job.sandboxName}`);
+  });
+
+  it('un archivo que el plano de control no entrega hace fallar la ejecución', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({
+      skills: [],
+      inputFiles: [{ artifactId: ID(9), step: 'capturar', name: 'ajeno.png', sizeBytes: 3 }],
+    });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)).toMatchObject({
+      status: 'failed',
+      error: 'Falló el runner: Ese archivo no es un insumo de esta ejecución',
+    });
+    expect(driver.calls).toEqual([`create ${job.sandboxName}`, `remove ${job.sandboxName}`]);
+  });
+
+  it('dos archivos con el mismo paso y nombre no se pisan: falla', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({
+      skills: [],
+      inputFiles: [input(1, 'capturar', 'a.png', 'uno'), input(2, 'capturar', 'a.png', 'dos')],
+    });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('failed');
+    expect(driver.calls.some((call) => call.startsWith('exec'))).toBe(false);
+  });
+
+  it('si la ejecución ya no es suya al descargar, elimina el sandbox y no informa nada', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({ skills: [], inputFiles: [input(1, 'capturar', 'a.png', 'x')] });
+    controlPlane.notOwned.add(job.runId);
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.has(job.runId)).toBe(false);
+    expect(driver.calls.at(-1)).toBe(`remove ${job.sandboxName}`);
+  });
+});
+
 describe('motor simulado', () => {
   const schema = {
     type: 'object',
@@ -805,6 +984,35 @@ describe('motor simulado', () => {
     expect(finished?.status).toBe('succeeded');
     expect(JSON.parse(finished?.output ?? '')).toEqual({ tipo: 'feature', puntos: 0 });
     // Al eliminar el sandbox simulado no queda nada suyo en el disco.
+    expect(await readdir(sandboxRoot)).toEqual([]);
+  });
+
+  it('con la opción de artefactos deja una imagen y un documento que lista lo que recibió', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      cleanOnRemove: true,
+      script: fakeEngineScript(0, sandboxRoot, { artifacts: true }),
+    });
+    controlPlane.inputFiles.set('10000000-0000-4000-8000-000000000001', Buffer.from('png'));
+    const job = makeJob({
+      skills: [],
+      inputFiles: [
+        {
+          artifactId: '10000000-0000-4000-8000-000000000001',
+          step: 'capturar',
+          name: 'inicio.png',
+          sizeBytes: 3,
+        },
+      ],
+    });
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(controlPlane.artifacts.map((artifact) => artifact.name)).toEqual([
+      'simulado.md',
+      'simulado.png',
+    ]);
+    expect(controlPlane.artifacts[0]?.text).toContain('- capturar/inicio.png');
     expect(await readdir(sandboxRoot)).toEqual([]);
   });
 

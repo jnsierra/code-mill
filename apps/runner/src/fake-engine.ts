@@ -1,6 +1,8 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 import {
+  SANDBOX_ARTIFACTS_DIR,
+  SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
   exampleFlowOutput,
@@ -30,6 +32,21 @@ export function outputSchemaInPrompt(prompt: string) {
   return null;
 }
 
+/** Un PNG de un píxel: la "imagen" que deja el motor simulado. */
+const ONE_PIXEL_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+/** Rutas, relativas a `dir`, de los archivos que hay debajo. Vacía si la carpeta no existe. */
+async function filesUnder(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true, recursive: true }).catch(() => []);
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
+    .sort();
+}
+
 /**
  * Motor de mentira para el driver `fake`: escribe, con el formato real de cada motor, unos
  * pasos y una respuesta. Así el resto del camino (adaptador, eventos, cierre) es el de verdad.
@@ -37,8 +54,16 @@ export function outputSchemaInPrompt(prompt: string) {
  * Con `sandboxRoot` (la carpeta donde el driver falso guarda los archivos de cada sandbox), si
  * el prompt pide una salida estructurada deja una de ejemplo que cumple el esquema: el primer
  * valor de cada enumerado. Sirve para recorrer un flujo en el panel sin gastar tokens.
+ *
+ * Con `artifacts`, además deja dos archivos en la carpeta de artefactos: una imagen
+ * (`simulado.png`) y un documento (`simulado.md`) que lista los archivos que el paso recibió de
+ * otros. Así se recorre sin motores un flujo que pasa archivos entre pasos y los entrega.
  */
-export function fakeEngineScript(seconds: number, sandboxRoot?: string): FakeExecScript {
+export function fakeEngineScript(
+  seconds: number,
+  sandboxRoot?: string,
+  options: { artifacts?: boolean } = {},
+): FakeExecScript {
   return async ({ sandbox, argv, stdout, sleep }) => {
     const steps = Math.max(1, Math.round(seconds * 2));
     const codex = argv[0] === 'codex';
@@ -61,6 +86,25 @@ export function fakeEngineScript(seconds: number, sandboxRoot?: string): FakeExe
       const output = exampleFlowOutput(schema.properties);
       await writeFile(join(dir, SANDBOX_OUTPUT_FILE), `${JSON.stringify(output, null, 2)}\n`);
       say(`Salida estructurada de ejemplo: ${JSON.stringify(output)}`);
+    }
+    if (options.artifacts === true && sandboxRoot !== undefined) {
+      const received = await filesUnder(join(sandboxRoot, sandbox, SANDBOX_INPUTS_DIR));
+      const dir = join(sandboxRoot, sandbox, SANDBOX_ARTIFACTS_DIR);
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, 'simulado.png'), ONE_PIXEL_PNG);
+      await writeFile(
+        join(dir, 'simulado.md'),
+        [
+          '# Documento simulado',
+          '',
+          received.length === 0
+            ? 'Este paso no recibió archivos de otros pasos.'
+            : 'Archivos recibidos de otros pasos:',
+          ...received.map((path) => `- ${path}`),
+          '',
+        ].join('\n'),
+      );
+      say(`Archivos simulados: simulado.png y simulado.md (recibidos: ${received.length}).`);
     }
     const end = codex
       ? { type: 'turn.completed', usage: { input_tokens: 0, output_tokens: 0 } }

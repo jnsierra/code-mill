@@ -27,7 +27,7 @@ import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
-import { loadStepOutputSchema } from '../flows/step-output.js';
+import { loadStepInputFiles, loadStepOutputSchema } from '../flows/step-output.js';
 import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
@@ -336,6 +336,9 @@ async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
   // Un paso de un flujo puede declarar una salida estructurada: el prompt le dice dónde dejarla.
   const outputSchema =
     run.flowRunStepId === null ? null : await loadStepOutputSchema(tx, run.flowRunStepId);
+  // Y puede recibir archivos de pasos anteriores: el runner los descarga y los deja en el sandbox.
+  const inputFiles =
+    run.flowRunStepId === null ? [] : await loadStepInputFiles(tx, run.flowRunStepId);
 
   const versions = await tx
     .select({
@@ -401,6 +404,7 @@ async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
     structuredOutput: outputSchema !== null,
+    inputFiles,
     skills: jobSkills,
   };
 }

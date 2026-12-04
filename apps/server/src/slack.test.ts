@@ -6,20 +6,23 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { advanceFlowRuns, createFlowRun } from './flows/service.js';
+import { advanceFlowRuns, createFlowRun, requestFlowCancel } from './flows/service.js';
 import { HttpError } from './http-error.js';
 import { ArtifactStore } from './runs/artifacts.js';
-import type {
-  SlackAction,
-  SlackApi,
-  SlackBlocksPost,
-  SlackEnvelope,
-  SlackMessageUpdate,
-  SlackPost,
+import {
+  SlackRejectedError,
+  type SlackAction,
+  type SlackApi,
+  type SlackBlocksPost,
+  type SlackEnvelope,
+  type SlackFilesUpload,
+  type SlackMessageUpdate,
+  type SlackPost,
 } from './slack/api.js';
 import { handleSlackAction, handleSlackEvent, type SlackHandlerContext } from './slack/handler.js';
 import { SlackManager, type SlackConnect, type SlackConnectOptions } from './slack/manager.js';
 import {
+  reportFileDeliveries,
   reportFinishedFlowRuns,
   reportFinishedRuns,
   reportFlowSteps,
@@ -112,6 +115,34 @@ class FakeSlack implements SlackApi {
   }
   async uploadFile(file: { filename: string; path: string }): Promise<void> {
     this.uploads.push({ filename: file.filename, content: await readFile(file.path, 'utf8') });
+  }
+  /** Mensajes con varios archivos (entregas de archivos de un flujo). */
+  fileUploads: {
+    channel: string;
+    threadTs: string;
+    text: string;
+    files: { filename: string; content: string }[];
+  }[] = [];
+  /** Código con el que Slack rechaza la siguiente subida de archivos. */
+  rejectUploads: string | null = null;
+  /** Subidas que fallan por un error pasajero (red). */
+  failUploads = 0;
+  async uploadFiles(upload: SlackFilesUpload): Promise<void> {
+    if (this.rejectUploads !== null) throw new SlackRejectedError(this.rejectUploads);
+    if (this.failUploads > 0) {
+      this.failUploads -= 1;
+      throw new Error('ECONNRESET');
+    }
+    const files = [];
+    for (const file of upload.files) {
+      files.push({ filename: file.filename, content: await readFile(file.path, 'utf8') });
+    }
+    this.fileUploads.push({
+      channel: upload.channel,
+      threadTs: upload.threadTs,
+      text: upload.text,
+      files,
+    });
   }
 }
 
@@ -1301,6 +1332,314 @@ describe('flujos desde Slack', () => {
     await reportToSlack(notifier());
     expect(slack.posts).toEqual([]);
     expect(delivered.every((row) => row.slackReportedAt === null)).toBe(true);
+  });
+
+  describe('entrega de archivos', () => {
+    const MIB = 1024 * 1024;
+    let dir: string;
+    let store: ArtifactStore;
+    const withStore = (api: SlackApi | null = slack): NotifierContext => ({
+      ...notifier(api),
+      artifacts: store,
+    });
+
+    /** Uno produce imágenes, otro arma un documento con ellas y una Entrega lo publica. */
+    const documentFlow = {
+      steps: [
+        {
+          key: 'capturar',
+          type: 'agent',
+          config: {
+            agent: 'paso-de-fondo',
+            output: {
+              type: 'object',
+              properties: { titulo: { type: 'string' } },
+              required: ['titulo'],
+            },
+          },
+          next: ['armar'],
+        },
+        {
+          key: 'armar',
+          type: 'agent',
+          config: { agent: 'paso-de-fondo' },
+          inputs: { files: [{ step: 'capturar' }] },
+          next: ['entregar'],
+        },
+        {
+          key: 'entregar',
+          type: 'delivery',
+          config: { kind: 'files', step: 'armar', text: 'Documento: {{capturar.titulo}}' },
+        },
+      ],
+    };
+
+    beforeAll(async () => {
+      dir = await mkdtemp(join(tmpdir(), 'code-mill-entrega-'));
+      store = new ArtifactStore(dir);
+    });
+    afterAll(async () => {
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    /** Deja artefactos en la ejecución en cola, como si su runner los hubiera subido. */
+    async function leaveFiles(files: Record<string, string>): Promise<void> {
+      const [queued] = await ctx.database.db.select().from(runs).where(eq(runs.status, 'queued'));
+      const runId = queued?.id ?? '';
+      for (const [name, content] of Object.entries(files)) {
+        const storageKey = await store.save(runId, Buffer.from(content));
+        await ctx.database.db
+          .insert(runArtifacts)
+          .values({ runId, name, sizeBytes: content.length, storageKey });
+      }
+    }
+
+    /** Recorre el flujo hasta dejar la Entrega de archivos abierta. */
+    async function untilDelivery(files: Record<string, string>): Promise<string> {
+      await assignFlow(agentId, documentFlow);
+      const flowRunId = await mentionFlow();
+      slack.posts = [];
+      await leaveFiles({ 'inicio.png': 'png-1', 'pago.png': 'png-2' });
+      await workStep('succeeded', { output: JSON.stringify({ titulo: 'Manual <!channel>' }) });
+      await leaveFiles(files);
+      await workStep();
+      return flowRunId;
+    }
+
+    const stepRow = async (flowRunId: string, key: string) => {
+      const [row] = await ctx.database.db
+        .select()
+        .from(flowRunSteps)
+        .where(and(eq(flowRunSteps.flowRunId, flowRunId), eq(flowRunSteps.stepKey, key)));
+      if (!row) throw new Error(`no hay fila del paso ${key}`);
+      return row;
+    };
+    const flowOf = async (flowRunId: string) => {
+      const [row] = await ctx.database.db.select().from(flowRuns).where(eq(flowRuns.id, flowRunId));
+      if (!row) throw new Error('no hay flujo');
+      return row;
+    };
+
+    it('un agente produce imágenes, otro arma un documento con ellas y el documento se publica en el hilo', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n', 'portada.png': 'png-3' });
+
+      // La entrega espera a Slack: el paso sigue abierto, con plazo, y el flujo en curso.
+      let delivery = await stepRow(flowRunId, 'entregar');
+      expect(delivery).toMatchObject({ status: 'running', runId: null, slackAskedAt: null });
+      expect(delivery.waitingUntil).not.toBeNull();
+      expect((await flowOf(flowRunId)).status).toBe('running');
+      // El motor no la cierra por su cuenta.
+      await advanceFlowRuns(ctx.database.db);
+      expect((await stepRow(flowRunId, 'entregar')).status).toBe('running');
+
+      await reportToSlack(withStore());
+
+      // Un solo mensaje, con el texto y los archivos de "armar" (no los que "armar" recibió).
+      expect(slack.fileUploads).toEqual([
+        {
+          channel: CHANNEL,
+          threadTs: THREAD,
+          text: 'Documento: Manual &lt;!channel&gt;',
+          files: [
+            { filename: 'manual.md', content: '# Manual\n' },
+            { filename: 'portada.png', content: 'png-3' },
+          ],
+        },
+      ]);
+      delivery = await stepRow(flowRunId, 'entregar');
+      expect(delivery.status).toBe('succeeded');
+      expect(delivery.slackReportedAt).not.toBeNull();
+      expect(delivery.output).toMatchObject({
+        kind: 'files',
+        step: 'armar',
+        files: [{ name: 'manual.md' }, { name: 'portada.png' }],
+      });
+      // El flujo avanzó sin esperar al motor, y el final sale en la misma pasada.
+      expect((await flowOf(flowRunId)).status).toBe('succeeded');
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        expect.stringMatching(/^⚙️ Flujo terminado · /),
+      ]);
+
+      // Nada se publica dos veces.
+      await reportToSlack(withStore());
+      expect(slack.fileUploads).toHaveLength(1);
+      expect(slack.posts).toHaveLength(1);
+
+      const events = await ctx.database.db
+        .select({ payload: flowRunEvents.payload })
+        .from(flowRunEvents)
+        .where(eq(flowRunEvents.flowRunId, flowRunId))
+        .orderBy(asc(flowRunEvents.id));
+      const ofDelivery = events
+        .map((event) => event.payload)
+        .filter((payload) => payload.step === 'entregar');
+      expect(ofDelivery).toEqual([
+        expect.objectContaining({ status: 'running', files: 2 }),
+        expect.objectContaining({ status: 'succeeded', files: 2, published: 'slack' }),
+      ]);
+    });
+
+    it('si Slack rechaza los archivos, el paso falla, el hilo lo dice y no queda nada a medias', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n', 'video.mp4': 'mp4' });
+      slack.rejectUploads = 'file_too_large';
+      await reportToSlack(withStore());
+
+      const delivery = await stepRow(flowRunId, 'entregar');
+      expect(delivery).toMatchObject({
+        status: 'failed',
+        output: null,
+        error:
+          'Slack rechazó los archivos (un archivo pesa más de lo que Slack admite; file_too_large): no se publicó ninguno',
+      });
+      expect(await flowOf(flowRunId)).toMatchObject({
+        status: 'failed',
+        error: `El paso "entregar" falló: ${delivery.error ?? ''}`,
+      });
+      expect(slack.fileUploads).toEqual([]);
+      expect(slack.uploads).toEqual([]);
+
+      // El aviso del paso y el final salen en la pasada siguiente, sin enlace a los archivos.
+      slack.rejectUploads = null;
+      await reportToSlack(withStore());
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        `⚙️ El paso "entregar" falló: ${delivery.error ?? ''}`,
+        expect.stringMatching(/^⚙️ Flujo fallido · /),
+      ]);
+      expect(slack.posts[0]?.text).not.toContain(PANEL);
+      expect(slack.fileUploads).toEqual([]);
+    });
+
+    it('un código de rechazo desconocido se dice tal cual', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n' });
+      slack.rejectUploads = 'algo_nuevo';
+      await reportFileDeliveries(withStore());
+      expect((await stepRow(flowRunId, 'entregar')).error).toBe(
+        'Slack rechazó los archivos (algo_nuevo): no se publicó ninguno',
+      );
+    });
+
+    it('un error pasajero se reintenta en la pasada siguiente', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n' });
+      slack.failUploads = 1;
+      expect(await reportFileDeliveries(withStore())).toBe(0);
+      expect(await stepRow(flowRunId, 'entregar')).toMatchObject({
+        status: 'running',
+        slackAskedAt: null,
+      });
+      expect(await reportFileDeliveries(withStore())).toBe(1);
+      expect((await stepRow(flowRunId, 'entregar')).status).toBe('succeeded');
+      expect(slack.fileUploads).toHaveLength(1);
+    });
+
+    it('sin tokens espera, y si Slack no los recibe a tiempo la entrega falla', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n' });
+      expect(await reportFileDeliveries(withStore(null))).toBe(0);
+      expect((await stepRow(flowRunId, 'entregar')).status).toBe('running');
+
+      await advanceFlowRuns(ctx.database.db, new Date(Date.now() + 16 * 60 * 1000));
+      expect(await stepRow(flowRunId, 'entregar')).toMatchObject({
+        status: 'failed',
+        error: 'Slack no recibió los archivos a tiempo: no se publicó ninguno',
+      });
+      expect((await flowOf(flowRunId)).status).toBe('failed');
+      // Ya cerrada, no se sube aunque vuelvan los tokens.
+      await reportFileDeliveries(withStore());
+      expect(slack.fileUploads).toEqual([]);
+    });
+
+    it('un archivo que supera el límite hace fallar la entrega con un mensaje claro, también en el hilo', async () => {
+      await assignFlow(agentId, documentFlow);
+      const flowRunId = await mentionFlow();
+      slack.posts = [];
+      await workStep('succeeded', { output: JSON.stringify({ titulo: 'Manual' }) });
+      const [queued] = await ctx.database.db.select().from(runs).where(eq(runs.status, 'queued'));
+      await ctx.database.db.insert(runArtifacts).values({
+        runId: queued?.id ?? '',
+        name: 'recorrido.mp4',
+        sizeBytes: 73 * MIB,
+        storageKey: `${queued?.id ?? ''}/${randomUUID()}`,
+      });
+      await leaveFiles({ 'manual.md': '# Manual\n' });
+      await workStep();
+
+      const error =
+        'No se entregó ningún archivo: recorrido.mp4 pesa 73,0 MiB, y el máximo por archivo es 50,0 MiB';
+      expect(await stepRow(flowRunId, 'entregar')).toMatchObject({ status: 'failed', error });
+      expect((await flowOf(flowRunId)).status).toBe('failed');
+      await reportToSlack(withStore());
+      expect(slack.fileUploads).toEqual([]);
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        `⚙️ El paso "entregar" falló: ${error}`,
+        expect.stringMatching(/^⚙️ Flujo fallido · /),
+      ]);
+    });
+
+    it('si un archivo ya no está en disco, la entrega falla sin publicar nada', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n', 'portada.png': 'png' });
+      const [lost] = await ctx.database.db
+        .select()
+        .from(runArtifacts)
+        .where(eq(runArtifacts.name, 'portada.png'));
+      await store.remove(lost?.storageKey ?? '');
+      await reportFileDeliveries(withStore());
+      expect(await stepRow(flowRunId, 'entregar')).toMatchObject({
+        status: 'failed',
+        error: 'Un archivo de la entrega ya no está guardado en el servidor: no se publicó ninguno',
+      });
+      expect(slack.fileUploads).toEqual([]);
+    });
+
+    it('cancelar el flujo con la entrega abierta la cierra y no sube nada', async () => {
+      const flowRunId = await untilDelivery({ 'manual.md': '# Manual\n' });
+      await requestFlowCancel(ctx.database.db, flowRunId, null);
+      expect((await stepRow(flowRunId, 'entregar')).status).toBe('cancelled');
+      expect((await flowOf(flowRunId)).status).toBe('cancelled');
+      await reportToSlack(withStore());
+      expect(slack.fileUploads).toEqual([]);
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        expect.stringMatching(/^⚙️ Flujo cancelado · /),
+      ]);
+    });
+
+    it('espera a que salga lo que los pasos anteriores tenían que decir', async () => {
+      await assignFlow(agentId, {
+        steps: [
+          { key: 'armar', type: 'agent', config: { agent: 'paso-de-fondo' }, next: ['avisar'] },
+          {
+            key: 'avisar',
+            type: 'delivery',
+            config: { kind: 'text', text: 'Va el documento.' },
+            next: ['entregar'],
+          },
+          { key: 'entregar', type: 'delivery', config: { kind: 'files', step: 'armar' } },
+        ],
+      });
+      const flowRunId = await mentionFlow();
+      slack.posts = [];
+      await leaveFiles({ 'manual.md': '# Manual\n' });
+      await workStep();
+
+      slack.failPosts = 1;
+      await reportToSlack(withStore());
+      // El texto no salió: los archivos esperan para no adelantarse.
+      expect(slack.fileUploads).toEqual([]);
+      expect((await stepRow(flowRunId, 'entregar')).status).toBe('running');
+
+      await reportToSlack(withStore());
+      expect(slack.posts.map((post) => post.text)).toEqual([
+        'Va el documento.',
+        expect.stringMatching(/^⚙️ Flujo terminado · /),
+      ]);
+      // Sin texto propio, los archivos van solos.
+      expect(slack.fileUploads).toEqual([
+        {
+          channel: CHANNEL,
+          threadTs: THREAD,
+          text: '',
+          files: [{ filename: 'manual.md', content: '# Manual\n' }],
+        },
+      ]);
+    });
   });
 
   describe('preguntas con botones', () => {

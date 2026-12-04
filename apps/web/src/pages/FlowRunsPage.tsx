@@ -1,6 +1,7 @@
 import {
   FLOW_STEP_TYPE_LABELS,
   conditionStepOutputSchema,
+  fileDeliverySchema,
   flowRunDetailResponseSchema,
   flowRunListResponseSchema,
   flowRunResponseSchema,
@@ -26,6 +27,7 @@ import { ORIGIN_LABELS, excerpt, formatClock, formatCost, formatDuration } from 
 import { Empty, Loading } from '../Loading.js';
 import { useCanOperate } from '../session.js';
 import { FlowStatusBadge, Pill, StepStatusBadge } from '../StatusBadge.js';
+import { StepFiles } from '../StepFiles.js';
 import { Message } from './Message.js';
 import { useNow } from './RunsPage.js';
 
@@ -237,6 +239,7 @@ function ReviewResult({ step, now }: { step: FlowRunStepView; now: number }) {
                   </>
                 )}
               </p>
+              {round.files.length > 0 && <p className="muted">{filesLeft(round.files.length)}</p>}
               {output.success && output.data.observaciones.length > 0 && (
                 <ul className="observations">
                   {output.data.observaciones.map((item, index) => (
@@ -257,6 +260,35 @@ function ReviewResult({ step, now }: { step: FlowRunStepView; now: number }) {
           <QuestionResult step={step.reviewQuestion} now={now} />
         </div>
       )}
+    </div>
+  );
+}
+
+const filesLeft = (count: number): string =>
+  count === 1 ? 'dejó 1 archivo' : `dejó ${count} archivos`;
+
+/**
+ * Una Entrega de archivos: el texto que los acompaña y de qué paso salen. Mientras Slack no
+ * los recibe el paso sigue en curso; los archivos se ven debajo, con los de cualquier paso.
+ */
+function FileDeliveryResult({ step }: { step: FlowRunStepView }) {
+  const delivery = fileDeliverySchema.safeParse(step.output ?? step.input);
+  return (
+    <div className="stack">
+      {delivery.success && delivery.data.text !== '' && (
+        <p>{unescapeSlackText(delivery.data.text)}</p>
+      )}
+      {delivery.success && (
+        <p className="muted">
+          Archivos del paso <span className="mono">{delivery.data.step}</span>
+          {step.status === 'running' && ' · esperando a que Slack los reciba'}
+          {step.status === 'succeeded' &&
+            (step.waitingUntil === null
+              ? ' · sin hilo de Slack: quedan aquí'
+              : ' · publicados en el hilo')}
+        </p>
+      )}
+      {step.error !== null && <p className="bad-text">{step.error}</p>}
     </div>
   );
 }
@@ -283,6 +315,7 @@ function AuthorRounds({ step }: { step: FlowRunStepView }) {
                   : `Atendió ${observations.length} ${
                       observations.length === 1 ? 'observación' : 'observaciones'
                     } de la revisión`}
+                {round.files.length > 0 && ` · ${filesLeft(round.files.length)}`}
               </span>
             </p>
             {round.error !== null && <p className="bad-text">{round.error}</p>}
@@ -293,9 +326,32 @@ function AuthorRounds({ step }: { step: FlowRunStepView }) {
   );
 }
 
-/** Lo que dejó un paso: su salida estructurada o, en una Condición, por dónde siguió. */
+/** Lo que dejó un paso: su resultado y, debajo, sus archivos. */
 function StepResult({ step, now }: { step: FlowRunStepView; now: number }) {
+  if (step.files.length === 0) return <StepOutcome step={step} now={now} />;
+  return (
+    <div className="stack">
+      <StepOutcome step={step} now={now} />
+      <StepFiles
+        files={step.files}
+        label={
+          step.type === 'delivery'
+            ? 'Archivos de la entrega'
+            : step.rounds.length > 1
+              ? 'Archivos de la última vuelta'
+              : 'Archivos que dejó'
+        }
+      />
+    </div>
+  );
+}
+
+/** Su salida estructurada o, en una Condición, por dónde siguió. */
+function StepOutcome({ step, now }: { step: FlowRunStepView; now: number }) {
   if (step.type === 'question') return <QuestionResult step={step} now={now} />;
+  if (step.type === 'delivery' && fileDeliverySchema.safeParse(step.input).success) {
+    return <FileDeliveryResult step={step} />;
+  }
   if (step.type === 'review') return <ReviewResult step={step} now={now} />;
   if (step.rounds.length > 1) {
     return (
@@ -473,6 +529,17 @@ function eventText(event: FlowRunEventView): React.ReactNode {
               ? ' · por vencimiento, opción por defecto'
               : slackUser !== null && ` · ${slackUser} en Slack`}
           </span>
+        </span>
+      )}
+      {typeof payload.files === 'number' && (
+        <span className="muted">
+          {' '}
+          {payload.files} {payload.files === 1 ? 'archivo' : 'archivos'}
+          {payload.published === 'slack'
+            ? ' en el hilo'
+            : status.success && status.data === 'running'
+              ? ', espera a Slack'
+              : ''}
         </span>
       )}
       {reason !== null && <span className="muted"> {reason}</span>}

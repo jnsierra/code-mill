@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   flowRunDetailResponseSchema,
   flowRunListResponseSchema,
@@ -17,8 +17,17 @@ import { startFlowEngine } from './flows/engine.js';
 import { advanceFlowRun, advanceFlowRuns } from './flows/service.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
-const { auditLog, flowRunSteps, flowRuns, flowVersions, runSkills, runners, runs, skillVersions } =
-  schema;
+const {
+  auditLog,
+  flowRunSteps,
+  flowRuns,
+  flowVersions,
+  runArtifacts,
+  runSkills,
+  runners,
+  runs,
+  skillVersions,
+} = schema;
 
 /*
  * El motor de flujos con un runner de mentira: las pruebas hacen de runner llamando al
@@ -1405,23 +1414,6 @@ describe('lo que no se puede lanzar', () => {
     expect(await ctx.database.db.select().from(flowRuns)).toEqual([]);
   });
 
-  it('un paso que pide archivos de otro', async () => {
-    const face = await faceAgentWith({
-      steps: [
-        { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['usar'] },
-        {
-          key: 'usar',
-          type: 'agent',
-          config: { agent: 'arreglador' },
-          inputs: { files: [{ step: 'hacer' }] },
-        },
-      ],
-    });
-    const response = await launchRaw(face.agentId);
-    expect(response.statusCode).toBe(409);
-    expect(response.json<{ error: string }>().error).toMatch(/Paso "usar" \(inputs\.files\)/);
-  });
-
   it('un flujo cuyo agente se desactivó después de guardarlo', async () => {
     const name = `temporal-${(counter += 1)}`;
     const created = await admin.request({
@@ -1535,6 +1527,392 @@ describe('vista previa de un paso', () => {
       url: `/api/flows/${face.flowId}/steps/no-existe/preview`,
     });
     expect(missing.statusCode).toBe(404);
+  });
+});
+
+describe('archivos entre pasos', () => {
+  const MIB = 1024 * 1024;
+
+  /** Uno produce archivos, otro arma algo con ellos y una Entrega publica lo armado. */
+  const withFiles = () => ({
+    steps: [
+      { key: 'producir', type: 'agent', config: { agent: 'constructor' }, next: ['armar'] },
+      {
+        key: 'armar',
+        type: 'agent',
+        config: { agent: 'arreglador' },
+        inputs: { files: [{ step: 'producir' }] },
+        next: ['entregar'],
+      },
+      {
+        key: 'entregar',
+        type: 'delivery',
+        config: { kind: 'files', step: 'armar', text: 'Aquí está el documento.' },
+      },
+    ],
+  });
+
+  /** El runner reclama la ejecución en cola, sube sus artefactos y la cierra bien. */
+  async function workWithFiles(
+    runner: TestRunner,
+    files: Record<string, string | Buffer>,
+  ): Promise<RunnerJob> {
+    const job = await runner.claim();
+    if (job === null) throw new Error('no había ninguna ejecución en cola');
+    expect((await runner.call(`runs/${job.runId}/started`)).statusCode).toBe(200);
+    for (const [name, content] of Object.entries(files)) {
+      const uploaded = await ctx.app.inject({
+        method: 'POST',
+        url: `/api/runner/runs/${job.runId}/artifacts/${name}`,
+        headers: {
+          authorization: `Bearer ${runner.token}`,
+          'content-type': 'application/octet-stream',
+        },
+        payload: Buffer.from(content),
+      });
+      expect(uploaded.statusCode, uploaded.body).toBe(201);
+    }
+    expect(
+      (await runner.call(`runs/${job.runId}/finish`, { status: 'succeeded' })).statusCode,
+    ).toBe(200);
+    return job;
+  }
+
+  const download = (runner: TestRunner, runId: string, artifactId: string) =>
+    ctx.app.inject({
+      method: 'GET',
+      url: `/api/runner/runs/${runId}/input-files/${artifactId}`,
+      headers: { authorization: `Bearer ${runner.token}` },
+    });
+
+  it('el paso siguiente recibe los archivos: en su trabajo, en su pedido y por la ruta del runner', async () => {
+    const id = await launch(withFiles(), 'Arma el manual');
+    const runner = await createRunner();
+    const first = await workWithFiles(runner, {
+      'inicio.png': Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+      'notas.md': '# Notas\n',
+    });
+    expect(first.inputFiles).toEqual([]);
+    await advance();
+
+    const detail = await detailOf(id);
+    const produced = stepOf(detail, 'producir').files;
+    expect(produced.map((file) => [file.name, file.contentType, file.sizeBytes])).toEqual([
+      ['inicio.png', 'image/png', 4],
+      ['notas.md', 'text/markdown; charset=utf-8', 8],
+    ]);
+    expect(produced.every((file) => file.runId === first.runId)).toBe(true);
+    expect(stepOf(detail, 'producir').rounds[0]?.files).toEqual(produced);
+
+    const job = await runner.claim();
+    expect(job?.agentName).toBe('arreglador');
+    expect(job?.inputFiles).toEqual(
+      produced.map((file) => ({
+        artifactId: file.id,
+        step: 'producir',
+        name: file.name,
+        sizeBytes: file.sizeBytes,
+      })),
+    );
+    // La nota va dentro del pedido, como dato, con la carpeta fija del sandbox.
+    const request = job?.prompt.slice(job.prompt.indexOf('<pedido>')) ?? '';
+    expect(request).toContain('Pedido original de la persona:\n\nArma el manual');
+    expect(request).toContain('- /home/agent/insumos/producir/inicio.png (4 B)');
+    expect(request).toContain('- /home/agent/insumos/producir/notas.md (8 B)');
+    expect(stepOf(await detailOf(id), 'armar').input).toMatchObject({
+      files: [{ step: 'producir', files: [{ name: 'inicio.png' }, { name: 'notas.md' }] }],
+    });
+
+    const runId = job?.runId ?? '';
+    const got = await download(runner, runId, produced[1]?.id ?? '');
+    expect(got.statusCode, got.body).toBe(200);
+    expect(got.body).toBe('# Notas\n');
+    expect(got.headers['content-type']).toBe('application/octet-stream');
+  });
+
+  it('el runner solo descarga los archivos elegidos para su ejecución', async () => {
+    // Otro flujo, con sus propios archivos.
+    const otherId = await launch(withFiles());
+    const runner = await createRunner();
+    await workWithFiles(runner, { 'ajeno.txt': 'de otro flujo' });
+    await advance();
+    const foreign = stepOf(await detailOf(otherId), 'producir').files[0]?.id ?? '';
+    const otherJob = await runner.claim();
+    expect(otherJob?.inputFiles.map((file) => file.name)).toEqual(['ajeno.txt']);
+
+    const id = await launch(withFiles());
+    const first = await workWithFiles(runner, { 'propio.txt': 'de este flujo' });
+    await advance();
+    const own = stepOf(await detailOf(id), 'producir').files[0]?.id ?? '';
+    const job = await runner.claim();
+    const runId = job?.runId ?? '';
+
+    expect((await download(runner, runId, own)).body).toBe('de este flujo');
+    // Un artefacto de otro flujo, o uno que no existe: 404, sin distinguir.
+    expect((await download(runner, runId, foreign)).statusCode).toBe(404);
+    expect((await download(runner, runId, randomUUID())).statusCode).toBe(404);
+    // La ejecución que los produjo ya no está en manos de un runner.
+    expect((await download(runner, first.runId, own)).statusCode).toBe(409);
+    // Otro runner no puede pedirlos.
+    const intruder = await createRunner();
+    expect((await download(intruder, runId, own)).statusCode).toBe(409);
+    // Sin token, nada.
+    const anonymous = await ctx.app.inject({
+      method: 'GET',
+      url: `/api/runner/runs/${runId}/input-files/${own}`,
+    });
+    expect(anonymous.statusCode).toBe(401);
+    // La ejecución de un paso de otro flujo no recibe los de este.
+    expect((await download(runner, otherJob?.runId ?? '', own)).statusCode).toBe(404);
+  });
+
+  it('si el paso de origen no dejó archivos, el siguiente corre y su pedido lo dice', async () => {
+    await launch(withFiles());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    const job = await runner.claim();
+    expect(job?.inputFiles).toEqual([]);
+    expect(job?.prompt).toContain('Archivos del paso "producir": ese paso no dejó ningún archivo.');
+  });
+
+  it('más archivos de los que admite un paso lo hacen fallar con el motivo', async () => {
+    const id = await launch(withFiles());
+    const runner = await createRunner();
+    const first = await runner.work({});
+    await ctx.database.db.insert(runArtifacts).values(
+      Array.from({ length: 21 }, (_, index) => ({
+        runId: first.runId,
+        name: `captura-${String(index).padStart(2, '0')}.png`,
+        sizeBytes: 10,
+        storageKey: `${first.runId}/${randomUUID()}`,
+      })),
+    );
+    await advance();
+    const detail = await detailOf(id);
+    expect(stepOf(detail, 'armar')).toMatchObject({
+      status: 'failed',
+      runId: null,
+      error: 'El paso recibiría 21 archivos de pasos anteriores y el máximo es 20',
+    });
+    expect(detail.flowRun.status).toBe('failed');
+    expect(await runner.claim()).toBeNull();
+  });
+
+  it('archivos que suman más del tope de tamaño lo hacen fallar con el motivo', async () => {
+    const id = await launch(withFiles());
+    const runner = await createRunner();
+    const first = await runner.work({});
+    await ctx.database.db.insert(runArtifacts).values(
+      Array.from({ length: 5 }, (_, index) => ({
+        runId: first.runId,
+        name: `video-${index}.mp4`,
+        sizeBytes: 45 * MIB,
+        storageKey: `${first.runId}/${randomUUID()}`,
+      })),
+    );
+    await advance();
+    expect(stepOf(await detailOf(id), 'armar').error).toBe(
+      'Los archivos que el paso recibiría de pasos anteriores pesan 225,0 MiB y el máximo es 200,0 MiB',
+    );
+  });
+
+  it('en un flujo del panel, la Entrega de archivos queda en la salida del paso y el flujo termina', async () => {
+    const id = await launch(withFiles());
+    const runner = await createRunner();
+    await workWithFiles(runner, { 'inicio.png': 'png' });
+    await advance();
+    const second = await workWithFiles(runner, { 'manual.md': '# Manual\n', 'portada.png': 'x' });
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('succeeded');
+    const delivery = stepOf(detail, 'entregar');
+    expect(delivery).toMatchObject({
+      status: 'succeeded',
+      runId: null,
+      output: { kind: 'files', step: 'armar', text: 'Aquí está el documento.' },
+    });
+    // Entrega lo que dejó "armar", no lo que "armar" recibió.
+    expect(delivery.files.map((file) => [file.name, file.runId])).toEqual([
+      ['manual.md', second.runId],
+      ['portada.png', second.runId],
+    ]);
+  });
+
+  it('una Entrega sin archivos que entregar falla y lo dice', async () => {
+    const id = await launch(withFiles());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    await runner.work({});
+    await advance();
+    const detail = await detailOf(id);
+    expect(stepOf(detail, 'entregar')).toMatchObject({
+      status: 'failed',
+      error: 'No hay archivos que entregar: el paso "armar" no dejó ninguno',
+    });
+    expect(detail.flowRun).toMatchObject({
+      status: 'failed',
+      error:
+        'El paso "entregar" falló: No hay archivos que entregar: el paso "armar" no dejó ninguno',
+    });
+  });
+
+  it('un archivo que supera el límite hace fallar la entrega con un mensaje claro', async () => {
+    const id = await launch(withFiles());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    const second = await workWithFiles(runner, { 'manual.md': '# Manual\n' });
+    await ctx.database.db.insert(runArtifacts).values({
+      runId: second.runId,
+      name: 'recorrido.mp4',
+      sizeBytes: 61 * MIB,
+      storageKey: `${second.runId}/${randomUUID()}`,
+    });
+    await advance();
+    const detail = await detailOf(id);
+    expect(stepOf(detail, 'entregar')).toMatchObject({
+      status: 'failed',
+      error:
+        'No se entregó ningún archivo: recorrido.mp4 pesa 61,0 MiB, y el máximo por archivo es 50,0 MiB',
+    });
+    expect(detail.flowRun.status).toBe('failed');
+  });
+
+  it('si el paso de origen dejó un archivo que no cupo ni como artefacto, la entrega falla nombrándolo', async () => {
+    const id = await launch(withFiles());
+    const runner = await createRunner();
+    await runner.work({});
+    await advance();
+    // El runner omitió un video de 61 MiB y lo dejó dicho; el resto sí subió.
+    const job = await runner.claim();
+    const runId = job?.runId ?? '';
+    expect((await runner.call(`runs/${runId}/started`)).statusCode).toBe(200);
+    const uploaded = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/runner/runs/${runId}/artifacts/manual.md`,
+      headers: {
+        authorization: `Bearer ${runner.token}`,
+        'content-type': 'application/octet-stream',
+      },
+      payload: Buffer.from('# Manual\n'),
+    });
+    expect(uploaded.statusCode).toBe(201);
+    const logged = await runner.call(`runs/${runId}/events`, {
+      firstIndex: 0,
+      events: [
+        {
+          type: 'log',
+          payload: {
+            level: 'warn',
+            text: 'artefacto omitido: recorrido.mp4: pesa más de 50 MiB',
+            oversizedArtifact: { name: 'recorrido.mp4', sizeBytes: 61 * MIB },
+          },
+        },
+      ],
+    });
+    expect(logged.statusCode, logged.body).toBe(200);
+    expect((await runner.call(`runs/${runId}/finish`, { status: 'succeeded' })).statusCode).toBe(
+      200,
+    );
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(stepOf(detail, 'armar').status).toBe('succeeded');
+    expect(stepOf(detail, 'entregar')).toMatchObject({
+      status: 'failed',
+      error:
+        'No se entregó ningún archivo: recorrido.mp4 pesa 61,0 MiB, y el máximo por archivo es 50,0 MiB',
+    });
+    expect(detail.flowRun.status).toBe('failed');
+  });
+
+  it('con vueltas de revisión, se reciben los archivos de la última vuelta del autor', async () => {
+    const id = await launch({
+      steps: [
+        {
+          key: 'hacer',
+          type: 'agent',
+          config: { agent: 'constructor', repoAccess: 'write' },
+          next: ['revisar'],
+        },
+        {
+          key: 'revisar',
+          type: 'review',
+          config: { agent: 'clasificador', reviews: 'hacer', maxRounds: 2 },
+          inputs: { files: [{ step: 'hacer' }] },
+          next: ['usar'],
+        },
+        {
+          key: 'usar',
+          type: 'agent',
+          config: { agent: 'arreglador' },
+          inputs: { files: [{ step: 'hacer' }] },
+        },
+      ],
+    });
+    const runner = await createRunner();
+    await workWithFiles(runner, { 'borrador.md': 'uno' });
+    await advance();
+    const review = await runner.work({
+      output: { veredicto: 'observaciones', observaciones: ['Falta el título'] },
+    });
+    expect(review.inputFiles.map((file) => file.name)).toEqual(['borrador.md']);
+    await advance();
+    await workWithFiles(runner, { 'final.md': 'dos' });
+    await advance();
+    const again = await runner.work({ output: { veredicto: 'aprobado', observaciones: [] } });
+    expect(again.inputFiles.map((file) => file.name)).toEqual(['final.md']);
+    await advance();
+    const job = await runner.claim();
+    expect(job?.agentName).toBe('arreglador');
+    expect(job?.inputFiles.map((file) => file.name)).toEqual(['final.md']);
+    expect(stepOf(await detailOf(id), 'hacer').rounds.map((round) => round.files.length)).toEqual([
+      1, 1,
+    ]);
+  });
+
+  it('la vista previa de un paso que recibe archivos muestra la nota con un archivo de ejemplo', async () => {
+    const face = await faceAgentWith(withFiles());
+    const response = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/armar/preview`,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const preview = flowStepPreviewResponseSchema.parse(response.json());
+    expect(preview.prompt).toContain('/home/agent/insumos/producir/archivo-de-ejemplo.png');
+    expect(preview.problems).toEqual([]);
+  });
+
+  it('una imagen o un video se sirven con su tipo y por tramos, siempre como descarga', async () => {
+    const id = await launch(withFiles());
+    const runner = await createRunner();
+    const first = await workWithFiles(runner, { 'recorrido.mp4': '0123456789' });
+    await advance();
+    const [file] = stepOf(await detailOf(id), 'producir').files;
+    const url = `/api/runs/${first.runId}/artifacts/${file?.id ?? ''}`;
+
+    const whole = await lector.request({ method: 'GET', url });
+    expect(whole.statusCode).toBe(200);
+    expect(whole.headers).toMatchObject({
+      'content-type': 'video/mp4',
+      'accept-ranges': 'bytes',
+      'content-length': '10',
+      'x-content-type-options': 'nosniff',
+    });
+    expect(whole.headers['content-disposition']).toMatch(/^attachment;/);
+
+    const part = await lector.request({ method: 'GET', url, headers: { range: 'bytes=2-5' } });
+    expect(part.statusCode).toBe(206);
+    expect(part.headers['content-range']).toBe('bytes 2-5/10');
+    expect(part.body).toBe('2345');
+    const tail = await lector.request({ method: 'GET', url, headers: { range: 'bytes=-3' } });
+    expect(tail.body).toBe('789');
+    const outside = await lector.request({ method: 'GET', url, headers: { range: 'bytes=50-' } });
+    expect(outside.statusCode).toBe(416);
+    expect(outside.headers['content-range']).toBe('bytes */10');
   });
 });
 

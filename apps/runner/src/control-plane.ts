@@ -26,6 +26,11 @@ export interface ControlPlane {
   started(runId: string): Promise<RunState>;
   sendEvents(runId: string, firstIndex: number, events: RunnerEvent[]): Promise<RunState>;
   uploadArtifact(runId: string, name: string, content: Buffer): Promise<void>;
+  /**
+   * Descarga un archivo que la ejecución recibe de un paso anterior de su flujo. El plano de
+   * control solo entrega los que eligió para ella. Rechaza si pesa más de `maxBytes`.
+   */
+  downloadInputFile(runId: string, artifactId: string, maxBytes: number): Promise<Buffer>;
   finish(runId: string, result: RunnerFinishRequest): Promise<void>;
   /** Devuelve a la cola una ejecución que el runner no va a terminar porque se detiene. */
   release(runId: string): Promise<void>;
@@ -50,6 +55,8 @@ export class ControlPlaneError extends Error {
 }
 
 const REQUEST_TIMEOUT_MS = 30_000;
+/** Un archivo puede pesar 50 MiB: se le da más tiempo que a una llamada normal. */
+const DOWNLOAD_TIMEOUT_MS = 5 * 60_000;
 
 export class HttpControlPlane implements ControlPlane {
   constructor(
@@ -89,6 +96,37 @@ export class HttpControlPlane implements ControlPlane {
     );
   }
 
+  async downloadInputFile(runId: string, artifactId: string, maxBytes: number) {
+    const response = await fetch(
+      `${this.baseUrl}/api/runner/runs/${runId}/input-files/${encodeURIComponent(artifactId)}`,
+      {
+        headers: { authorization: `Bearer ${this.token}` },
+        signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
+        redirect: 'error',
+      },
+    );
+    if (!response.ok) return this.fail(response, runId);
+    const declared = Number(response.headers.get('content-length') ?? '0');
+    if (declared > maxBytes) {
+      await response.body?.cancel();
+      throw new Error(`el archivo pesa ${declared} bytes y el máximo es ${maxBytes}`);
+    }
+    // Se lee por trozos para cortar en cuanto pase del tope, diga lo que diga la cabecera.
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    const reader = response.body?.getReader() as
+      ReadableStreamDefaultReader<Uint8Array> | undefined;
+    for (let part = await reader?.read(); part?.done === false; part = await reader?.read()) {
+      total += part.value.byteLength;
+      if (total > maxBytes) {
+        await reader?.cancel();
+        throw new Error(`el archivo pesa más de ${maxBytes} bytes`);
+      }
+      chunks.push(part.value);
+    }
+    return Buffer.concat(chunks);
+  }
+
   async finish(runId: string, result: RunnerFinishRequest) {
     await this.post(`/api/runner/runs/${runId}/finish`, result, runId);
   }
@@ -110,6 +148,10 @@ export class HttpControlPlane implements ControlPlane {
       redirect: 'error',
     });
     if (response.ok) return response.json();
+    return this.fail(response, runId);
+  }
+
+  private async fail(response: Response, runId?: string): Promise<never> {
     const parsed = z
       .object({ error: z.string() })
       .safeParse(await response.json().catch(() => null));

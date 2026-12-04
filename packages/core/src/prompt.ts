@@ -15,6 +15,12 @@ export const SANDBOX_OUTPUT_FILE = 'salida.json';
 /** Tope de la salida estructurada de un paso. */
 export const MAX_STEP_OUTPUT_BYTES = 256 * 1024;
 
+/**
+ * Carpeta del sandbox, fuera del repo, donde el runner deja los archivos que un paso de un flujo
+ * recibe de pasos anteriores: una subcarpeta por paso de origen, con su clave como nombre.
+ */
+export const SANDBOX_INPUTS_DIR = '/home/agent/insumos';
+
 export const INSTRUCTION_OPEN = '<pedido>';
 export const INSTRUCTION_CLOSE = '</pedido>';
 

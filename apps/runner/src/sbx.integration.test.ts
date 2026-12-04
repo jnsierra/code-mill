@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SANDBOX_NAME_PREFIX,
+  buildFlowStepInstruction,
   buildRunPrompt,
   flowOutputSchema,
   parseFlowOutput,
@@ -65,6 +66,7 @@ function job(engine: Engine, model: string): RunnerJob {
     maxDurationSeconds: 240,
     maxTurns: 15,
     structuredOutput: false,
+    inputFiles: [],
     skills: [
       {
         name: 'explorar-repo',
@@ -312,6 +314,52 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
           event.type === 'log' && String(event.payload.text).includes('salida estructurada'),
       ),
     ).toBe(true);
+    expect(await ours()).toEqual([]);
+  }, 300_000);
+
+  it('un paso de un flujo recibe un archivo de un paso anterior y lo lee', async () => {
+    const artifactId = crypto.randomUUID();
+    const content = Buffer.from('La clave de esta prueba es mariposa-4271.\n');
+    const file = { artifactId, name: 'clave.txt', sizeBytes: content.length };
+    const target: RunnerJob = {
+      ...job('claude', 'sonnet'),
+      skills: [],
+      inputFiles: [{ ...file, step: 'producir' }],
+      prompt: buildRunPrompt({
+        rolePrompt: 'Respondes lo que se te pide, sin modificar el repo.',
+        // El mismo texto que arma el motor de flujos para un paso que recibe archivos.
+        instruction: buildFlowStepInstruction({
+          request: '¿Cuál es la clave que trae el archivo recibido? Responde solo con la clave.',
+          outputs: [],
+          files: [{ step: 'producir', files: [file] }],
+        }),
+      }),
+    };
+    const controlPlane = new FakeControlPlane();
+    controlPlane.inputFiles.set(artifactId, content);
+    await runJob(target, {
+      controlPlane,
+      driver,
+      repos: new RepoMirror(join(workDir, 'repos')),
+      workDir: join(workDir, 'runs'),
+      sandbox: { memory: '4g', cpus: 2 },
+      log: (message) => {
+        console.log(message);
+      },
+    }).done;
+    const events = controlPlane.events.get(target.runId) ?? [];
+    console.log(
+      events
+        .map((event) => `${event.type.padEnd(11)} ${JSON.stringify(event.payload).slice(0, 160)}`)
+        .join('\n'),
+    );
+
+    expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+    expect(controlPlane.downloads).toEqual([{ runId: target.runId, artifactId }]);
+    const result = events.find((event) => event.type === 'result');
+    expect(String(result?.payload.text)).toContain('mariposa-4271');
+    // El archivo recibido queda fuera del repo y de los artefactos: no vuelve como artefacto.
+    expect(controlPlane.artifacts.map((artifact) => artifact.name)).not.toContain('clave.txt');
     expect(await ours()).toEqual([]);
   }, 300_000);
 

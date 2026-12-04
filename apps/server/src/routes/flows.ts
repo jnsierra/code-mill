@@ -191,9 +191,20 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
         repoAccess: step.config.repoAccess,
         prompt: buildRunPrompt({
           rolePrompt: version.rolePrompt,
-          instruction: buildFlowStepInstruction(
-            selectFlowStepInputs(step.inputs, PREVIEW_REQUEST, examples),
-          ),
+          instruction: buildFlowStepInstruction({
+            ...selectFlowStepInputs(step.inputs, PREVIEW_REQUEST, examples),
+            // Un archivo de ejemplo por cada paso del que recibe archivos.
+            files: [...new Set(step.inputs.files.map((input) => input.step))].map((source) => ({
+              step: source,
+              files: [
+                {
+                  artifactId: '00000000-0000-4000-8000-000000000000',
+                  name: 'archivo-de-ejemplo.png',
+                  sizeBytes: 48_000,
+                },
+              ],
+            })),
+          }),
           writeBranch: step.config.repoAccess === 'write' ? `${WORK_BRANCH_PREFIX}<id>` : null,
           outputSchema: step.config.output ?? null,
         }),

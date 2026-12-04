@@ -601,6 +601,7 @@ describe('App', () => {
       answeredBySlackUserId: null,
       startedAt: null,
       finishedAt: null,
+      files: [] as object[],
       rounds: [] as object[],
       maxRounds: null,
       reviewQuestion: null,
@@ -844,6 +845,137 @@ describe('App', () => {
       });
     });
 
+    describe('archivos de los pasos', () => {
+      const file = (name: string, contentType: string, n: number) => ({
+        id: `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${n}`,
+        runId,
+        name,
+        contentType,
+        sizeBytes: 2048 * n,
+      });
+      const image = file('inicio.png', 'image/png', 1);
+      const video = file('recorrido.mp4', 'video/mp4', 2);
+      const doc = file('manual.md', 'text/markdown; charset=utf-8', 3);
+      const pdf = file('manual.pdf', 'application/pdf', 4);
+      const urlOf = (item: { id: string }) => `/api/runs/${runId}/artifacts/${item.id}`;
+      const view = (stepList: object[], log: object[] = events) =>
+        render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+          [['flow-runs', id], { flowRun, steps: stepList, events: log }],
+        ]);
+
+      it('cada paso muestra sus archivos: imágenes y video con vista previa, el resto para descargar', () => {
+        const html = view([
+          step('capturar', {
+            status: 'succeeded',
+            runId,
+            runStatus: 'succeeded',
+            files: [image, video, doc, pdf],
+          }),
+          step('otro', { status: 'succeeded', runId, runStatus: 'succeeded' }),
+        ]);
+        expect(html).toContain('Archivos que dejó');
+        expect(html).toContain(`<img src="${urlOf(image)}" alt="Vista previa de inicio.png"`);
+        expect(html).toMatch(new RegExp(`<video src="${urlOf(video)}" controls=""`));
+        // Un Markdown o un PDF no se abren dentro del panel: solo se descargan.
+        expect(html).not.toContain(`src="${urlOf(doc)}"`);
+        expect(html).not.toContain(`src="${urlOf(pdf)}"`);
+        expect(html).not.toContain('<iframe');
+        for (const item of [image, video, doc, pdf]) {
+          expect(html).toContain(`href="${urlOf(item)}" download="${item.name}"`);
+          expect(html).toContain(`aria-label="Descargar ${item.name}"`);
+        }
+        expect(html).toContain('8.0 KB');
+        // Un paso sin archivos no pinta la lista.
+        expect(html.match(/class="step-files"/g)).toHaveLength(1);
+      });
+
+      it('un nombre de archivo se pinta como texto', () => {
+        const html = view([
+          step('capturar', {
+            status: 'succeeded',
+            files: [{ ...doc, name: '<script>alert(1)</script>.md' }],
+          }),
+        ]);
+        expect(html).not.toContain('<script>alert(1)');
+        expect(html).toContain('&lt;script&gt;');
+      });
+
+      const delivery = (changes: object = {}) =>
+        step('entregar', {
+          type: 'delivery',
+          agentName: null,
+          agentVersion: null,
+          repoAccess: null,
+          status: 'running',
+          input: {
+            kind: 'files',
+            step: 'armar',
+            text: 'Documento: Manual &lt;!channel&gt;',
+            files: [{ artifactId: doc.id, runId, name: doc.name, sizeBytes: 1, contentType: '' }],
+          },
+          files: [doc],
+          waitingUntil: new Date(now.getTime() + 600_000),
+          startedAt: now,
+          ...changes,
+        });
+
+      it('una Entrega de archivos abierta dice que espera a Slack, con su texto y sus archivos', () => {
+        const html = view(
+          [delivery()],
+          [
+            {
+              id: 1,
+              type: 'step',
+              payload: { step: 'entregar', status: 'running', files: 1 },
+              createdAt: now,
+            },
+          ],
+        );
+        expect(html).toContain('Documento: Manual &lt;!channel&gt;');
+        expect(html).not.toContain('&amp;lt;');
+        expect(html).toMatch(/Archivos del paso.*armar.*esperando a que Slack los reciba/s);
+        expect(html).toContain('Archivos de la entrega');
+        expect(html).toContain(`href="${urlOf(doc)}"`);
+        expect(html).toMatch(/1<!-- --> <!-- -->archivo<!-- -->, espera a Slack/);
+      });
+
+      it('publicada, fallida o sin hilo, lo dice', () => {
+        const published = view(
+          [delivery({ status: 'succeeded', output: delivery().input, finishedAt: now })],
+          [
+            {
+              id: 1,
+              type: 'step',
+              payload: { step: 'entregar', status: 'succeeded', files: 1, published: 'slack' },
+              createdAt: now,
+            },
+          ],
+        );
+        expect(published).toContain('publicados en el hilo');
+        expect(published).toMatch(/archivo<!-- --> en el hilo/);
+
+        const failed = view([
+          delivery({
+            status: 'failed',
+            finishedAt: now,
+            error: 'Slack rechazó los archivos (file_too_large): no se publicó ninguno',
+          }),
+        ]);
+        expect(failed).toContain('Slack rechazó los archivos (file_too_large)');
+        expect(failed).not.toContain('publicados en el hilo');
+
+        const noThread = view([
+          delivery({
+            status: 'succeeded',
+            output: delivery().input,
+            waitingUntil: null,
+            finishedAt: now,
+          }),
+        ]);
+        expect(noThread).toContain('sin hilo de Slack: quedan aquí');
+      });
+    });
+
     describe('paso Revisión', () => {
       const secondRunId = '99999999-9999-4999-8999-999999999999';
       const round = (iteration: number, changes: object = {}) => ({
@@ -855,6 +987,7 @@ describe('App', () => {
         input: null,
         output: null,
         error: null,
+        files: [] as object[],
         startedAt: now,
         finishedAt: new Date(now.getTime() + 30_000),
         ...changes,

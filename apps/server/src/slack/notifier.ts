@@ -3,15 +3,17 @@ import {
   TERMINAL_FLOW_RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
   escapeSlackText,
+  fileDeliverySchema,
   questionStepInputSchema,
   type FlowRun,
   type Run,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
-import { stepFailure } from '../flows/service.js';
+import { access } from 'node:fs/promises';
+import { finishFileDelivery, stepFailure } from '../flows/service.js';
 import type { ArtifactStore } from '../runs/artifacts.js';
-import type { SlackApi } from './api.js';
+import { SlackRejectedError, type SlackApi } from './api.js';
 import { flowRunUrl, runUrl } from './handler.js';
 import {
   openQuestionBlocks,
@@ -348,6 +350,120 @@ export async function reportOpenQuestions(context: NotifierContext): Promise<num
   return reported;
 }
 
+/** Lo que significa para la persona el código con el que Slack rechazó unos archivos. */
+const UPLOAD_REJECTIONS: Record<string, string> = {
+  file_too_large: 'un archivo pesa más de lo que Slack admite',
+  file_upload_size_restricted: 'un archivo pesa más de lo que este Slack admite',
+  storage_limit_reached: 'el espacio de Slack no tiene almacenamiento libre',
+  blocked_file_type: 'el tipo de archivo está bloqueado en este Slack',
+  missing_scope: 'a la app de Slack del agente le falta el permiso files:write',
+  not_in_channel: 'el agente no está en el canal',
+  channel_not_found: 'Slack no encuentra el canal',
+  is_archived: 'el canal está archivado',
+  thread_not_found: 'Slack no encuentra el hilo',
+};
+
+/**
+ * Sube al hilo los archivos de las Entregas de archivos abiertas y cierra cada paso con lo que
+ * pasó (`finishFileDelivery`): bien si Slack los recibió, fallido si los rechazó o si alguno ya
+ * no está en disco. Van todos en un solo mensaje, con el texto del paso: no queda una entrega a
+ * medias. Un error pasajero (red, Slack caído, sin tokens) se reintenta en la pasada siguiente,
+ * hasta que el motor dé la entrega por vencida. Espera a que haya salido lo que los pasos
+ * anteriores tenían que decir. Devuelve cuántas publicó.
+ */
+export async function reportFileDeliveries(context: NotifierContext): Promise<number> {
+  const since = new Date(Date.now() - REPORT_WINDOW_MS);
+  const pending = await context.db
+    .select({
+      step: flowRunSteps,
+      agentId: flowRuns.agentId,
+      channel: flowRuns.slackChannelId,
+      threadTs: flowRuns.slackThreadTs,
+    })
+    .from(flowRunSteps)
+    .innerJoin(flowRuns, eq(flowRuns.id, flowRunSteps.flowRunId))
+    .where(
+      and(
+        isNotNull(flowRuns.slackThreadTs),
+        eq(flowRunSteps.type, 'delivery'),
+        eq(flowRunSteps.status, 'running'),
+        isNull(flowRunSteps.slackAskedAt),
+      ),
+    )
+    .orderBy(asc(flowRunSteps.createdAt), asc(flowRunSteps.id))
+    .limit(10);
+
+  let reported = 0;
+  for (const { step, agentId, channel, threadTs } of pending) {
+    if (channel === null || threadTs === null) continue;
+    const delivery = fileDeliverySchema.safeParse(step.input);
+    if (!delivery.success) continue; // el motor siempre la guarda con esta forma
+    const [earlier] = await context.db
+      .select({ id: flowRunSteps.id })
+      .from(flowRunSteps)
+      .where(and(eq(flowRunSteps.flowRunId, step.flowRunId), pendingStepNotice(since)))
+      .limit(1);
+    if (earlier) continue;
+    const api = await context.apiFor(agentId);
+    if (!api) continue; // sin tokens: se reintenta hasta que la entrega venza
+    // Se marca antes de publicar: si dos pasadas coinciden, solo una sube los archivos.
+    const [claimed] = await context.db
+      .update(flowRunSteps)
+      .set({ slackAskedAt: new Date() })
+      .where(
+        and(
+          eq(flowRunSteps.id, step.id),
+          eq(flowRunSteps.status, 'running'),
+          isNull(flowRunSteps.slackAskedAt),
+        ),
+      )
+      .returning({ id: flowRunSteps.id });
+    if (!claimed) continue;
+
+    const where = { flowRunId: step.flowRunId, step: step.stepKey };
+    let failure: string | null = null;
+    try {
+      const files: { filename: string; path: string }[] = [];
+      for (const file of delivery.data.files) {
+        const [stored] = await context.db
+          .select({ storageKey: runArtifacts.storageKey })
+          .from(runArtifacts)
+          .where(eq(runArtifacts.id, file.artifactId));
+        if (!stored) throw Object.assign(new Error(`falta ${file.name}`), { code: 'ENOENT' });
+        const path = context.artifacts.pathOf(stored.storageKey);
+        await access(path);
+        files.push({ filename: file.name, path });
+      }
+      await api.uploadFiles({ channel, threadTs, text: delivery.data.text, files });
+    } catch (error) {
+      if (error instanceof SlackRejectedError) {
+        const reason = Object.hasOwn(UPLOAD_REJECTIONS, error.reason)
+          ? UPLOAD_REJECTIONS[error.reason]
+          : undefined;
+        failure = `Slack rechazó los archivos (${reason === undefined ? error.reason : `${reason}; ${error.reason}`}): no se publicó ninguno`;
+      } else if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        failure =
+          'Un archivo de la entrega ya no está guardado en el servidor: no se publicó ninguno';
+      } else {
+        context.log.warn({ err: error, ...where }, 'slack: no se pudieron subir los archivos');
+        await context.db
+          .update(flowRunSteps)
+          .set({ slackAskedAt: null })
+          .where(and(eq(flowRunSteps.id, step.id), eq(flowRunSteps.status, 'running')));
+        continue;
+      }
+      context.log.warn({ err: error, ...where }, 'slack: la entrega de archivos falló');
+    }
+    await finishFileDelivery(
+      context.db,
+      step.id,
+      failure === null ? { ok: true } : { ok: false, error: failure },
+    );
+    if (failure === null) reported += 1;
+  }
+  return reported;
+}
+
 const FLOW_STATUS_TEXT: Partial<Record<FlowRun['status'], string>> = {
   succeeded: 'Flujo terminado',
   failed: 'Flujo fallido',
@@ -450,12 +566,13 @@ export async function reportFinishedFlowRuns(context: NotifierContext): Promise<
 }
 
 /**
- * Una pasada completa: finales de ejecuciones sueltas, avisos de pasos, preguntas abiertas y
- * finales de flujos.
+ * Una pasada completa: finales de ejecuciones sueltas, avisos de pasos, entregas de archivos,
+ * preguntas abiertas y finales de flujos.
  */
 export async function reportToSlack(context: NotifierContext): Promise<void> {
   await reportFinishedRuns(context);
   await reportFlowSteps(context);
+  await reportFileDeliveries(context);
   await reportOpenQuestions(context);
   await reportFinishedFlowRuns(context);
 }

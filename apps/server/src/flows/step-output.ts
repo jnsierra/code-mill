@@ -1,4 +1,10 @@
-import { REVIEW_OUTPUT_SCHEMA, flowDefinitionSchema, type FlowOutputSchema } from '@code-mill/core';
+import {
+  REVIEW_OUTPUT_SCHEMA,
+  flowDefinitionSchema,
+  flowStepInputFilesSchema,
+  type FlowOutputSchema,
+  type RunnerJob,
+} from '@code-mill/core';
 import { schema } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '../skills/service.js';
@@ -33,4 +39,25 @@ export async function loadStepOutputSchema(
   if (row.type === 'review') return REVIEW_OUTPUT_SCHEMA;
   const step = definition.steps.find((candidate) => candidate.key === row.stepKey);
   return step?.type === 'agent' ? (step.config.output ?? null) : null;
+}
+
+/**
+ * Los archivos de pasos anteriores que recibe el paso de un flujo: los que el motor eligió y
+ * guardó en `flow_run_steps.input.files` al arrancarlo. De aquí sale lo que el trabajo le dice
+ * al runner que descargue, y es también lo único que la ruta de descarga le entrega: artefactos
+ * de pasos de esa misma ejecución de flujo, y solo los elegidos para este paso.
+ */
+export async function loadStepInputFiles(
+  db: DbOrTx,
+  flowRunStepId: string,
+): Promise<RunnerJob['inputFiles']> {
+  const [row] = await db
+    .select({ input: flowRunSteps.input })
+    .from(flowRunSteps)
+    .where(eq(flowRunSteps.id, flowRunStepId));
+  const parsed = flowStepInputFilesSchema.safeParse(row?.input?.files);
+  if (!parsed.success) return [];
+  return parsed.data.flatMap((source) =>
+    (source.files ?? []).map((file) => ({ ...file, step: source.step })),
+  );
 }
