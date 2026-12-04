@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { SlackRejectedError, type SlackApi } from './api.js';
 import { QUESTION_ACTION_PATTERN } from './questions.js';
 import type { SlackConnect } from './manager.js';
+import { uploadedFileIds, waitForFilesInThread } from './upload-wait.js';
 
 interface Log {
   warn(data: object, message: string): void;
@@ -99,7 +100,8 @@ export function webSlackApi(client: WebClient, botUserId?: string): SlackApi {
       try {
         // Un solo `files.completeUploadExternal` comparte todos los archivos en un mensaje: si
         // alguno no sube, no se publica nada.
-        await client.filesUploadV2({
+        const since = new Date();
+        const response = await client.filesUploadV2({
           channel_id: channel,
           thread_ts: threadTs,
           ...(text === '' ? {} : { initial_comment: text }),
@@ -107,6 +109,14 @@ export function webSlackApi(client: WebClient, botUserId?: string): SlackApi {
             filename: file.filename,
             file: createReadStream(file.path),
           })),
+        });
+        // Slack publica el mensaje un momento después de aceptar la subida: sin esta espera,
+        // lo que se publique a continuación (el final del flujo) sale antes que los archivos.
+        await waitForFilesInThread((query) => client.conversations.replies(query), {
+          channel,
+          threadTs,
+          fileIds: uploadedFileIds(response),
+          since,
         });
       } catch (error) {
         const { code, data } = error as { code?: unknown; data?: { error?: unknown } };

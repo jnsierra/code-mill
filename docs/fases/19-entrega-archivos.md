@@ -106,6 +106,12 @@ El archivo de la fase decía qué; el cómo se decidió aquí. **Conviene que la
 - **Diseñador (fase 22)**: los orígenes válidos de archivos son los pasos anteriores de tipo Agente, Revisión o Grabación; los topes están en `FLOW_LIMITS`.
 - Los eventos de la bitácora de una Entrega de archivos traen `files` (cuántos) y, publicada, `published: 'slack'`.
 
+### Defecto encontrado en la prueba manual (4 dic 2026)
+
+En la primera prueba con Slack real, "⚙️ Flujo terminado" llegó al hilo **antes** que el mensaje con los archivos. `filesUploadV2` devuelve cuando Slack acepta la subida, y Slack publica el mensaje un momento después; el sondeo cerraba la entrega y publicaba el final 10 ms más tarde. El Slack de mentira publica en el acto, por eso ninguna prueba lo veía.
+
+Corregido en `apps/server/src/slack/upload-wait.ts`: después de subir, `uploadFiles` (`bolt.ts`) lee el hilo con `conversations.replies` cada 500 ms, hasta 15 s, hasta ver un mensaje con los archivos subidos. Si no aparece a tiempo o no se puede leer el hilo, devuelve igual sin fallar la entrega (Slack ya aceptó los archivos) y sin dejar aviso en el log, porque `webSlackApi` no recibe uno. Usa permisos que la app ya tenía: el manifiesto no cambia.
+
 ### Prueba manual pendiente
 
 Hace falta: el Slack de pruebas con `agente-question` conectado, el canal de pruebas asociado a un proyecto, tu usuario permitido en ese proyecto y un runner. **No hay que tocar ninguna app de Slack**: el manifiesto no cambió y `files:write` ya estaba (si a alguna app le faltara ese permiso, la entrega fallaría con `missing_scope` y lo diría en el hilo). Los pasos 1 a 9 se hacen con el runner falso, **sin gastar tokens**; el 10 y el 11 necesitan `sbx` y gastan tokens.
