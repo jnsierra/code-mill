@@ -1,0 +1,85 @@
+import { createHash } from 'node:crypto';
+import { lstat, mkdir, readFile, readdir, readlink, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+
+/**
+ * Huella de lo nativo: un hash del contenido de los archivos que nombra la receta (archivos o
+ * carpetas enteras, relativas al repo), sin lo excluido. Si coincide con la de la app instalada,
+ * basta con cargar el JavaScript; si no, hay que recompilar.
+ *
+ * Entra la ruta de cada archivo y su contenido; un enlace simbólico entra por su destino escrito,
+ * sin seguirlo, y una ruta que no existe entra como ausente.
+ */
+export async function nativeFingerprint(
+  repoDir: string,
+  paths: readonly string[],
+  exclude: readonly string[] = [],
+): Promise<string> {
+  const entries: string[] = [];
+  const excluded = (path: string) =>
+    exclude.some((item) => path === item || path.startsWith(`${item}/`));
+
+  const walk = async (relative: string): Promise<void> => {
+    if (excluded(relative)) return;
+    const absolute = join(repoDir, relative);
+    const info = await lstat(absolute).catch(() => null);
+    if (info === null) {
+      entries.push(`ausente ${relative}`);
+    } else if (info.isSymbolicLink()) {
+      entries.push(`enlace ${relative} ${await readlink(absolute)}`);
+    } else if (info.isDirectory()) {
+      const names = (await readdir(absolute)).sort();
+      for (const name of names) await walk(`${relative}/${name}`);
+    } else if (info.isFile()) {
+      const hash = createHash('sha256')
+        .update(await readFile(absolute))
+        .digest('hex');
+      entries.push(`archivo ${relative} ${hash}`);
+    }
+  };
+  for (const path of [...new Set(paths)].sort()) await walk(path);
+  return createHash('sha256').update(entries.join('\n')).digest('hex');
+}
+
+const storeSchema = z.record(z.string(), z.string());
+
+/**
+ * Qué huella tiene la app que el runner instaló por última vez en cada simulador. Vive en un
+ * archivo del host. Sin dato (primera vez, o el archivo se borró), la app instalada se da por
+ * desconocida y se recompila.
+ */
+export class FingerprintStore {
+  constructor(private readonly path: string) {}
+
+  static key(project: string, device: string, appId: string): string {
+    return `${project}|${device}|${appId}`;
+  }
+
+  async get(key: string): Promise<string | null> {
+    const all = await this.read();
+    return Object.hasOwn(all, key) ? (all[key] ?? null) : null;
+  }
+
+  async set(key: string, value: string | null): Promise<void> {
+    const all = Object.fromEntries(
+      Object.entries(await this.read()).filter(([name]) => name !== key),
+    );
+    if (value !== null) all[key] = value;
+    await mkdir(dirname(this.path), { recursive: true });
+    const temporary = `${this.path}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`);
+    await rename(temporary, this.path);
+  }
+
+  private async read(): Promise<Record<string, string>> {
+    const text = await readFile(this.path, 'utf8').catch(() => null);
+    if (text === null) return {};
+    try {
+      const parsed = storeSchema.safeParse(JSON.parse(text));
+      return parsed.success ? parsed.data : {};
+    } catch {
+      return {};
+    }
+  }
+}

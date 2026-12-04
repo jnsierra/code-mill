@@ -16,6 +16,24 @@ export interface ProcessOptions {
   timeoutMs?: number;
   /** Para cortar el proceso desde fuera. */
   signal?: AbortSignal;
+  /** Carpeta de trabajo del proceso. */
+  cwd?: string;
+  /**
+   * Entorno completo del proceso. Sin valor hereda el del runner, que lleva su token: para
+   * código de un repo hay que pasar uno explícito y mínimo.
+   */
+  env?: Readonly<Record<string, string>>;
+  /**
+   * `true`: el proceso arranca en un grupo propio, y cortarlo corta también a sus hijos (un
+   * script que lanza otros programas). Al terminar el principal, lo que quede del grupo se mata.
+   */
+  processGroup?: boolean;
+  /**
+   * Al cortar (señal o tope), primero se pide terminar con SIGTERM y, si en este tiempo no
+   * terminó, se mata con SIGKILL. Sin valor, SIGKILL directo. Le da a un script la ocasión de
+   * correr su limpieza (`trap`).
+   */
+  killGraceMs?: number;
 }
 
 /** Ejecuta un programa del host con sus argumentos en lista. Las pruebas lo sustituyen. */
@@ -33,7 +51,23 @@ const MAX_CAPTURE = 256 * 1024;
  */
 export const spawnProcess: ProcessRunner = (command, args, options = {}) =>
   new Promise((resolve, reject) => {
-    const child = spawn(command, [...args], { shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
+    const group = options.processGroup === true;
+    const child = spawn(command, [...args], {
+      shell: false,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+      ...(options.env === undefined ? {} : { env: { ...options.env } }),
+      detached: group,
+    });
+    /** Envía una señal al proceso, o a todo su grupo. Si ya no existe, no pasa nada. */
+    const send = (signal: NodeJS.Signals) => {
+      try {
+        if (group && child.pid !== undefined) process.kill(-child.pid, signal);
+        else child.kill(signal);
+      } catch {
+        // Ya terminó.
+      }
+    };
     let stdout = '';
     let stderr = '';
     child.stdout.setEncoding('utf8');
@@ -46,18 +80,41 @@ export const spawnProcess: ProcessRunner = (command, args, options = {}) =>
       options.onStderr?.(chunk);
       if (stderr.length < MAX_CAPTURE) stderr += chunk;
     });
-    const kill = () => child.kill('SIGKILL');
+    let grace: NodeJS.Timeout | null = null;
+    const kill = () => {
+      if (options.killGraceMs === undefined || options.killGraceMs <= 0) {
+        send('SIGKILL');
+        return;
+      }
+      if (grace !== null) return;
+      send('SIGTERM');
+      grace = setTimeout(() => {
+        send('SIGKILL');
+      }, options.killGraceMs);
+    };
     const timer = options.timeoutMs === undefined ? null : setTimeout(kill, options.timeoutMs);
     options.signal?.addEventListener('abort', kill, { once: true });
+    if (options.signal?.aborted === true) kill();
     child.on('error', (error) => {
       if (timer) clearTimeout(timer);
+      if (grace) clearTimeout(grace);
       reject(error);
+    });
+    // Lo que el principal dejó corriendo en su grupo no sigue vivo: además, mientras viva
+    // tendría abierta la salida y `close` no llegaría nunca.
+    child.on('exit', () => {
+      if (group) send('SIGKILL');
     });
     child.on('close', (code, signal) => {
       if (timer) clearTimeout(timer);
+      if (grace) clearTimeout(grace);
       options.signal?.removeEventListener('abort', kill);
       // Muerto por una señal: 128 + número, como hace un shell. SIGKILL es 137.
-      resolve({ exitCode: code ?? (signal === 'SIGKILL' ? 137 : 143), stdout, stderr });
+      resolve({
+        exitCode: code ?? (signal === 'SIGKILL' ? 137 : signal === 'SIGINT' ? 130 : 143),
+        stdout,
+        stderr,
+      });
     });
   });
 

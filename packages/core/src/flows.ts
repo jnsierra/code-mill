@@ -72,6 +72,22 @@ export const FLOW_FIELD_NAME_PATTERN = /^[a-z][A-Za-z0-9_]{0,39}$/;
 /** Nombre de una prueba para un paso Grabación: ruta relativa, nada que parezca una opción. */
 export const FLOW_TEST_NAME_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/;
 
+/**
+ * `null` si el nombre de una prueba tiene forma válida, o el motivo. Solo mira la forma: que sea
+ * un archivo de la carpeta de pruebas, sin enlaces, lo comprueba el runner sobre el repo.
+ */
+export function recordingTestNameProblem(name: string): string | null {
+  if (!FLOW_TEST_NAME_PATTERN.test(name)) {
+    return 'solo admite letras sin acento, números, punto, guion, guion bajo y "/", y no empieza por "." ni "-" (máximo 200)';
+  }
+  const parts = name.split('/');
+  if (parts.includes('..') || parts.includes('.'))
+    return 'no puede contener "." ni ".." como carpeta';
+  if (parts.includes('')) return 'no puede terminar en "/" ni tener "//"';
+  if (parts.some((part) => part.startsWith('-'))) return 'ninguna parte puede empezar por "-"';
+  return null;
+}
+
 /** Campo con el que un paso Pregunta deja su respuesta. */
 export const QUESTION_OUTPUT_FIELD = 'respuesta';
 /** Salida fija de un paso Revisión. */
@@ -284,6 +300,9 @@ const recordingStepSchema = z.strictObject({
         .regex(FLOW_TEST_NAME_PATTERN, 'Nombre de prueba inválido')
         .refine((value) => !value.split('/').includes('..'), {
           error: 'El nombre de la prueba no puede contener ".."',
+        })
+        .refine((value) => recordingTestNameProblem(value) === null, {
+          error: 'Nombre de prueba inválido',
         }),
       fieldRefSchema,
     ]),
@@ -502,12 +521,13 @@ export const RUNNABLE_FLOW_STEP_TYPES = [
   'condition',
   'question',
   'review',
+  'recording',
   'delivery',
 ] as const satisfies readonly FlowStepType[];
 
 /**
  * Lo que impide ejecutar una definición válida con el motor de hoy: pasos de un tipo que aún
- * no corre.
+ * no corre, y la Grabación del branch del requerimiento (fase 21).
  */
 export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[] {
   const problems: FlowProblem[] = [];
@@ -518,6 +538,14 @@ export function flowExecutionProblems(definition: FlowDefinition): FlowProblem[]
         step: step.key,
         field: 'type',
         message: `Los pasos de tipo ${FLOW_STEP_TYPE_LABELS[step.type]} todavía no se pueden ejecutar.`,
+      });
+    } else if (step.type === 'recording' && step.config.source === 'branch') {
+      problems.push({
+        code: 'not_runnable',
+        step: step.key,
+        field: 'config.source',
+        message:
+          'Grabar el branch del requerimiento (source: branch) todavía no se puede: por ahora solo se graba el branch base.',
       });
     }
   }

@@ -17,17 +17,17 @@ Dos cosas que el proyecto de referencia no da resueltas y que deciden el resto d
 
 ## Tareas
 
-- [ ] `runners.recording_capacity` y `runs.kind` (`agent` | `recording`). `claimRun` entrega grabaciones solo a un runner con cupo y sin contarlas en el tope de sandboxes.
-- [ ] Estado `waiting_emulator` del flujo mientras la grabación está en cola.
-- [ ] Receta por proyecto en un archivo del host del runner (formato validado con Zod): carpeta de pruebas, identificador de la app, marca y ambiente, rutas de la huella, archivo de credenciales, dispositivo. Un proyecto sin receta no puede grabar.
-- [ ] Validación del nombre de la prueba en el runner: un archivo existente dentro de la carpeta de pruebas, sin `..`, sin enlaces simbólicos, con la extensión esperada.
-- [ ] Módulo de grabación del runner, con `spawnProcess` y argumentos en lista: carpeta de trabajo propia con el branch base, huella de lo nativo, servidor de JavaScript, ingreso con el usuario de pruebas, grabación de video del simulador, Maestro y pantallazos.
-- [ ] Recompilar solo si la huella cambió. Tiempos máximos: 10 minutos sin recompilar, 40 con recompilación, 5 de video.
-- [ ] Limpieza garantizada al terminar, fallar, cancelar o vencer: detener grabación, servidor y app, y borrar la carpeta. Al arrancar el runner, limpiar restos de una grabación anterior.
-- [ ] Video: si supera 50 MiB, recomprimir una vez con `ffmpeg`; si aún no cabe, el paso falla.
-- [ ] Los valores de las credenciales no aparecen en eventos ni en artefactos.
-- [ ] Driver falso de grabación para las pruebas.
-- [ ] Guía `docs/grabacion.md`: cómo preparar el Mac y escribir la receta.
+- [x] `runners.recording_capacity` y `runs.kind` (`agent` | `recording`). `claimRun` entrega grabaciones solo a un runner con cupo y sin contarlas en el tope de sandboxes.
+- [x] Estado `waiting_emulator` del flujo mientras la grabación está en cola.
+- [x] Receta por proyecto en un archivo del host del runner (formato validado con Zod): carpeta de pruebas, identificador de la app, marca y ambiente, rutas de la huella, archivo de credenciales, dispositivo. Un proyecto sin receta no puede grabar.
+- [x] Validación del nombre de la prueba en el runner: un archivo existente dentro de la carpeta de pruebas, sin `..`, sin enlaces simbólicos, con la extensión esperada.
+- [x] Módulo de grabación del runner, con `spawnProcess` y argumentos en lista: carpeta de trabajo propia con el branch base, huella de lo nativo, servidor de JavaScript, ingreso con el usuario de pruebas, grabación de video del simulador, Maestro y pantallazos.
+- [x] Recompilar solo si la huella cambió. Tiempos máximos: 10 minutos sin recompilar, 40 con recompilación, 5 de video.
+- [x] Limpieza garantizada al terminar, fallar, cancelar o vencer: detener grabación, servidor y app, y borrar la carpeta. Al arrancar el runner, limpiar restos de una grabación anterior.
+- [x] Video: si supera 50 MiB, recomprimir una vez con `ffmpeg`; si aún no cabe, el paso falla.
+- [x] Los valores de las credenciales no aparecen en eventos ni en artefactos.
+- [x] Driver falso de grabación para las pruebas.
+- [x] Guía `docs/grabacion.md`: cómo preparar el Mac y escribir la receta.
 
 ## Fuera de alcance
 
@@ -43,4 +43,70 @@ Pruebas del módulo con procesos simulados y de la validación del nombre. **Pru
 
 ## Notas de cierre
 
-_Pendiente._
+**Estado: terminada, falta la prueba manual** en el Mac (pasos al final). `pnpm lint`, `pnpm typecheck` y `pnpm test` pasan. Se tocó el runner (`runner.ts`, `control-plane.ts`, `main.ts`, `repo-mirror.ts`) y `spawnProcess`, así que se corrió `pnpm test:sbx`: 10 de 10 (no graba: ver abajo), y `sbx ls` quedó sin sandboxes. **Hay migración**: `0010_grabacion`. No cambió nada de Slack.
+
+**No se probó:** una grabación real. No se corrió el ingreso ni ninguna prueba de Maestro del proyecto de referencia (usan el archivo de credenciales real y algunas mueven dinero en `dev`), ni se compiló la app, ni se arrancó Metro. Sí se comprobó en este Mac, a mano y sin credenciales, que `xcrun simctl io … recordVideo` cortado con `SIGINT` deja un `.mp4` válido y que los tres comandos de `ffmpeg`/`ffprobe` 9.1 que usa el runner (duración, recorte, recompresión con `libx264` y pantallazos) funcionan; los archivos se borraron. No se aplicó la migración a la base del panel ni se reconstruyó `app`.
+
+### Decisiones
+
+Las dos que la fase dejaba abiertas las tomó la persona dueña; el resto se decidió aquí. **Conviene leer 1 a 8.**
+
+1. **Ingreso: el script de soporte del proyecto**, tomado del branch base (decisión de la persona dueña). La receta lo nombra como el comando de la prueba (`test.command`), y se le pasa el archivo de credenciales por su ruta (`env`: `E2E_ENV_FILE`). El runner no hace el ingreso ni conoce su protocolo.
+2. **Pantallazos: el runner, a intervalos, sin tocar las pruebas** (decisión de la persona dueña). Se sacan con `ffmpeg` **del video de la prueba** (uno cada `screenshotEverySeconds`, 10 por defecto, hasta 18), no del simulador en vivo: así nunca hay un pantallazo del ingreso, que muestra el usuario de pruebas. Un video de pantalla quieta da pocos pantallazos (el simulador solo graba cuando cambia algo).
+3. **El video es el que graba el script de la prueba**, no uno propio del runner. El script del proyecto de referencia graba un video por etapa (`00-ingreso.mp4`, `01-<prueba>.mp4`); el runner toma el de la prueba y **nunca sube** los que la receta excluye (`excludeVideos`). Un grabador propio que arrancara antes captaría el ingreso. Consecuencia: la tarea «grabación de video del simulador» la hace el script del proyecto, no el runner; el runner la recorta a 5 minutos y la recomprime si hace falta.
+4. **Una grabación es una ejecución `kind = recording` sin agente.** `agent_id` y `agent_version_id` pasan a admitir nulo, con un `check` (`runs_kind_shape`) que ata el tipo a su forma: una grabación no tiene agente, nombra su prueba (`recording_test`), solo lee, no tiene branch de trabajo y siempre es paso de un flujo. La lista y el detalle de ejecuciones pasan a `leftJoin` y los campos de agente, motor y modelo de `runSummarySchema` admiten nulo. Una grabación no se relanza (409): se relanza su flujo.
+5. **El runner dice qué tipos tiene libres al reclamar** (`kinds`; sin cuerpo, solo `agent`, para un runner viejo). `claimRun` busca cada tipo por separado: una grabación en la cabeza de la cola no frena a los agentes ni al revés, y las grabaciones no cuentan para `max_concurrent_runs` ni para la capacidad del runner. Cada runner declara `recordingCapacity` (0 o 1) al registrarse. La pausa general vale para las dos.
+6. **`waiting_emulator`**: el flujo pasa a ese estado cuando todo lo que tiene vivo son grabaciones en cola (sin runner). Con una pregunta abierta y una grabación en cola a la vez, queda en `running`. Como `waiting_answer`, no se cierra directo: vuelve antes a `running`.
+7. **Entorno de los procesos del host**: explícito y mínimo (`recordingBaseEnv`: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `LC_ALL`, `LC_CTYPE`, `DEVELOPER_DIR`, más `TMPDIR` dentro de la carpeta de trabajo y las variables de la receta). Sin esto, `yarn install`, Metro y el script, que son código del repo, heredaban `RUNNER_TOKEN`. La receta no puede fijar `PATH`, `HOME`, `TMPDIR` ni nada `RUNNER_*`.
+8. **Huella sin dato = recompilar.** La huella "de la app instalada" es la que el runner guardó la última vez que compiló bien en ese simulador (`<RUNNER_WORK_DIR>/recording/huellas.json`). **La primera grabación de un runner siempre compila** (hasta 40 min), aunque la app ya esté instalada; también si `simctl get_app_container` dice que no está. Si una compilación falla, la huella guardada se borra.
+9. **El código del branch base** sale de `RepoMirror.checkoutBase`: `fetch` del espejo, clon local (`git clone --no-checkout` desde el espejo, objetos enlazados) y `checkout --detach` del commit de `origin/<base>` con `core.hooksPath=/dev/null`. `git` lo sigue invocando solo el espejo, y borrar la carpeta basta para limpiar.
+10. **Procesos en grupo propio.** `spawnProcess` gana `cwd`, `env`, `processGroup` y `killGraceMs`. En grupo, cortar manda la señal a todo el grupo, y cuando el principal termina se mata lo que quede de él. Con gracia, primero `SIGTERM` y a los 10 s `SIGKILL`, para que corra el `trap` del script (que detiene su grabación y borra su carpeta temporal, donde Maestro deja lo tecleado). Por si acaso, `TMPDIR` apunta dentro de la carpeta de trabajo, que se borra siempre.
+11. **Limpieza** al terminar, fallar, cancelar o vencer: detener la prueba y Metro, `xcrun simctl terminate` de la app, matar todo proceso cuya línea de comando contenga la carpeta de trabajo (`ps`) y borrarla; recién entonces se informa el final. Al arrancar, el runner hace lo mismo con `recording/work` y cierra la app de cada receta.
+12. **Credenciales**: el runner lee el archivo de la receta (líneas `CLAVE=valor`) solo para tachar sus valores de 4 caracteres o más (`[oculto]`) en cada línea de log y en el error final. No lo copia, no lo sube y no lo nombra salvo por su ruta. Si el archivo no existe, la grabación falla antes de preparar nada.
+13. **Tiempos**: el reloj arranca al tomar el trabajo, con 10 minutos; al decidir que hay que compilar pasa a 40. El trabajo lleva además `maxDurationSeconds` de 45 minutos como dato. El video se recorta a 5 minutos (`ffprobe` + `ffmpeg -t 300 -c copy`).
+14. **Metro** lo arranca el runner antes de compilar y de la prueba, y espera a que `/status` diga `packager-status:running` (2 min). Si el puerto ya responde (un Metro abierto a mano), falla: la app cargaría otro código.
+15. **Si la prueba falla**, el video se sube igual y el paso falla con el código de salida del script.
+16. **Con el driver falso** (`RUNNER_DRIVER=fake` y `RUNNER_RECORDING=1`) la grabación se simula entera con `FakeRecordingHost` y una receta de mentira para cualquier proyecto: sirve para ver `waiting_emulator` y los archivos en el panel sin un Mac preparado.
+
+### Desvíos del plan
+
+- **El video lo graba el script del proyecto** (decisión 3), no el runner con `simctl`. El módulo del runner sigue sabiendo grabar, recortar y recomprimir; lo que no hace es arrancar `recordVideo` por su cuenta.
+- **El trabajo de una grabación es otro esquema** (`runnerRecordingJobSchema`), no el de agente con campos vacíos; `runnerClaimResponseSchema` acepta los dos. El de agente lleva `kind` opcional.
+- **`createRecordingRun` es una función aparte** de `createRun` (que exige agente): la regla de CLAUDE.md «quien cree ejecuciones debe llamar a `createRun`» vale para las de agente.
+- **No hay tabla nueva para la receta ni nada en el panel**: la receta vive solo en el host, como pide la arquitectura. La pantalla Runners solo dice «graba (simulador)».
+- **`pnpm test:sbx` no graba**: grabar necesita el simulador y credenciales; queda para la prueba manual.
+- La vista del flujo no muestra el nombre de la prueba en el paso Grabación: está en la ejecución del paso.
+
+### Lo que la fase siguiente necesita saber
+
+- **Fase 21**: `flowExecutionProblems` rechaza `source: 'branch'` (409) y `startRecordingRun` (`flows/service.ts`) también lo cierra como fallido por si llega una versión vieja. El `check` `runs_kind_shape` exige hoy `work_branch` nulo en una grabación: grabar el branch del agente obliga a relajarlo en una migración. `runnerRecordingJobSchema` no trae branch ni bundle.
+- La huella se calcula en `recording/fingerprint.ts` (`nativeFingerprint`); para comparar la del branch del agente con la del base basta con llamarla sobre los dos clones. Para la lista de archivos nativos cambiados hará falta otra función.
+- El módulo de grabación (`recording/recording.ts`) está escrito como etapas en orden: preparar, validar, simulador, huella, dependencias, Metro, compilar, prueba, video. La fase 21 cambia "Metro" por "servir el bundle".
+- `RecordingHost` es la frontera para probar: `FakeRecordingHost` simula todo el host.
+
+### Cómo se cubrió el criterio de terminado
+
+| Criterio | Prueba |
+|---|---|
+| Devuelve el `.mp4` y los pantallazos | `recording.test.ts`, «la primera vez compila; graba la prueba y sube su video y pantallazos, sin el del ingreso»; en el servidor, `flow-runs.test.ts`, «graba una prueba del branch base y entrega el video y los pantallazos» |
+| Dos a la vez: se encolan y el segundo muestra `waiting_emulator` | `flow-runs.test.ts`, «dos flujos que graban a la vez: el segundo espera al simulador»; y en el runner, «declara el cupo, pide los dos tipos y no toma otra grabación mientras graba» |
+| Prueba inexistente o fuera de la carpeta: rechazada sin ejecutar nada | `recording.test.ts`, «la prueba se valida antes de ejecutar nada» (5 casos) y `resolveTestFile` (enlaces simbólicos, `..`, rutas absolutas); en el motor, «un nombre inválido no encola nada» |
+| Cancelar a mitad no deja procesos vivos | `recording.test.ts`, «cancelar a mitad de la prueba detiene todo, mata lo que quede y borra la carpeta»; con procesos de verdad, `sbx.test.ts` («con grupo propio, cortar mata también a los hijos», «con gracia…») y `recording.test.ts`, «un proceso de fondo se encuentra por su carpeta y se detiene con sus hijos» |
+
+Pruebas nuevas: 7 en el servidor (`flow-runs.test.ts`, «paso Grabación»), 46 en `apps/runner/src/recording/recording.test.ts`, 2 en `repo-mirror.test.ts` (`checkoutBase` con `git` de verdad), 4 en `packages/sandbox/src/sbx.test.ts`, 2 en `packages/core/src/flows.test.ts` y 1 en `apps/web/src/App.test.tsx`.
+
+### Prueba manual pendiente
+
+Hace falta: el Mac con el simulador encendido y la app de depuración, Maestro, `ffmpeg`, el archivo de credenciales de pruebas y el panel. Ninguna app de Slack cambia. Los pasos 1 a 3 preparan; del 4 al 8 se graba de verdad (no gasta tokens de motor, pero el ingreso lee el buzón y la prueba llama al ambiente `dev`). **Elige pruebas que solo lean**, como `movimientos/lista.yaml`: varias de `transferencias/` mueven dinero.
+
+1. **Migración y código nuevo.** `docker compose up -d --build` (aplica `0010_grabacion` al arrancar) y `curl -f http://localhost:3100/health`. Después `pnpm build` (el runner compilado no se actualiza solo).
+2. **Branch base del proyecto de referencia.** En el remoto, `DEV` (el `HEAD`) solo trae `.github`; las pruebas y `e2e/soporte/ejecutar.sh` están en `feature/mvp-v1`. El runner graba `default_branch`, así que con `DEV` toda grabación falla con «El repo no tiene la carpeta de pruebas…». Cambiarlo en el panel (Proyectos) afecta también al branch del que nacen los `code-mill/…` de los flujos que escriben: **es una decisión tuya**. Para esta prueba basta un proyecto aparte con la misma URL y `feature/mvp-v1` como base.
+3. **Receta y runner.** Escribe la receta (formato en `docs/grabacion.md`; un borrador para el proyecto de referencia va en el informe de la fase) en un archivo fuera del repo, por ejemplo `~/.config/code-mill/recetas-grabacion.json`, con el **nombre del proyecto tal como está en el panel**, el UDID del simulador (`xcrun simctl list devices booted`), `credentialsFile` apuntando al archivo de credenciales, `ENVFILE` en `env` (relativo a `apps/mobile`, como pide el README del proyecto para Metro) y un comando de compilar que apunte a ese simulador. En `.env.runner`: `RUNNER_DRIVER=sbx`, `RUNNER_RECORDING=1`, `RUNNER_RECORDING_RECIPES=<ruta>`. Cierra cualquier Metro abierto (puerto 8081). `pnpm runner`: el log debe decir `grabaciones: activas (1 recetas)` y la pantalla Runners, «graba (simulador)».
+4. **Grabación que recompila** (la primera en este runner siempre compila: no hay huella guardada). Crea un flujo con un paso Grabación (`"test": "movimientos/lista.yaml"`) seguido de una Entrega de archivos del paso, asígnalo a `agente-question` y menciónalo en el canal del proyecto. Mientras espera al runner el flujo dice «Esperando simulador». El log de la ejecución del paso debe recorrer: branch base, simulador, «no hay huella… se compila», instalar, Metro listo, compilar, la prueba (con las credenciales como `[oculto]`), y el hilo recibe `grabacion.mp4` y los pantallazos. Anota cuánto tardó. Comprueba que **ningún pantallazo ni el video muestran la pantalla de ingreso**.
+5. **Grabación rápida.** Lanza el mismo flujo otra vez: el log dice «lo nativo no cambió: solo se carga el JavaScript» y no compila. Anota cuánto tardó.
+6. **Cancelar a mitad.** Lánzalo y escribe `cancelar` en el hilo mientras corre la prueba. El flujo queda «Cancelado». Después: `ps -A -o pid,command | grep recording/work` no debe mostrar nada, `ls <RUNNER_WORK_DIR>/recording/work` debe estar vacía, `lsof -iTCP:8081 -sTCP:LISTEN` sin nada, y la app cerrada en el simulador.
+7. **Dos a la vez.** Lanza el flujo desde dos hilos casi a la vez: el segundo muestra «Esperando simulador» en el panel hasta que termina el primero, y luego graba.
+8. **Prueba inexistente.** Cambia la prueba del flujo por `no/existe.yaml`: el paso falla con «La prueba no/existe.yaml no existe en la carpeta de pruebas…» y el log no muestra ni simulador ni Metro.
+9. Al final, devuelve `.env.runner` a como estaba si no quieres dejar la grabación activa.
+
+Si todo pasa, cambiar el estado de la fase a «Terminada» en `docs/fases/README.md`.

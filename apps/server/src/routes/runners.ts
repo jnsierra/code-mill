@@ -23,6 +23,7 @@ const publicRunnerColumns = {
   name: runners.name,
   driver: runners.driver,
   capacity: runners.capacity,
+  recordingCapacity: runners.recordingCapacity,
   enabled: runners.enabled,
   lastHeartbeatAt: runners.lastHeartbeatAt,
   createdAt: runners.createdAt,

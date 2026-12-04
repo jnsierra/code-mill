@@ -442,7 +442,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   return { runId: job.runId, stop, done: run() };
 }
 
-async function finishWithRetry(
+/** Informa el final, con reintentos ante un fallo de red. La usa también la grabación. */
+export async function finishWithRetry(
   controlPlane: ControlPlane,
   runId: string,
   result: RunnerFinishRequest,

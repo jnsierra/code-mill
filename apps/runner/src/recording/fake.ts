@@ -1,0 +1,247 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
+import type { RunnerRecordingJob } from '@code-mill/core';
+import type { BackgroundProcess, HostCommandOptions, RecordingHost } from './host.js';
+import type { RecordingRecipe } from './recipe.js';
+
+/*
+ * Grabación falsa: un host que no corre nada. Simula el clon del branch base, el simulador,
+ * Metro, la prueba y `ffmpeg` con el comportamiento justo para recorrer el módulo de grabación
+ * en las pruebas y, con `RUNNER_DRIVER=fake`, en el panel sin un Mac preparado.
+ */
+
+export const FAKE_DEVICE = '00000000-0000-4000-8000-00000000F4CE';
+export const FAKE_APP_ID = 'com.example.app.dev';
+
+/** Receta de mentira, con la misma forma que la de un proyecto real. */
+export function fakeRecipe(credentialsFile: string): RecordingRecipe {
+  return {
+    appDir: 'app',
+    testsDir: 'app/e2e',
+    testExtensions: ['.yaml'],
+    appId: FAKE_APP_ID,
+    brand: 'marca',
+    environment: 'dev',
+    device: FAKE_DEVICE,
+    credentialsFile,
+    fingerprint: ['app/ios', 'app/package.json'],
+    fingerprintExclude: ['app/ios/build'],
+    install: [['yarn', 'install', '--immutable']],
+    metro: { command: ['yarn', 'start'], port: 8081 },
+    build: [
+      ['yarn', 'app:run', '--brand', '{brand}', '--env', '{environment}', '--platform', 'ios'],
+    ],
+    test: {
+      command: ['e2e/correr.sh', '--app-id', '{appId}', '--device', '{device}', '{test}'],
+      videoDir: '{results}',
+      excludeVideos: ['00-ingreso.mp4'],
+    },
+    env: { E2E_ENV_FILE: '{credentialsFile}', E2E_RESULTADOS: '{results}' },
+    screenshotEverySeconds: 10,
+  };
+}
+
+/** El repo de mentira: una app con su carpeta de pruebas. */
+export const FAKE_REPO_FILES: Record<string, string> = {
+  'app/package.json': '{ "name": "app" }\n',
+  'app/ios/Podfile.lock': 'PODS: []\n',
+  'app/e2e/correr.sh': '#!/bin/sh\n',
+  'app/e2e/inicio.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n',
+  'app/e2e/auth/ayuda.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n',
+  'app/src/App.tsx': 'export default function App() { return null; }\n',
+};
+
+export interface FakeCall {
+  argv: string[];
+  cwd: string;
+  env: Readonly<Record<string, string>>;
+}
+
+export interface FakeRecordingOptions {
+  /** Archivos del branch base. */
+  files?: Record<string, string>;
+  /** Simuladores encendidos. */
+  booted?: string[];
+  /** La app está instalada en el simulador. */
+  installed?: boolean;
+  /** Código de salida de cada etapa. */
+  codes?: Partial<Record<'install' | 'build' | 'test' | 'ffmpeg', number>>;
+  /** Peso del video de la prueba, y el que queda al recomprimir. */
+  videoBytes?: number;
+  recompressedBytes?: number;
+  /** Duración del video, según `ffprobe`. */
+  videoSeconds?: number;
+  /** Líneas que imprime la prueba (para comprobar que se ocultan las credenciales). */
+  testOutput?: string[];
+  /** La prueba no termina hasta que la corten. */
+  hangTest?: boolean;
+  /** Metro no llega a responder. */
+  metroNeverReady?: boolean;
+  /** Algo ya escucha en el puerto de Metro. */
+  portTaken?: boolean;
+  /** Procesos "vivos" que contienen cada ruta. */
+  leftovers?: Map<string, number[]>;
+  /** Pausa de cada comando, para que la ejecución no sea instantánea. */
+  delayMs?: number;
+}
+
+export class FakeRecordingHost implements RecordingHost {
+  readonly calls: FakeCall[] = [];
+  readonly killed: number[] = [];
+  readonly checkouts: string[] = [];
+  metroRunning = false;
+  metroStops = 0;
+  testStarted = false;
+  testSignal: AbortSignal | null = null;
+
+  constructor(readonly options: FakeRecordingOptions = {}) {}
+
+  async checkoutBase(
+    _project: RunnerRecordingJob['project'],
+    target: string,
+    signal: AbortSignal,
+  ): Promise<string> {
+    if (signal.aborted) throw new Error('cancelada');
+    this.checkouts.push(target);
+    for (const [path, content] of Object.entries(this.options.files ?? FAKE_REPO_FILES)) {
+      const file = join(target, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, content);
+    }
+    return 'f'.repeat(40);
+  }
+
+  async run(argv: readonly string[], options: HostCommandOptions): Promise<number> {
+    this.calls.push({ argv: [...argv], cwd: options.cwd, env: options.env });
+    if (this.options.delayMs !== undefined) await sleep(this.options.delayMs, options.signal);
+    if (options.signal.aborted) return 143;
+    const [program = '', ...args] = argv;
+    const line = (text: string) => options.onLine?.(text, 'stdout');
+    const codes = this.options.codes ?? {};
+
+    if (program === 'xcrun') {
+      if (args[1] === 'list') {
+        for (const device of this.options.booted ?? [FAKE_DEVICE]) {
+          line(`    iPhone de prueba (${device}) (Booted)`);
+        }
+        return 0;
+      }
+      if (args[1] === 'get_app_container') return this.options.installed === false ? 1 : 0;
+      return 0; // terminate
+    }
+    if (basename(program) === 'ffprobe') {
+      line(String(this.options.videoSeconds ?? 42.5));
+      return 0;
+    }
+    if (basename(program) === 'ffmpeg') {
+      const out = argv.at(-1) ?? '';
+      const filter = args[args.indexOf('-vf') + 1] ?? '';
+      if (filter.startsWith('fps=')) {
+        for (const index of [1, 2, 3]) {
+          await writeFile(out.replace('%02d', String(index).padStart(2, '0')), 'png');
+        }
+      } else if (args.includes('libx264')) {
+        await writeFile(out, Buffer.alloc(this.options.recompressedBytes ?? 1024));
+      } else {
+        await writeFile(out, Buffer.alloc(this.options.videoBytes ?? 2048));
+      }
+      return codes.ffmpeg ?? 0;
+    }
+    if (program === 'yarn' && args[0] === 'install') return codes.install ?? 0;
+    if (program === 'yarn') return codes.build ?? 0;
+    if (program.endsWith('/correr.sh')) {
+      this.testStarted = true;
+      this.testSignal = options.signal;
+      for (const text of this.options.testOutput ?? ['== ingreso', '    OK', 'RESULTADO: OK']) {
+        line(text);
+      }
+      const results = options.env.E2E_RESULTADOS;
+      if (results !== undefined) {
+        await mkdir(results, { recursive: true });
+        await writeFile(join(results, '00-ingreso.mp4'), 'ingreso con datos de la cuenta');
+        await writeFile(
+          join(results, '01-prueba.mp4'),
+          Buffer.alloc(this.options.videoBytes ?? 2048),
+        );
+      }
+      if (this.options.hangTest === true) {
+        await new Promise<void>((resolve) => {
+          options.signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return 143;
+      }
+      return codes.test ?? 0;
+    }
+    return 0;
+  }
+
+  start(argv: readonly string[], options: HostCommandOptions): BackgroundProcess {
+    this.calls.push({ argv: [...argv], cwd: options.cwd, env: options.env });
+    this.metroRunning = true;
+    let finish: (code: number) => void = () => undefined;
+    const done = new Promise<number>((resolve) => {
+      finish = resolve;
+    });
+    const end = () => {
+      if (!this.metroRunning) return;
+      this.metroRunning = false;
+      this.metroStops += 1;
+      finish(143);
+    };
+    options.signal.addEventListener('abort', end, { once: true });
+    return {
+      done,
+      stop: () => {
+        end();
+        return done;
+      },
+    };
+  }
+
+  probe(): Promise<string | null> {
+    if (this.options.portTaken === true) return Promise.resolve('otro servidor');
+    if (this.metroRunning && this.options.metroNeverReady !== true) {
+      return Promise.resolve('packager-status:running');
+    }
+    return Promise.resolve(null);
+  }
+
+  processesWith(needle: string): Promise<number[]> {
+    for (const [path, pids] of this.options.leftovers ?? new Map<string, number[]>()) {
+      if (path.includes(needle) || needle.includes(path)) return Promise.resolve(pids);
+    }
+    return Promise.resolve([]);
+  }
+
+  kill(pid: number): void {
+    this.killed.push(pid);
+  }
+
+  /** Programas que se llamaron, con el primer argumento: para comprobar el orden. */
+  steps(): string[] {
+    return this.calls.map((call) => {
+      const [program = '', first = ''] = call.argv;
+      return `${basename(program)} ${first}`.trim();
+    });
+  }
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true },
+    );
+  });
+}

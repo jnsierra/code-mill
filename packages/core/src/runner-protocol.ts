@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { DEFAULT_GIT_AUTHOR, repoAccessSchema } from './branches.js';
-import { engineSchema, runOriginSchema, runnerDriverSchema, type RunnerDriver } from './enums.js';
+import {
+  engineSchema,
+  runKindSchema,
+  runOriginSchema,
+  runnerDriverSchema,
+  type RunnerDriver,
+} from './enums.js';
 import { MAX_STEP_OUTPUT_BYTES } from './prompt.js';
 import { runStatusSchema } from './run-status.js';
 
@@ -67,10 +73,13 @@ export type RunnerEvent = z.infer<typeof runnerEventSchema>;
 export interface RunnerRegistration {
   driver: RunnerDriver;
   capacity: number;
+  /** Grabaciones simultáneas: 1 si el host tiene el simulador y recetas, 0 si no graba. */
+  recordingCapacity?: number;
 }
 export const runnerRegisterRequestSchema = z.object({
   driver: runnerDriverSchema,
   capacity: z.number().int().min(1).max(64),
+  recordingCapacity: z.number().int().min(0).max(1).default(0),
 });
 export const runnerRegisterResponseSchema = z.object({
   runnerId: z.uuid(),
@@ -89,7 +98,25 @@ export const runnerHeartbeatResponseSchema = z.object({
 
 // ---------- Trabajo ----------
 
+/**
+ * Tiempos de una grabación, que aplica el runner. Cuentan desde que toma el trabajo: 10 minutos
+ * si la app instalada sirve, 40 si hay que recompilar. El video se corta a los 5 minutos.
+ */
+export const RECORDING_LIMITS = {
+  quickSeconds: 10 * 60,
+  rebuildSeconds: 40 * 60,
+  videoSeconds: 5 * 60,
+} as const;
+
+/** Lo que el runner puede reclamar: qué tipos de ejecución tiene libres ahora. */
+export const runnerClaimRequestSchema = z.object({
+  kinds: z.array(runKindSchema).min(1).max(2).default(['agent']),
+});
+export type RunnerClaimRequest = z.infer<typeof runnerClaimRequestSchema>;
+
 export const runnerJobSchema = z.object({
+  /** Las ejecuciones de agente pueden omitirlo: es el tipo de siempre. */
+  kind: z.literal('agent').optional(),
   runId: z.uuid(),
   attempt: z.number().int(),
   sandboxName: z.string(),
@@ -150,7 +177,33 @@ export const runnerJobSchema = z.object({
 });
 export type RunnerJob = z.infer<typeof runnerJobSchema>;
 
-export const runnerClaimResponseSchema = z.object({ job: runnerJobSchema.nullable() });
+/**
+ * Trabajo de un paso Grabación. No trae comandos: solo el proyecto, de dónde sale el código y el
+ * nombre de la prueba (regla 1). Qué se ejecuta lo dice la receta del proyecto, que vive en el
+ * host del runner, y el runner comprueba que la prueba sea un archivo de su carpeta de pruebas.
+ */
+export const runnerRecordingJobSchema = z.object({
+  kind: z.literal('recording'),
+  runId: z.uuid(),
+  attempt: z.number().int(),
+  project: z.object({
+    name: z.string(),
+    repoUrl: z.string(),
+    /** Branch base: lo que se graba en la fase 20. */
+    defaultBranch: z.string(),
+    forbiddenBranches: z.array(z.string()),
+  }),
+  /** Ruta de la prueba, relativa a la carpeta de pruebas de la receta. */
+  test: z.string(),
+  /** Tope total, por encima de los de `RECORDING_LIMITS`, que aplica el runner. */
+  maxDurationSeconds: z.number().int(),
+});
+export type RunnerRecordingJob = z.infer<typeof runnerRecordingJobSchema>;
+
+export const anyRunnerJobSchema = z.union([runnerRecordingJobSchema, runnerJobSchema]);
+export type AnyRunnerJob = RunnerJob | RunnerRecordingJob;
+
+export const runnerClaimResponseSchema = z.object({ job: anyRunnerJobSchema.nullable() });
 
 export const runnerEventsRequestSchema = z.object({
   /** Posición del primer evento del lote dentro de este intento, desde 0. */
@@ -193,6 +246,7 @@ export const runnerSummarySchema = z.object({
   name: z.string(),
   driver: runnerDriverSchema,
   capacity: z.number().int(),
+  recordingCapacity: z.number().int(),
   enabled: z.boolean(),
   lastHeartbeatAt: z.coerce.date().nullable(),
   /** Latió hace poco. */
@@ -211,14 +265,18 @@ export const runnerTokenResponseSchema = z.object({
 /** Una ejecución como la muestra el panel, con los nombres de lo que referencia. */
 export const runSummarySchema = z.object({
   id: z.uuid(),
+  /** `recording`: un paso Grabación; no tiene agente, motor ni modelo. */
+  kind: runKindSchema,
   status: runStatusSchema,
   origin: runOriginSchema,
   instruction: z.string(),
-  agentId: z.uuid(),
-  agentName: z.string(),
-  agentVersion: z.number().int(),
-  engine: engineSchema,
-  model: z.string(),
+  agentId: z.uuid().nullable(),
+  agentName: z.string().nullable(),
+  agentVersion: z.number().int().nullable(),
+  engine: engineSchema.nullable(),
+  model: z.string().nullable(),
+  /** La prueba que graba, si es una grabación. */
+  recordingTest: z.string().nullable(),
   projectId: z.uuid(),
   projectName: z.string(),
   repoAccess: repoAccessSchema,

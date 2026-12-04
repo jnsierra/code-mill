@@ -124,6 +124,60 @@ export class RepoMirror implements RepoSource {
     return this.enqueue(dir, () => this.push(job, dir, signal));
   }
 
+  /**
+   * Deja en `target` (una carpeta que no existe) el código del branch base del proyecto, al día
+   * con el remoto, para una grabación. Es un clon local del espejo, sin remoto ni hooks, con el
+   * commit del base suelto (sin branch): nada de lo que se haga ahí vuelve al espejo, y borrar
+   * la carpeta basta para limpiarla. Devuelve el commit.
+   */
+  async checkoutBase(
+    project: Pick<JobProject, 'name' | 'repoUrl' | 'defaultBranch' | 'forbiddenBranches'>,
+    target: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    if (!isAbsolute(target)) throw new Error(`carpeta de destino inválida: ${target}`);
+    const job: RepoJob = {
+      runId: '00000000-0000-4000-8000-000000000000',
+      sandboxName: '',
+      repoAccess: 'read',
+      workBranch: null,
+      project: {
+        allowedNetworkHosts: [],
+        protectedPaths: [],
+        forbiddenCommitPrefixes: [],
+        gitAuthor: { name: 'code-mill', email: 'code-mill@localhost' },
+        ...project,
+      },
+    };
+    const dir = this.dirFor(project);
+    return this.enqueue(dir, async () => {
+      await this.sync(job, dir);
+      const base = projectBranchSchema.parse(project.defaultBranch);
+      const sha = await this.resolve(dir, `refs/remotes/origin/${base}`, signal);
+      if (sha === null) throw new Error(`el branch base ${base} no está en el remoto`);
+      // Clon local: los objetos se enlazan, no se copian. Sin checkout todavía.
+      await this.git('clone', ['clone', '--quiet', '--no-checkout', '--', dir, target], signal);
+      // Ningún hook del repo corre en el host al sacar los archivos.
+      await this.git(
+        'checkout',
+        [
+          '-C',
+          target,
+          '-c',
+          'core.hooksPath=/dev/null',
+          '-c',
+          'advice.detachedHead=false',
+          'checkout',
+          '--quiet',
+          '--detach',
+          sha,
+        ],
+        signal,
+      );
+      return sha;
+    });
+  }
+
   private enqueue<T>(dir: string, task: () => Promise<T>): Promise<T> {
     const previous = this.queues.get(dir) ?? Promise.resolve();
     const next = previous.catch(() => undefined).then(task);

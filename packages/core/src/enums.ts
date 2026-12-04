@@ -19,3 +19,11 @@ export type UserRole = z.infer<typeof userRoleSchema>;
 export const RUNNER_DRIVERS = ['sbx', 'docker', 'fake'] as const;
 export const runnerDriverSchema = z.enum(RUNNER_DRIVERS);
 export type RunnerDriver = z.infer<typeof runnerDriverSchema>;
+
+/**
+ * Qué hace una ejecución. `agent`: un agente en un sandbox. `recording`: un paso Grabación, que
+ * corre en el host del runner una prueba del repo y no tiene agente.
+ */
+export const RUN_KINDS = ['agent', 'recording'] as const;
+export const runKindSchema = z.enum(RUN_KINDS);
+export type RunKind = z.infer<typeof runKindSchema>;

@@ -5,6 +5,7 @@ import {
   flowRunResponseSchema,
   flowStepPreviewResponseSchema,
   runDetailResponseSchema,
+  type AnyRunnerJob,
   type FlowRunDetailResponse,
   type RunnerJob,
 } from '@code-mill/core';
@@ -1399,17 +1400,22 @@ describe('lo que no se puede lanzar', () => {
     expect(response.json<{ error: string }>().error).toMatch(/está inactivo/);
   });
 
-  it('un flujo con pasos que el motor todavía no ejecuta, nombrando el paso', async () => {
+  it('un flujo con lo que el motor todavía no ejecuta, nombrando el paso', async () => {
+    // La Grabación del branch del requerimiento llega con la fase 21.
     const face = await faceAgentWith({
       steps: [
         { key: 'hacer', type: 'agent', config: { agent: 'constructor' }, next: ['grabar'] },
-        { key: 'grabar', type: 'recording', config: { test: 'login/entrar.yaml' } },
+        {
+          key: 'grabar',
+          type: 'recording',
+          config: { test: 'login/entrar.yaml', source: 'branch' },
+        },
       ],
     });
     const response = await launchRaw(face.agentId);
     expect(response.statusCode).toBe(409);
     expect(response.json<{ error: string }>().error).toMatch(
-      /no se puede ejecutar\. Paso "grabar" \(type\): Los pasos de tipo Grabación todavía no se pueden ejecutar/,
+      /no se puede ejecutar\. Paso "grabar" \(config\.source\): Grabar el branch del requerimiento/,
     );
     expect(await ctx.database.db.select().from(flowRuns)).toEqual([]);
   });
@@ -1936,5 +1942,280 @@ describe('estado del flujo', () => {
       .from(flowRuns)
       .where(inArray(flowRuns.id, [id]));
     expect(rows).toEqual([{ status: 'cancelled' }]);
+  });
+});
+
+describe('paso Grabación', () => {
+  /** Un runner con simulador: declara cupo de grabación y pide los dos tipos. */
+  async function createRecorder(): Promise<
+    TestRunner & { claimAny(): Promise<AnyRunnerJob | null> }
+  > {
+    const runner = await createRunner();
+    const registered = await runner.call('register', {
+      driver: 'fake',
+      capacity: 8,
+      recordingCapacity: 1,
+    });
+    expect(registered.statusCode).toBe(200);
+    return {
+      ...runner,
+      async claimAny() {
+        const response = await runner.call('claim', { kinds: ['agent', 'recording'] });
+        expect(response.statusCode, response.body).toBe(200);
+        return response.json<{ job: AnyRunnerJob | null }>().job;
+      },
+    };
+  }
+
+  async function upload(token: string, runId: string, name: string, content: string) {
+    const uploaded = await ctx.app.inject({
+      method: 'POST',
+      url: `/api/runner/runs/${runId}/artifacts/${name}`,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/octet-stream' },
+      payload: Buffer.from(content),
+    });
+    expect(uploaded.statusCode, uploaded.body).toBe(201);
+  }
+
+  const recordAndDeliver = (test: unknown = 'movimientos/lista.yaml') => ({
+    steps: [
+      { key: 'grabar', type: 'recording', config: { test }, next: ['entregar'] },
+      {
+        key: 'entregar',
+        type: 'delivery',
+        config: { kind: 'files', step: 'grabar', text: 'El video de la prueba.' },
+      },
+    ],
+  });
+
+  const flowStatuses = async (id: string) =>
+    (
+      await ctx.database.db
+        .select({ payload: schema.flowRunEvents.payload })
+        .from(schema.flowRunEvents)
+        .where(eq(schema.flowRunEvents.flowRunId, id))
+        .orderBy(asc(schema.flowRunEvents.id))
+    )
+      .filter((event) => event.payload.step === undefined)
+      .map((event) => event.payload.status);
+
+  it('graba una prueba del branch base y entrega el video y los pantallazos', async () => {
+    const id = await launch(recordAndDeliver());
+    await advance();
+
+    // En cola y sin runner con simulador: el flujo espera al simulador.
+    let detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('waiting_emulator');
+    expect(stepOf(detail, 'grabar')).toMatchObject({ status: 'running', runStatus: 'queued' });
+    const [queued] = await runsOf(id);
+    expect(queued?.run).toMatchObject({
+      kind: 'recording',
+      agentId: null,
+      agentVersionId: null,
+      recordingTest: 'movimientos/lista.yaml',
+      repoAccess: 'read',
+      workBranch: null,
+    });
+
+    // Un runner sin cupo de grabación no la toma, ni aunque la pida.
+    const plain = await createRunner();
+    expect(await plain.claim()).toBeNull();
+    expect(
+      (await plain.call('claim', { kinds: ['recording'] })).json<{ job: unknown }>().job,
+    ).toBeNull();
+
+    const recorder = await createRecorder();
+    const job = await recorder.claimAny();
+    // El trabajo no trae comandos: el proyecto, el branch base y el nombre de la prueba.
+    expect(job).toEqual({
+      kind: 'recording',
+      runId: queued?.run.id,
+      attempt: 1,
+      project: {
+        name: 'demo',
+        repoUrl: 'https://github.com/example/demo.git',
+        defaultBranch: 'main',
+        forbiddenBranches: [],
+      },
+      test: 'movimientos/lista.yaml',
+      maxDurationSeconds: 45 * 60,
+    });
+    if (job === null) throw new Error('sin trabajo');
+    expect((await recorder.call(`runs/${job.runId}/started`)).statusCode).toBe(200);
+    await advance();
+    expect((await detailOf(id)).flowRun.status).toBe('running');
+
+    await upload(recorder.token, job.runId, 'grabacion.mp4', 'video');
+    await upload(recorder.token, job.runId, 'pantalla-01.png', 'png');
+    expect(
+      (await recorder.call(`runs/${job.runId}/finish`, { status: 'succeeded' })).statusCode,
+    ).toBe(200);
+    await advance();
+
+    detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('succeeded');
+    expect(stepOf(detail, 'grabar').status).toBe('succeeded');
+    // Sin hilo, la entrega deja los archivos en su salida.
+    expect(stepOf(detail, 'entregar').output).toMatchObject({
+      kind: 'files',
+      step: 'grabar',
+      files: [
+        expect.objectContaining({ name: 'grabacion.mp4', contentType: 'video/mp4' }),
+        expect.objectContaining({ name: 'pantalla-01.png', contentType: 'image/png' }),
+      ],
+    });
+    // La bitácora deja el paso por la espera del simulador, y la salida de ella.
+    expect(await flowStatuses(id)).toEqual(['running', 'waiting_emulator', 'running', 'succeeded']);
+
+    // La ejecución se ve en el panel como grabación, sin agente.
+    const run = await lector.request({ method: 'GET', url: `/api/runs/${job.runId}` });
+    expect(run.statusCode, run.body).toBe(200);
+    expect(runDetailResponseSchema.parse(run.json()).run).toMatchObject({
+      kind: 'recording',
+      agentId: null,
+      agentName: null,
+      engine: null,
+      recordingTest: 'movimientos/lista.yaml',
+      flowRunId: id,
+    });
+    const list = await lector.request({ method: 'GET', url: '/api/runs' });
+    expect(list.json<{ runs: { id: string }[] }>().runs.map((item) => item.id)).toContain(
+      job.runId,
+    );
+    // Una grabación no se relanza sola.
+    const relaunch = await operador.request({
+      method: 'POST',
+      url: `/api/runs/${job.runId}/relaunch`,
+    });
+    expect(relaunch.statusCode).toBe(409);
+  });
+
+  it('dos flujos que graban a la vez: el segundo espera al simulador', async () => {
+    const first = await launch(recordAndDeliver());
+    const second = await launch(recordAndDeliver('auth/ayuda.yaml'));
+    await advance();
+    const recorder = await createRecorder();
+
+    const taken = await recorder.claimAny();
+    expect(taken).toMatchObject({ kind: 'recording', test: 'movimientos/lista.yaml' });
+    if (taken === null) throw new Error('sin trabajo');
+    await recorder.call(`runs/${taken.runId}/started`);
+    // Un solo simulador: la segunda grabación sigue en cola.
+    expect(await recorder.claimAny()).toBeNull();
+    await advance();
+    expect((await detailOf(first)).flowRun.status).toBe('running');
+    expect((await detailOf(second)).flowRun.status).toBe('waiting_emulator');
+
+    await upload(recorder.token, taken.runId, 'grabacion.mp4', 'video');
+    await recorder.call(`runs/${taken.runId}/finish`, { status: 'succeeded' });
+    const next = await recorder.claimAny();
+    expect(next).toMatchObject({ kind: 'recording', test: 'auth/ayuda.yaml' });
+    await advance();
+    expect((await detailOf(first)).flowRun.status).toBe('succeeded');
+    expect((await detailOf(second)).flowRun.status).toBe('running');
+  });
+
+  it('una grabación no ocupa cupo de sandbox, ni una en cola frena a los agentes', async () => {
+    const { db } = ctx.database;
+    await db
+      .update(schema.settings)
+      .set({ value: 1 })
+      .where(eq(schema.settings.key, 'max_concurrent_runs'));
+    try {
+      await launch(recordAndDeliver());
+      const agentFlow = await launch({
+        steps: [{ key: 'hacer', type: 'agent', config: { agent: 'constructor' } }],
+      });
+      await advance();
+      const recorder = await createRecorder();
+      // La grabación es la más antigua de la cola, pero un runner que solo pide agentes la salta.
+      const agentRunner = await createRunner();
+      expect(await agentRunner.claim()).toMatchObject({ agentName: 'constructor' });
+      // Con el tope global de sandboxes lleno, la grabación igual sale.
+      expect(await recorder.claimAny()).toMatchObject({ kind: 'recording' });
+      expect((await detailOf(agentFlow)).flowRun.status).toBe('running');
+    } finally {
+      await db
+        .update(schema.settings)
+        .set({ value: 4 })
+        .where(eq(schema.settings.key, 'max_concurrent_runs'));
+    }
+  });
+
+  it('la prueba puede salir de la salida de un paso anterior, y un nombre inválido no encola nada', async () => {
+    const definition = {
+      steps: [
+        {
+          key: 'elegir',
+          type: 'agent',
+          config: {
+            agent: 'clasificador',
+            output: { type: 'object', properties: { prueba: { type: 'string' } } },
+          },
+          next: ['grabar'],
+        },
+        { key: 'grabar', type: 'recording', config: { test: { step: 'elegir', field: 'prueba' } } },
+      ],
+    };
+    const runner = await createRunner();
+
+    const good = await launch(definition);
+    await runner.work({ output: { prueba: 'auth/ayuda.yaml' } });
+    await advance();
+    expect((await runsOf(good)).at(-1)?.run).toMatchObject({
+      kind: 'recording',
+      recordingTest: 'auth/ayuda.yaml',
+    });
+    expect(stepOf(await detailOf(good), 'grabar').status).toBe('running');
+    await operador.request({ method: 'POST', url: `/api/flow-runs/${good}/cancel` });
+
+    for (const bad of ['../../etc/passwd', '-rf', 'a b.yaml']) {
+      const id = await launch(definition);
+      await runner.work({ output: { prueba: bad } });
+      await advance();
+      const detail = await detailOf(id);
+      expect(detail.flowRun.status, bad).toBe('failed');
+      expect(stepOf(detail, 'grabar')).toMatchObject({ status: 'failed', runId: null });
+      expect(stepOf(detail, 'grabar').error).toMatch(/Nombre de prueba inválido/);
+      expect((await runsOf(id)).map((item) => item.stepKey)).toEqual(['elegir']);
+    }
+
+    // El agente no dejó el campo: tampoco se encola nada.
+    const empty = await launch(definition);
+    await runner.work({ output: {} });
+    await advance();
+    expect(stepOf(await detailOf(empty), 'grabar').error).toMatch(/no tiene valor/);
+  });
+
+  it('cancelar mientras espera al simulador cierra el flujo sin runner', async () => {
+    const id = await launch(recordAndDeliver());
+    await advance();
+    expect((await detailOf(id)).flowRun.status).toBe('waiting_emulator');
+    const cancelled = await operador.request({
+      method: 'POST',
+      url: `/api/flow-runs/${id}/cancel`,
+    });
+    expect(cancelled.statusCode, cancelled.body).toBe(200);
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('cancelled');
+    expect(stepOf(detail, 'grabar')).toMatchObject({ status: 'cancelled', runStatus: 'cancelled' });
+  });
+
+  it('si el runner informa que la grabación falló, el flujo falla con el motivo', async () => {
+    const id = await launch(recordAndDeliver());
+    await advance();
+    const recorder = await createRecorder();
+    const job = await recorder.claimAny();
+    if (job === null) throw new Error('sin trabajo');
+    await recorder.call(`runs/${job.runId}/started`);
+    await recorder.call(`runs/${job.runId}/finish`, {
+      status: 'failed',
+      error: 'La prueba no existe en la carpeta de pruebas: no/existe.yaml',
+    });
+    await advance();
+    expect((await detailOf(id)).flowRun).toMatchObject({
+      status: 'failed',
+      error: 'El paso "grabar" falló: La prueba no existe en la carpeta de pruebas: no/existe.yaml',
+    });
   });
 });

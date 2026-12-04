@@ -3,7 +3,6 @@ import {
   ACTIVE_FLOW_RUN_STATUSES,
   FILE_DELIVERY_TIMEOUT_SECONDS,
   FLOW_LIMITS,
-  FLOW_STEP_TYPE_LABELS,
   OVERSIZED_ARTIFACT_EVENT_KEY,
   REVIEW_QUESTION_ANSWERS,
   REVIEW_QUESTION_TIMEOUT_SECONDS,
@@ -20,6 +19,7 @@ import {
   isTerminalRunStatus,
   oversizedArtifactSchema,
   questionStepInputSchema,
+  recordingTestNameProblem,
   renderFlowText,
   reviewStepOutputSchema,
   selectFlowStepInputs,
@@ -51,7 +51,12 @@ import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
-import { createRun, requestCancel, type Transactional } from '../runs/service.js';
+import {
+  createRecordingRun,
+  createRun,
+  requestCancel,
+  type Transactional,
+} from '../runs/service.js';
 import type { DbOrTx } from '../skills/service.js';
 import { checkFlowDefinition, latestFlowVersion, summarizeFlowProblems } from './definitions.js';
 
@@ -613,6 +618,26 @@ function inputFilesProblem(input: FlowStepInputData): string | null {
   return null;
 }
 
+/** De los pasos en marcha, los que son una grabación todavía en cola (sin runner). */
+async function queuedRecordingRows(tx: DbOrTx, active: StepRow[]): Promise<Set<string>> {
+  const recordings = active.filter((row) => row.type === 'recording' && row.runId !== null);
+  if (recordings.length === 0) return new Set();
+  const queued = await tx
+    .select({ id: runs.id })
+    .from(runs)
+    .where(
+      and(
+        inArray(
+          runs.id,
+          recordings.map((row) => row.runId ?? ''),
+        ),
+        eq(runs.status, 'queued'),
+      ),
+    );
+  const ids = new Set(queued.map((run) => run.id));
+  return new Set(recordings.filter((row) => ids.has(row.runId ?? '')).map((row) => row.id));
+}
+
 /** Pide cancelar la ejecución de un paso. `true` si ya quedó cerrada (estaba en cola). */
 async function cancelStepRun(
   tx: Tx,
@@ -952,6 +977,84 @@ async function startAgentRun(tx: Tx, flowRun: FlowRunRow, step: AgentRun): Promi
   }
 }
 
+/**
+ * Un paso Grabación: una ejecución `recording` en cola, que toma un runner con cupo de grabación
+ * y corre en su host la prueba del branch base (regla 10). La prueba es un nombre fijo o el
+ * campo de una salida anterior; en los dos casos viaja como dato, y aquí solo se mira su forma.
+ */
+async function startRecordingRun(
+  tx: Tx,
+  flowRun: FlowRunRow,
+  step: Extract<FlowStep, { type: 'recording' }>,
+  outputs: ReadonlyMap<string, FlowOutputValue>,
+): Promise<void> {
+  let test: unknown = step.config.test;
+  let ref: string | null = null;
+  if (typeof step.config.test !== 'string') {
+    ref = `${step.config.test.step}.${step.config.test.field}`;
+    const source = outputs.get(step.config.test.step);
+    test =
+      source !== undefined && Object.hasOwn(source, step.config.test.field)
+        ? source[step.config.test.field]
+        : undefined;
+  }
+  const [row] = await tx
+    .insert(flowRunSteps)
+    .values({
+      flowRunId: flowRun.id,
+      stepKey: step.key,
+      type: step.type,
+      input: {
+        source: step.config.source,
+        ...(typeof test === 'string' ? { test } : {}),
+        ...(ref === null ? {} : { ref }),
+      },
+    })
+    .returning();
+  if (!row) throw new Error('no se pudo registrar el paso');
+  if (typeof test !== 'string') {
+    await closeStep(tx, row, 'failed', {
+      error:
+        test === undefined
+          ? `No hay prueba que grabar: "${ref ?? ''}" no tiene valor (ese paso no corrió o no dejó el campo)`
+          : `No hay prueba que grabar: "${ref ?? ''}" no es un texto`,
+    });
+    return;
+  }
+  const problem = recordingTestNameProblem(test);
+  if (problem !== null) {
+    // Un agente puede haber escrito cualquier cosa en ese campo: no se encola nada.
+    await closeStep(tx, row, 'failed', { error: `Nombre de prueba inválido: ${problem}` });
+    return;
+  }
+  if (step.config.source !== 'base') {
+    // `createFlowRun` ya lo rechaza; esto cubre una versión guardada antes de esa regla.
+    await closeStep(tx, row, 'failed', {
+      error: 'Grabar el branch del requerimiento todavía no se puede: solo el branch base',
+    });
+    return;
+  }
+  try {
+    const run = await createRecordingRun(tx, {
+      projectId: flowRun.projectId,
+      test,
+      origin: flowRun.origin,
+      requestedByUserId: flowRun.requestedByUserId,
+      flowRunStepId: row.id,
+    });
+    await tx.update(flowRunSteps).set({ runId: run.id }).where(eq(flowRunSteps.id, row.id));
+    await addEvent(tx, flowRun.id, 'step', {
+      step: step.key,
+      status: 'running',
+      runId: run.id,
+      test,
+    });
+  } catch (error) {
+    if (!(error instanceof HttpError)) throw error;
+    await closeStep(tx, row, 'failed', { error: error.message });
+  }
+}
+
 type ReviewStep = Extract<FlowStep, { type: 'review' }>;
 type AgentStep = Extract<FlowStep, { type: 'agent' }>;
 
@@ -1151,6 +1254,10 @@ async function advance(
       ) ?? (flowRun.status === 'cancelling' ? expired : undefined);
     const cancelled = rows.find((row) => row.status === 'cancelled');
     const onlyQuestions = active.length > 0 && active.every(isOpenQuestion);
+    // Una grabación en cola espera a que un runner con simulador quede libre.
+    const queuedRecordings = await queuedRecordingRows(tx, active);
+    const onlyQueuedRecordings =
+      active.length > 0 && active.every((row) => queuedRecordings.has(row.id));
 
     // 2. ¿Hay que cerrar el flujo? Solo se cierra cuando ya no queda ninguna ejecución viva.
     let closing: { to: FlowRunStatus; error: string | null; reason: string } | null = null;
@@ -1180,15 +1287,25 @@ async function advance(
       });
       continue;
     }
-    // El flujo deja de esperar respuestas en cuanto hay otra cosa que hacer. De la espera solo
-    // se sale hacia `running`, a cancelar o a vencer.
+    // El flujo deja de esperar (una respuesta o el simulador) en cuanto hay otra cosa que hacer.
+    // De la espera solo se sale hacia `running`, a cancelar o a vencer.
+    const stillWaiting =
+      flowRun.status === 'waiting_answer'
+        ? onlyQuestions
+        : flowRun.status === 'waiting_emulator'
+          ? onlyQueuedRecordings
+          : false;
     if (
-      flowRun.status === 'waiting_answer' &&
+      (flowRun.status === 'waiting_answer' || flowRun.status === 'waiting_emulator') &&
       closing?.to !== 'timed_out' &&
-      (closing !== null || !onlyQuestions)
+      (closing !== null || !stillWaiting)
     ) {
       flowRun = await transitionFlow(tx, flowRun, 'running', {
-        reason: closing?.reason ?? 'la pregunta se cerró',
+        reason:
+          closing?.reason ??
+          (flowRun.status === 'waiting_answer'
+            ? 'la pregunta se cerró'
+            : 'un runner tomó la grabación'),
       });
     }
     if (closing !== null) {
@@ -1394,15 +1511,8 @@ async function advance(
         await startQuestion(tx, flowRun, step, outputs, now);
         started = true;
       } else {
-        // `createFlowRun` ya los rechaza; esto cubre una versión guardada antes de esa regla.
-        const [row] = await tx
-          .insert(flowRunSteps)
-          .values({ flowRunId: flowRun.id, stepKey: step.key, type: step.type })
-          .returning();
-        if (!row) throw new Error('no se pudo registrar el paso');
-        await closeStep(tx, row, 'failed', {
-          error: `Los pasos de tipo ${FLOW_STEP_TYPE_LABELS[step.type]} todavía no se pueden ejecutar`,
-        });
+        // Grabación. Grabar no gasta tokens: no lo frena el tope de costo.
+        await startRecordingRun(tx, flowRun, step, outputs);
         started = true;
       }
     }
@@ -1411,6 +1521,10 @@ async function advance(
       // Lo único en marcha son preguntas abiertas: el flujo espera una respuesta.
       if (onlyQuestions && flowRun.status === 'running') {
         return transitionFlow(tx, flowRun, 'waiting_answer');
+      }
+      // Lo único pendiente son grabaciones en cola: el flujo espera al simulador.
+      if (onlyQueuedRecordings && flowRun.status === 'running') {
+        return transitionFlow(tx, flowRun, 'waiting_emulator');
       }
       return flowRun;
     }

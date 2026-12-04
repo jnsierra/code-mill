@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
-import { engineSchema, runOriginSchema, runnerDriverSchema, userRoleSchema } from './enums.js';
+import {
+  engineSchema,
+  runKindSchema,
+  runOriginSchema,
+  runnerDriverSchema,
+  userRoleSchema,
+} from './enums.js';
 import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
 import { flowDefinitionSchema } from './flows.js';
 import { runStatusSchema } from './run-status.js';
@@ -262,6 +268,8 @@ export const runnerSchema = z.object({
   driver: runnerDriverSchema,
   /** Ejecuciones simultáneas que acepta este runner. */
   capacity: z.number().int().min(1),
+  /** Grabaciones simultáneas: 1 si el host tiene el simulador, 0 si no graba. */
+  recordingCapacity: z.number().int().min(0).max(1),
   enabled: z.boolean(),
   lastHeartbeatAt: date.nullable(),
   createdAt: date,
@@ -273,8 +281,10 @@ export type Runner = z.infer<typeof runnerSchema>;
 
 export const runSchema = z.object({
   id,
-  agentId: id,
-  agentVersionId: id,
+  /** `agent` o `recording`. Una grabación no tiene agente: sus dos columnas van vacías. */
+  kind: runKindSchema,
+  agentId: id.nullable(),
+  agentVersionId: id.nullable(),
   projectId: id,
   origin: runOriginSchema,
   /** Lo que pidió el usuario. Viaja como dato al prompt; nunca se ejecuta en el host. */
@@ -301,6 +311,11 @@ export const runSchema = z.object({
   flowRunStepId: id.nullable(),
   /** Salida estructurada del paso, ya validada contra su esquema. */
   output: json.nullable(),
+  /**
+   * Prueba que graba una ejecución `recording`: ruta relativa a la carpeta de pruebas de la
+   * receta. Es un dato: el runner comprueba que sea un archivo de esa carpeta.
+   */
+  recordingTest: z.string().nullable(),
   createdAt: date,
   updatedAt: date,
   claimedAt: date.nullable(),

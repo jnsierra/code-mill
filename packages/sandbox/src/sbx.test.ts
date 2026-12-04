@@ -214,4 +214,70 @@ describe('spawnProcess', () => {
   it('rechaza si el programa no existe', async () => {
     await expect(spawnProcess('/no/existe/sbx', [])).rejects.toThrow(/ENOENT/);
   });
+
+  it('con un entorno explícito no hereda el del runner', async () => {
+    process.env.CM_PRUEBA_TOKEN = 'no-debe-llegar';
+    try {
+      const result = await spawnProcess('/usr/bin/env', [], {
+        env: { PATH: '/usr/bin:/bin', SOLO: 'esto' },
+        cwd: '/tmp',
+      });
+      expect(result.stdout).toContain('SOLO=esto');
+      expect(result.stdout).not.toContain('CM_PRUEBA_TOKEN');
+      const pwd = await spawnProcess('/bin/pwd', [], { cwd: '/' });
+      expect(pwd.stdout.trim()).toBe('/');
+    } finally {
+      delete process.env.CM_PRUEBA_TOKEN;
+    }
+  });
+
+  it('con grupo propio, cortar mata también a los hijos', async () => {
+    const controller = new AbortController();
+    let pid = '';
+    const running = spawnProcess('/bin/sh', ['-c', 'sleep 30 & echo $!; wait'], {
+      processGroup: true,
+      signal: controller.signal,
+      onStdout: (chunk) => {
+        pid += chunk;
+        controller.abort();
+      },
+    });
+    const result = await running;
+    expect(result.exitCode).toBe(137);
+    const child = Number(pid.trim());
+    expect(child).toBeGreaterThan(0);
+    // El `sleep` hijo tampoco sigue vivo.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(() => process.kill(child, 0)).toThrow();
+  });
+
+  it('con grupo propio, lo que el principal deja corriendo muere al terminar él', async () => {
+    let pid = '';
+    const result = await spawnProcess('/bin/sh', ['-c', 'sleep 30 & echo $!'], {
+      processGroup: true,
+      onStdout: (chunk) => {
+        pid += chunk;
+      },
+    });
+    expect(result.exitCode).toBe(0);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(() => process.kill(Number(pid.trim()), 0)).toThrow();
+  });
+
+  it('con gracia, pide terminar antes de matar: la limpieza del script corre', async () => {
+    const controller = new AbortController();
+    const result = await spawnProcess(
+      '/bin/sh',
+      ['-c', 'trap "echo limpieza; exit 5" TERM; echo listo; while true; do sleep 0.05; done'],
+      {
+        processGroup: true,
+        killGraceMs: 2000,
+        signal: controller.signal,
+        onStdout: (chunk) => {
+          if (chunk.includes('listo')) controller.abort();
+        },
+      },
+    );
+    expect(result.exitCode).toBe(5);
+  });
 });

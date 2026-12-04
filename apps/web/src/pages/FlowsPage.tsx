@@ -302,7 +302,10 @@ function FormatHelp() {
               de la prueba, o <span className="mono">step</span> y{' '}
               <span className="mono">field</span> de donde sale) y{' '}
               <span className="mono">source</span> (<span className="mono">base</span> o{' '}
-              <span className="mono">branch</span>).
+              <span className="mono">branch</span>). El nombre es relativo a la carpeta de pruebas
+              de la receta del runner (<span className="mono">movimientos/lista.yaml</span>); por
+              ahora solo se graba <span className="mono">base</span>. Deja el video y los
+              pantallazos como archivos del paso.
             </span>
           </li>
           <li>

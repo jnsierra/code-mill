@@ -153,6 +153,8 @@ export async function reportFinishedRuns(context: NotifierContext): Promise<numb
 
   let reported = 0;
   for (const run of pending) {
+    // Solo una ejecución suelta lleva hilo, y siempre es de un agente.
+    if (run.agentId === null) continue;
     const api = await context.apiFor(run.agentId);
     if (!api) continue; // sin tokens: se reintenta mientras dure la ventana
     // Se marca antes de publicar: si dos pasadas coinciden, solo una publica.

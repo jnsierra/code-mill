@@ -1,5 +1,6 @@
 import {
   RUNNER_HEARTBEAT_SECONDS,
+  runnerClaimRequestSchema,
   runnerEventsRequestSchema,
   runnerFinishRequestSchema,
   runnerHeartbeatRequestSchema,
@@ -62,8 +63,10 @@ export function registerRunnerProtocolRoutes(
   });
 
   app.post('/api/runner/claim', access, async (request) => {
-    // La capacidad vigente es la que el runner declaró al registrarse.
-    return { job: await claimRun(db, requireRunner(request)) };
+    // La capacidad vigente es la que el runner declaró al registrarse. El cuerpo dice qué tipos
+    // tiene libres; sin él, un runner anterior a la fase 20, solo ejecuciones de agente.
+    const body = runnerClaimRequestSchema.parse(request.body ?? {});
+    return { job: await claimRun(db, requireRunner(request), body.kinds) };
   });
 
   app.post('/api/runner/runs/:id/started', access, async (request) => {

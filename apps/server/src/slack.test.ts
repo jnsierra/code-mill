@@ -564,7 +564,7 @@ describe('dos agentes en un mismo hilo', () => {
     expect(all.map((run) => run.agentId).sort()).toEqual([agentId, otherAgentId].sort());
     expect(all.every((run) => run.status === 'queued')).toBe(true);
     // A cada uno le llega el pedido sin su propia mención; la del otro se conserva.
-    const instructions = Object.fromEntries(all.map((run) => [run.agentId, run.instruction]));
+    const instructions = Object.fromEntries(all.map((run) => [run.agentId ?? '', run.instruction]));
     expect(instructions[agentId]).toBe(`<@${FABRIC_BOT}> revisen el README`);
     expect(instructions[otherAgentId]).toBe(`<@${BOT}> revisen el README`);
   });
@@ -618,7 +618,9 @@ describe('dos agentes en un mismo hilo', () => {
       envelope(reply, { type: 'app_mention', text: `<@${FABRIC_BOT}> cancelar` }, 'Ev0FABRIC004'),
     );
     expect(onlyFabric.result).toBe('cancel_requested');
-    const status = Object.fromEntries((await threadRuns()).map((run) => [run.agentId, run.status]));
+    const status = Object.fromEntries(
+      (await threadRuns()).map((run) => [run.agentId ?? '', run.status]),
+    );
     expect(status[otherAgentId]).toBe('cancelled');
     expect(status[agentId]).toBe('queued');
   });

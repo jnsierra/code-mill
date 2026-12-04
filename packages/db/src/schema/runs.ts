@@ -20,7 +20,7 @@ import {
 import { users } from './admin.js';
 import { agentVersions, agents } from './agents.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
-import { repoAccessEnum, runOriginEnum, runStatusEnum } from './enums.js';
+import { repoAccessEnum, runKindEnum, runOriginEnum, runStatusEnum } from './enums.js';
 import { flowRunSteps } from './flow-runs.js';
 import { projects } from './projects.js';
 import { runners } from './runners.js';
@@ -33,11 +33,11 @@ export const runs = pgTable(
   'runs',
   {
     id: primaryId(),
-    agentId: uuid('agent_id')
-      .notNull()
-      .references(() => agents.id, { onDelete: 'restrict' }),
-    /** Versión exacta del agente con la que corre o corrió. */
-    agentVersionId: uuid('agent_version_id').notNull(),
+    /** `agent`: un agente en un sandbox. `recording`: un paso Grabación, en el host, sin agente. */
+    kind: runKindEnum('kind').notNull().default('agent'),
+    agentId: uuid('agent_id').references(() => agents.id, { onDelete: 'restrict' }),
+    /** Versión exacta del agente con la que corre o corrió. Vacía en una grabación. */
+    agentVersionId: uuid('agent_version_id'),
     projectId: uuid('project_id')
       .notNull()
       .references(() => projects.id, { onDelete: 'restrict' }),
@@ -77,6 +77,11 @@ export const runs = pgTable(
     }),
     /** Salida estructurada del paso, ya validada contra su esquema. */
     output: jsonb('output').$type<Record<string, unknown>>(),
+    /**
+     * Prueba que graba una ejecución `recording`, relativa a la carpeta de pruebas de la receta
+     * del runner. Es un dato: el runner la valida antes de ejecutar nada.
+     */
+    recordingTest: text('recording_test'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     claimedAt: timestamp('claimed_at', { withTimezone: true }),
@@ -116,10 +121,16 @@ export const runs = pgTable(
       'runs_flow_step_without_slack',
       sql`${t.flowRunStepId} is null or ${t.slackThreadTs} is null`,
     ),
+    // Regla 4 y regla 10: una ejecución de agente lleva su versión exacta; una grabación no
+    // tiene agente, nombra su prueba, solo lee el branch base y siempre es un paso de un flujo.
+    check(
+      'runs_kind_shape',
+      sql`(${t.kind} = 'agent' and ${t.agentId} is not null and ${t.agentVersionId} is not null and ${t.recordingTest} is null) or (${t.kind} = 'recording' and ${t.agentId} is null and ${t.agentVersionId} is null and ${t.recordingTest} is not null and ${t.repoAccess} = 'read' and ${t.workBranch} is null and ${t.flowRunStepId} is not null)`,
+    ),
     check('runs_cost_not_negative', sql`${t.costUsd} is null or ${t.costUsd} >= 0`),
     // Reclamo de la cola: la más antigua en espera.
     index('runs_queue_idx')
-      .on(t.createdAt)
+      .on(t.kind, t.createdAt)
       .where(sql`${t.status} = 'queued'`),
     // Conteo de activas para la concurrencia global y por runner.
     index('runs_active_idx')

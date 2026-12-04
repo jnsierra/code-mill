@@ -3,6 +3,7 @@ import { runSchema, secretSchema, userSchema } from './entities.js';
 
 const run = {
   id: '0b2f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f11',
+  kind: 'agent',
   agentId: '0b2f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f12',
   agentVersionId: '0b2f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f13',
   projectId: '0b2f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f14',
@@ -23,6 +24,7 @@ const run = {
   costUsd: null,
   flowRunStepId: null,
   output: null,
+  recordingTest: null,
   createdAt: '2026-12-03T16:00:00.000Z',
   updatedAt: '2026-12-03T16:00:00.000Z',
   claimedAt: null,

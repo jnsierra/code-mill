@@ -1,10 +1,23 @@
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { FakeSandboxDriver, SbxDriver } from '@code-mill/sandbox';
-import { loadRunnerConfig } from './config.js';
-import { HttpControlPlane } from './control-plane.js';
+import { FakeSandboxDriver, SbxDriver, spawnProcess } from '@code-mill/sandbox';
+import { loadRunnerConfig, type RunnerConfig } from './config.js';
+import { HttpControlPlane, type ControlPlane } from './control-plane.js';
 import { fakeEngineScript } from './fake-engine.js';
+import { FakeRecordingHost, fakeRecipe } from './recording/fake.js';
+import { HostRecordingHost, type RecordingHost } from './recording/host.js';
+import {
+  loadRecordingRecipes,
+  type RecordingRecipe,
+  type RecordingRecipes,
+} from './recording/recipe.js';
+import {
+  cleanupRecordingLeftovers,
+  recordingBaseEnv,
+  runRecording,
+} from './recording/recording.js';
 import { NoRepo, RepoMirror } from './repo-mirror.js';
-import { Runner } from './runner.js';
+import { Runner, type Recorder } from './runner.js';
 
 const config = loadRunnerConfig();
 const log = (message: string) => {
@@ -15,8 +28,82 @@ const reposDir = join(config.workDir, 'repos');
 const mirror = new RepoMirror(reposDir, undefined, log);
 // Solo con el driver `fake`: ahí deja el motor simulado lo que un agente dejaría en su sandbox.
 const fakeSandboxesDir = join(config.workDir, 'fake-sandboxes');
+const controlPlane = new HttpControlPlane(config.baseUrl, config.token);
+
+/**
+ * Grabaciones: con `sbx`, el host real con las recetas del archivo; con `fake`, todo simulado.
+ * Falla al arrancar si falta algo, en vez de aceptar grabaciones que no puede hacer.
+ */
+async function buildRecorder(
+  settings: RunnerConfig,
+  cp: ControlPlane,
+): Promise<Recorder | undefined> {
+  if (!settings.recording.enabled) return undefined;
+  const rootDir = join(settings.workDir, 'recording');
+  const baseEnv = recordingBaseEnv();
+  let host: RecordingHost;
+  let recipes: RecordingRecipes = {};
+  let fallbackRecipe: RecordingRecipe | undefined;
+  if (settings.driver === 'fake') {
+    host = new FakeRecordingHost({ delayMs: Math.min(500, settings.fakeSeconds * 100) });
+    // Credenciales de mentira, para que el recorrido sea el de verdad.
+    const credentials = join(rootDir, 'credenciales-falsas.env');
+    await mkdir(rootDir, { recursive: true });
+    await writeFile(credentials, 'E2E_USER=usuario-falso@example.com\n');
+    fallbackRecipe = fakeRecipe(credentials);
+    if (settings.recording.recipesFile !== null) {
+      recipes = await loadRecordingRecipes(settings.recording.recipesFile);
+    }
+  } else {
+    if (process.platform !== 'darwin') throw new Error('grabar necesita macOS (simulador de iOS)');
+    if (settings.recording.recipesFile === null) {
+      throw new Error('RUNNER_RECORDING=1 necesita RUNNER_RECORDING_RECIPES');
+    }
+    recipes = await loadRecordingRecipes(settings.recording.recipesFile);
+    for (const [program, args] of [
+      [settings.recording.ffmpeg, ['-version']],
+      [settings.recording.ffprobe, ['-version']],
+      ['xcrun', ['simctl', 'help']],
+    ] as const) {
+      const found = await spawnProcess(program, [...args], { timeoutMs: 30_000 }).catch(() => null);
+      if (found?.exitCode !== 0) throw new Error(`grabar necesita ${program} en el PATH`);
+    }
+    host = new HostRecordingHost(mirror);
+  }
+  log(
+    `grabaciones: activas (${Object.keys(recipes).length} recetas${
+      fallbackRecipe === undefined ? '' : ', simuladas'
+    })`,
+  );
+  return {
+    capacity: 1,
+    start: (job) =>
+      runRecording(job, {
+        controlPlane: cp,
+        host,
+        recipes,
+        ...(fallbackRecipe === undefined ? {} : { fallbackRecipe }),
+        rootDir,
+        baseEnv,
+        ffmpeg: settings.recording.ffmpeg,
+        ffprobe: settings.recording.ffprobe,
+        log,
+      }),
+    cleanup: () => cleanupRecordingLeftovers(host, rootDir, recipes, baseEnv, log),
+  };
+}
+
+let recorder: Recorder | undefined;
+try {
+  recorder = await buildRecorder(config, controlPlane);
+} catch (error) {
+  log(`no se pudo preparar la grabación: ${(error as Error).message}`);
+  process.exit(1);
+}
+
 const runner = new Runner({
-  controlPlane: new HttpControlPlane(config.baseUrl, config.token),
+  controlPlane,
+  ...(recorder === undefined ? {} : { recorder }),
   ...(config.driver === 'sbx'
     ? { driver: new SbxDriver(), repos: mirror }
     : {

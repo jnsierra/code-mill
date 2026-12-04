@@ -126,10 +126,13 @@ export function RunsTable(props: {
             <tr key={run.id} className="row-link">
               <td>
                 <Link className="stretched" to={`/ejecuciones/${run.id}`}>
-                  {run.agentName}
+                  {run.kind === 'recording' ? 'Grabación' : run.agentName}
                 </Link>
                 <span className="cell-sub">
-                  {run.id.slice(0, 8)} · v{run.agentVersion}
+                  {run.id.slice(0, 8)}
+                  {run.kind === 'recording'
+                    ? ` · ${run.recordingTest ?? ''}`
+                    : ` · v${String(run.agentVersion)}`}
                   {run.flowRunId !== null && ' · paso de un flujo'}
                 </span>
               </td>
@@ -539,13 +542,14 @@ function RunDetail({ id }: { id: string }) {
         <StatusBadge status={run.status} large />
         <div>
           <h1>
-            {run.agentName} <span>en</span> {run.projectName}
+            {run.kind === 'recording' ? 'Grabación' : run.agentName} <span>en</span>{' '}
+            {run.projectName}
           </h1>
           <span className="cell-sub">{run.id}</span>
         </div>
         {canOperate && (
           <div className="toolbar">
-            {finished && (
+            {finished && run.kind === 'agent' && (
               <button
                 type="button"
                 className="button"
@@ -709,16 +713,23 @@ function RunDetail({ id }: { id: string }) {
             )}
           </section>
           <section className="card">
-            <h2>Versiones usadas</h2>
+            <h2>{run.kind === 'recording' ? 'Qué se grabó' : 'Versiones usadas'}</h2>
             <dl className="pairs">
-              <div>
-                <dt>Agente</dt>
-                <dd>
-                  <Link className="mono" to={`/agentes/${run.agentId}`}>
-                    {run.agentName} v{run.agentVersion}
-                  </Link>
-                </dd>
-              </div>
+              {run.kind === 'recording' ? (
+                <div>
+                  <dt>Prueba</dt>
+                  <dd className="mono">{run.recordingTest} · branch base, en el host del runner</dd>
+                </div>
+              ) : (
+                <div>
+                  <dt>Agente</dt>
+                  <dd>
+                    <Link className="mono" to={`/agentes/${run.agentId ?? ''}`}>
+                      {run.agentName} v{run.agentVersion}
+                    </Link>
+                  </dd>
+                </div>
+              )}
               {skills.map((skill) => (
                 <div key={skill.name}>
                   <dt>Skill</dt>
@@ -727,19 +738,21 @@ function RunDetail({ id }: { id: string }) {
                   </dd>
                 </div>
               ))}
-              {skills.length === 0 && (
+              {skills.length === 0 && run.kind === 'agent' && (
                 <div>
                   <dt>Skills</dt>
                   <dd className="muted">ninguna</dd>
                 </div>
               )}
               <hr />
-              <div>
-                <dt>Motor</dt>
-                <dd className="mono">
-                  {run.engine} · {run.model}
-                </dd>
-              </div>
+              {run.kind === 'agent' && (
+                <div>
+                  <dt>Motor</dt>
+                  <dd className="mono">
+                    {run.engine} · {run.model}
+                  </dd>
+                </div>
+              )}
               <div>
                 <dt>Proyecto</dt>
                 <dd className="mono">{run.projectName}</dd>

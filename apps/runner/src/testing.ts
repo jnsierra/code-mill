@@ -1,9 +1,18 @@
-import type { RunnerEvent, RunnerFinishRequest, RunnerJob } from '@code-mill/core';
+import type {
+  AnyRunnerJob,
+  RunKind,
+  RunnerEvent,
+  RunnerFinishRequest,
+  RunnerRegistration,
+} from '@code-mill/core';
 import { ControlPlaneError, RunNotOwnedError, type ControlPlane } from './control-plane.js';
 
 /** Plano de control en memoria: guarda lo que el runner le informa. */
 export class FakeControlPlane implements ControlPlane {
-  queue: RunnerJob[] = [];
+  queue: AnyRunnerJob[] = [];
+  /** Tipos que pidió el runner en cada reclamo. */
+  claims: RunKind[][] = [];
+  registeredWith: RunnerRegistration | null = null;
   events = new Map<string, RunnerEvent[]>();
   finished = new Map<string, RunnerFinishRequest>();
   released: string[] = [];
@@ -16,8 +25,9 @@ export class FakeControlPlane implements ControlPlane {
   failEventsTimes = 0;
   revoked = false;
 
-  register() {
+  register(info: RunnerRegistration) {
     this.registrations += 1;
+    this.registeredWith = info;
     return Promise.resolve({ name: 'runner-prueba', heartbeatSeconds: 5 });
   }
   heartbeat(activeRunIds: string[]) {
@@ -25,8 +35,12 @@ export class FakeControlPlane implements ControlPlane {
     this.heartbeats.push(activeRunIds);
     return Promise.resolve(this.stopOrders.filter((id) => activeRunIds.includes(id)));
   }
-  claim() {
-    return Promise.resolve(this.queue.shift() ?? null);
+  claim(kinds: readonly RunKind[] = ['agent']) {
+    this.claims.push([...kinds]);
+    const index = this.queue.findIndex((job) => kinds.includes(job.kind ?? 'agent'));
+    if (index < 0) return Promise.resolve(null);
+    const [job] = this.queue.splice(index, 1);
+    return Promise.resolve(job ?? null);
   }
   started(runId: string) {
     this.assertOwned(runId);

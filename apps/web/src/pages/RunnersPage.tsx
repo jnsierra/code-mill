@@ -190,6 +190,9 @@ function RunnersTable(props: {
                   <td>{runner.lastHeartbeatAt ? runner.driver : '—'}</td>
                   <td>
                     {runner.activeRuns} de {runner.capacity}
+                    {runner.recordingCapacity > 0 && (
+                      <span className="cell-sub">graba (simulador)</span>
+                    )}
                   </td>
                   {props.canEdit && (
                     <td className="actions">

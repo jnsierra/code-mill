@@ -49,7 +49,7 @@ TypeScript se queda en 6.0.x: `typescript-eslint` todavía no soporta la 7. `pnp
 
 ## Reglas que el código debe respetar
 
-Las reglas 1 a 9 rigen hoy, y desde la fase 12 también la 11 (push). Las 10 y 12 y los añadidos de la 0.1 a las anteriores están en la sección "Reglas" de `docs/arquitectura.md`; cada uno entra en vigor con la fase que lo implementa. Si una fase choca con una regla, no la relajes en silencio: dilo y propón cómo queda.
+Las reglas 1 a 9 rigen hoy, desde la fase 12 también la 11 (push) y desde la fase 20 la 10 para el branch base. La 12 y los añadidos de la 0.1 a las anteriores están en la sección "Reglas" de `docs/arquitectura.md`; cada uno entra en vigor con la fase que lo implementa. Si una fase choca con una regla, no la relajes en silencio: dilo y propón cómo queda.
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
@@ -60,6 +60,7 @@ Las reglas 1 a 9 rigen hoy, y desde la fase 12 también la 11 (push). Las 10 y 1
 7. Los eventos de Slack se deduplican por `event_id` y se responde en el hilo de origen.
 8. Toda acción administrativa del panel queda en el registro de auditoría.
 9. Los motores corren con permisos omitidos (`--dangerously-skip-permissions` y equivalente en Codex) únicamente dentro del sandbox, nunca en el host.
+10. En el host solo corre código del repo durante un paso Grabación y en un runner con cupo de grabación: del branch base, lo que la receta necesite. Del plano de control solo llega el nombre de la prueba, que el runner valida.
 11. Solo el runner hace push, solo al branch `code-mill/…` de la ejecución, sin forzar y pasando las dos barreras. Nunca al branch base ni a los prohibidos. Las credenciales de git viven solo en el host del runner.
 
 ## Comandos
@@ -248,6 +249,12 @@ Los archivos de un paso son los artefactos de su ejecución. Un paso con `inputs
 Una Entrega de archivos es la única Entrega que espera: con hilo queda en `running` sin ejecución, con `waiting_until`, hasta que `reportFileDeliveries` (`slack/notifier.ts`) sube los archivos en un solo mensaje y la cierra con `finishFileDelivery`; un rechazo de Slack (`SlackRejectedError`) la deja `failed`, y un error pasajero se reintenta hasta que el motor la vence. Sin hilo termina en el acto. Como una pregunta, se cierra con una actualización condicional: no la cierres con `closeStep`. Una fila `running` sin ejecución es una pregunta o una entrega de archivos; mira el `type`. Slack publica el mensaje de archivos un momento después de aceptar la subida: `uploadFiles` (`bolt.ts`) espera a verlo en el hilo con `waitForFilesInThread` (`slack/upload-wait.ts`), para que el final del flujo no salga antes.
 
 Con `RUNNER_DRIVER=fake` el motor simulado deja una `salida.json` de ejemplo (el primer valor de cada enumerado), así que un flujo se puede recorrer en el panel sin gastar tokens.
+
+## Grabación
+
+Un paso Grabación es una ejecución `runs.kind = 'recording'`, sin agente (`agent_id` nulo), con su prueba en `runs.recording_test`; la crea `createRecordingRun` (`runs/service.ts`), nunca `createRun`. Solo la toma un runner que declaró `recordingCapacity` y la pide en `kinds` al reclamar; no cuenta para el tope de sandboxes. Mientras todo lo vivo de un flujo son grabaciones en cola, el flujo está en `waiting_emulator`. Fase 20: solo `source: 'base'`.
+
+En el runner vive en `apps/runner/src/recording/`: la receta es un archivo del host (`RUNNER_RECORDING_RECIPES`, `recipe.ts`), no un dato de la base; el nombre de la prueba se valida en `test-file.ts` antes de ejecutar nada; el branch base lo saca `RepoMirror.checkoutBase`; los programas los corre `RecordingHost` con `spawnProcess` en grupo propio y con el entorno de `recordingBaseEnv`, nunca con el del runner (lleva su token). Toda grabación, termine como termine, detiene sus procesos, cierra la app y borra su carpeta antes de informar el final. Los valores del archivo de credenciales no salen en eventos ni artefactos; el video del ingreso (`excludeVideos`) no se sube nunca. Guía: `docs/grabacion.md`. Las pruebas usan `FakeRecordingHost`; con `RUNNER_DRIVER=fake` y `RUNNER_RECORDING=1` la grabación se simula.
 
 ## Ejecuciones en el panel
 

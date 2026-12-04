@@ -24,6 +24,16 @@ const envSchema = z.object({
   RUNNER_FAKE_SECONDS: z.coerce.number().min(0).max(3600).default(3),
   /** Solo con el driver `fake`: `1` para que cada ejecución simulada deje una imagen y un documento. */
   RUNNER_FAKE_ARTIFACTS: z.enum(['0', '1']).default('0'),
+  /**
+   * `1`: este host graba (fase 20). Necesita el simulador de iOS, Maestro, `ffmpeg` y el
+   * archivo de recetas. Con el driver `fake`, la grabación también se simula.
+   */
+  RUNNER_RECORDING: z.enum(['0', '1']).default('0'),
+  /** Archivo de recetas de grabación (JSON). Obligatorio con `RUNNER_RECORDING=1` y `sbx`. */
+  RUNNER_RECORDING_RECIPES: z.string().min(1).optional(),
+  /** Programas para recortar, recomprimir y sacar pantallazos del video. */
+  RUNNER_FFMPEG: z.string().min(1).default('ffmpeg'),
+  RUNNER_FFPROBE: z.string().min(1).default('ffprobe'),
 });
 
 export interface RunnerConfig {
@@ -36,6 +46,12 @@ export interface RunnerConfig {
   pollMs: number;
   fakeSeconds: number;
   fakeArtifacts: boolean;
+  recording: {
+    enabled: boolean;
+    recipesFile: string | null;
+    ffmpeg: string;
+    ffprobe: string;
+  };
 }
 
 export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerConfig {
@@ -57,5 +73,14 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
     pollMs: parsed.data.RUNNER_POLL_SECONDS * 1000,
     fakeSeconds: parsed.data.RUNNER_FAKE_SECONDS,
     fakeArtifacts: parsed.data.RUNNER_FAKE_ARTIFACTS === '1',
+    recording: {
+      enabled: parsed.data.RUNNER_RECORDING === '1',
+      recipesFile:
+        parsed.data.RUNNER_RECORDING_RECIPES === undefined
+          ? null
+          : resolve(parsed.data.RUNNER_RECORDING_RECIPES),
+      ffmpeg: parsed.data.RUNNER_FFMPEG,
+      ffprobe: parsed.data.RUNNER_FFPROBE,
+    },
   };
 }

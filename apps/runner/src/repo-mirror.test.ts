@@ -262,6 +262,52 @@ describe('RepoMirror: con git de verdad', () => {
     expect(order).toEqual(['a entra', 'a sale', 'b entra', 'b sale']);
   });
 
+  it('checkoutBase deja el branch base al día en una carpeta aparte, sin hooks ni remoto', async () => {
+    const mirror = localMirror();
+    await mirror.use(local(), () => Promise.resolve());
+    // El origen avanza; el espejo todavía no lo sabe.
+    await writeFile(join(origin, 'README.md'), 'dos\n');
+    git(origin, 'commit', '--quiet', '-am', 'dos');
+    const head = git(origin, 'rev-parse', 'HEAD').trim();
+
+    const target = join(root, 'grabacion', 'repo');
+    const sha = await mirror.checkoutBase(
+      { ...project, repoUrl: LOCAL_URL },
+      target,
+      new AbortController().signal,
+    );
+    expect(sha).toBe(head);
+    expect(await readFile(join(target, 'README.md'), 'utf8')).toBe('dos\n');
+    expect(git(target, 'rev-parse', 'HEAD').trim()).toBe(head);
+    // Sin branch: el commit suelto. Y el remoto es el espejo, no el origen.
+    expect(git(target, 'rev-parse', '--abbrev-ref', 'HEAD').trim()).toBe('HEAD');
+    expect(git(target, 'remote', 'get-url', 'origin').trim()).toBe(
+      mirror.dirFor({ ...project, repoUrl: LOCAL_URL }),
+    );
+    // Ningún hook del repo corre en el host al sacar los archivos.
+    expect(mirror.calls.at(-1)).toEqual(
+      expect.arrayContaining(['-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', head]),
+    );
+    // Borrar la carpeta no toca el espejo.
+    await rm(join(root, 'grabacion'), { recursive: true, force: true });
+    await mirror.use(local(), (dir) => readFile(join(dir, 'README.md'), 'utf8'));
+  });
+
+  it('checkoutBase no acepta una carpeta relativa ni un branch base que parece opción', async () => {
+    const mirror = localMirror();
+    await expect(
+      mirror.checkoutBase({ ...project, repoUrl: LOCAL_URL }, 'relativa', never),
+    ).rejects.toThrow(/inválida/);
+    await expect(
+      mirror.checkoutBase(
+        { ...project, repoUrl: LOCAL_URL, defaultBranch: '--orphan' },
+        join(root, 'x'),
+        never,
+      ),
+    ).rejects.toThrow();
+    expect(mirror.calls).toEqual([]);
+  });
+
   it('si una falla, la siguiente del mismo proyecto corre igual', async () => {
     const mirror = localMirror();
     await expect(mirror.use(local(), () => Promise.reject(new Error('falló')))).rejects.toThrow(

@@ -23,6 +23,7 @@ import {
   type FlowDefinition,
   type FlowProblemCode,
   type FlowValidationContext,
+  recordingTestNameProblem,
 } from './flows.js';
 import { escapeSlackText } from './slack.js';
 
@@ -196,10 +197,43 @@ describe('definición de un flujo', () => {
     });
 
     expect(problemsOf(recording('login/entrar.yaml'))).toEqual([]);
-    for (const test of ['../fuera.yaml', 'a/../../b.yaml', '-rf', '/abs.yaml', 'a b.yaml', '']) {
+    for (const test of [
+      '../fuera.yaml',
+      'a/../../b.yaml',
+      '-rf',
+      '/abs.yaml',
+      'a b.yaml',
+      '',
+      'a//b.yaml',
+      'a/./b.yaml',
+      'a/-x.yaml',
+      'carpeta/',
+    ]) {
       expect(problemsOf(recording(test)), test).toContainEqual(
         expect.objectContaining({ code: 'structure', step: 'grabar' }),
       );
+    }
+  });
+});
+
+describe('recordingTestNameProblem', () => {
+  it('acepta rutas relativas sencillas y rechaza lo que podría salir de la carpeta', () => {
+    for (const ok of ['entrar.yaml', 'auth/entrar.yaml', 'a_b/c-d.e.yaml']) {
+      expect(recordingTestNameProblem(ok), ok).toBeNull();
+    }
+    for (const bad of [
+      '../x.yaml',
+      'a/../x',
+      './x',
+      'a/./x',
+      '/x',
+      'a//x',
+      'a/',
+      '-x',
+      'a/-x',
+      'a b',
+    ]) {
+      expect(recordingTestNameProblem(bad), bad).not.toBeNull();
     }
   });
 });
@@ -803,13 +837,24 @@ describe('lo que necesita el motor', () => {
     expect(reach.get('clasificar')?.has('clasificar')).toBe(false);
   });
 
-  it('flowExecutionProblems nombra los pasos que el motor todavía no ejecuta', () => {
-    const problems = flowExecutionProblems(definitionOf(complete()));
-    // Solo la Grabación sigue sin poder ejecutarse: la Entrega de archivos ya corre.
+  it('flowExecutionProblems nombra lo que el motor todavía no ejecuta', () => {
+    // Desde la fase 20 la Grabación del branch base corre: el flujo completo ya no tiene nada.
+    expect(flowExecutionProblems(definitionOf(complete()))).toEqual([]);
+    // La del branch del requerimiento llega con la fase 21.
+    const fromBranch = definitionOf({
+      steps: [
+        {
+          key: 'grabar',
+          type: 'recording',
+          config: { test: 'login/entrar.yaml', source: 'branch' },
+        },
+      ],
+    });
+    const problems = flowExecutionProblems(fromBranch);
     expect(problems).toEqual([
-      expect.objectContaining({ code: 'not_runnable', step: 'grabar', field: 'type' }),
+      expect.objectContaining({ code: 'not_runnable', step: 'grabar', field: 'config.source' }),
     ]);
-    expect(describeFlowProblem(problems[0] as never)).toMatch(/todavía no se pueden ejecutar/);
+    expect(describeFlowProblem(problems[0] as never)).toMatch(/branch base/);
 
     const withFiles = definitionOf({
       steps: [

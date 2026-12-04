@@ -3,10 +3,11 @@ import {
   runnerHeartbeatResponseSchema,
   runnerRegisterResponseSchema,
   runnerRunStateSchema,
+  type AnyRunnerJob,
+  type RunKind,
   type RunStatus,
   type RunnerEvent,
   type RunnerFinishRequest,
-  type RunnerJob,
   type RunnerRegistration,
 } from '@code-mill/core';
 import { z } from 'zod';
@@ -22,7 +23,8 @@ export interface ControlPlane {
   register(info: RunnerRegistration): Promise<{ name: string; heartbeatSeconds: number }>;
   /** Devuelve las ejecuciones que hay que detener. */
   heartbeat(activeRunIds: string[]): Promise<string[]>;
-  claim(): Promise<RunnerJob | null>;
+  /** Pide trabajo de los tipos que el runner tiene libres. */
+  claim(kinds?: readonly RunKind[]): Promise<AnyRunnerJob | null>;
   started(runId: string): Promise<RunState>;
   sendEvents(runId: string, firstIndex: number, events: RunnerEvent[]): Promise<RunState>;
   uploadArtifact(runId: string, name: string, content: Buffer): Promise<void>;
@@ -73,8 +75,8 @@ export class HttpControlPlane implements ControlPlane {
     return runnerHeartbeatResponseSchema.parse(body).stop;
   }
 
-  async claim() {
-    return runnerClaimResponseSchema.parse(await this.post('/api/runner/claim', {})).job;
+  async claim(kinds: readonly RunKind[] = ['agent']) {
+    return runnerClaimResponseSchema.parse(await this.post('/api/runner/claim', { kinds })).job;
   }
 
   async started(runId: string) {

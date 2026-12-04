@@ -516,6 +516,8 @@ describe('App', () => {
     const now = new Date();
     const run = {
       id,
+      kind: 'agent',
+      recordingTest: null,
       status: 'succeeded',
       origin: 'panel',
       instruction: 'Cambia el README',
@@ -550,6 +552,30 @@ describe('App', () => {
       expect(html).toContain('Escribe en un branch');
       expect(html).toMatch(/<input type="checkbox"/);
       expect(render('/ejecuciones/nueva', session('lector'))).not.toContain('Escribe en un branch');
+    });
+
+    it('una grabación se muestra sin agente ni motor, con su prueba, y no se relanza sola', () => {
+      const html = render(`/ejecuciones/${id}`, session('operador'), undefined, [
+        detail({
+          kind: 'recording',
+          recordingTest: 'movimientos/lista.yaml',
+          agentId: null,
+          agentName: null,
+          agentVersion: null,
+          engine: null,
+          model: null,
+          repoAccess: 'read',
+          workBranch: null,
+        }),
+      ]);
+      expect(html).toContain('Grabación');
+      expect(html).toContain('movimientos/lista.yaml');
+      expect(html).toContain('Qué se grabó');
+      expect(html).not.toContain('Relanzar');
+      expect(html).not.toContain('Motor');
+      expect(render(`/ejecuciones/${id}`, session('operador'), undefined, [detail()])).toContain(
+        'Relanzar',
+      );
     });
 
     it('el detalle muestra el branch con su botón de copiar', () => {
@@ -1350,6 +1376,8 @@ describe('App', () => {
     it('la ejecución de un paso enlaza a su flujo y muestra su salida', () => {
       const run = {
         id: runId,
+        kind: 'agent',
+        recordingTest: null,
         status: 'succeeded',
         origin: 'panel',
         instruction: 'Pedido original de la persona:',

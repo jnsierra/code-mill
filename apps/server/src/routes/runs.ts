@@ -35,6 +35,7 @@ const {
 
 const summaryColumns = {
   id: runs.id,
+  kind: runs.kind,
   status: runs.status,
   origin: runs.origin,
   instruction: runs.instruction,
@@ -43,6 +44,7 @@ const summaryColumns = {
   agentVersion: agentVersions.version,
   engine: agentVersions.engine,
   model: agentVersions.model,
+  recordingTest: runs.recordingTest,
   projectId: runs.projectId,
   projectName: projects.name,
   repoAccess: runs.repoAccess,
@@ -65,22 +67,25 @@ export async function selectRuns(
   limit: number,
   order: 'newest' | 'oldest' = 'newest',
 ): Promise<RunSummary[]> {
-  return db
-    .select(summaryColumns)
-    .from(runs)
-    .innerJoin(agents, eq(agents.id, runs.agentId))
-    .innerJoin(agentVersions, eq(agentVersions.id, runs.agentVersionId))
-    .innerJoin(projects, eq(projects.id, runs.projectId))
-    .leftJoin(runners, eq(runners.id, runs.runnerId))
-    .leftJoin(flowRunSteps, eq(flowRunSteps.id, runs.flowRunStepId))
-    .leftJoin(users, eq(users.id, runs.requestedByUserId))
-    .where(where)
-    .orderBy(
-      ...(order === 'newest'
-        ? [desc(runs.createdAt), desc(runs.id)]
-        : [asc(runs.createdAt), asc(runs.id)]),
-    )
-    .limit(limit);
+  return (
+    db
+      .select(summaryColumns)
+      .from(runs)
+      // Una grabación no tiene agente: sus columnas salen vacías.
+      .leftJoin(agents, eq(agents.id, runs.agentId))
+      .leftJoin(agentVersions, eq(agentVersions.id, runs.agentVersionId))
+      .innerJoin(projects, eq(projects.id, runs.projectId))
+      .leftJoin(runners, eq(runners.id, runs.runnerId))
+      .leftJoin(flowRunSteps, eq(flowRunSteps.id, runs.flowRunStepId))
+      .leftJoin(users, eq(users.id, runs.requestedByUserId))
+      .where(where)
+      .orderBy(
+        ...(order === 'newest'
+          ? [desc(runs.createdAt), desc(runs.id)]
+          : [asc(runs.createdAt), asc(runs.id)]),
+      )
+      .limit(limit)
+  );
 }
 
 export async function loadRunSummary(db: DbOrTx, id: string): Promise<RunSummary> {
@@ -138,6 +143,10 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
     const { id } = idParamsSchema.parse(request.params);
     const [original] = await db.select().from(runs).where(eq(runs.id, id));
     if (!original) throw new HttpError(404, 'not_found', 'La ejecución no existe');
+    if (original.agentId === null) {
+      // Una grabación es un paso de un flujo: se repite relanzando el flujo.
+      throw new HttpError(409, 'conflict', 'Una grabación no se relanza sola: relanza su flujo');
+    }
     const run = await createRun(db, {
       agentId: original.agentId,
       projectId: original.projectId,

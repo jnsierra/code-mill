@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_SETTINGS,
   MAX_RUN_ATTEMPTS,
+  RECORDING_LIMITS,
   RUNNER_LOST_AFTER_SECONDS,
   SANDBOX_OUTPUT_FILE,
   assertRunTransition,
@@ -13,13 +14,17 @@ import {
   shortIdOf,
   workBranchName,
   workBranchProblem,
+  recordingTestNameProblem,
+  type AnyRunnerJob,
   type RepoAccess,
   type Run,
+  type RunKind,
   type RunOrigin,
   type RunStatus,
   type RunnerEvent,
   type RunnerFinishRequest,
   type RunnerJob,
+  type RunnerRecordingJob,
   type RunnerRegistration,
   type Settings,
 } from '@code-mill/core';
@@ -297,6 +302,64 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
   });
 }
 
+export interface NewRecordingRun {
+  projectId: string;
+  /** Ruta de la prueba, relativa a la carpeta de pruebas de la receta del runner. */
+  test: string;
+  origin: RunOrigin;
+  requestedByUserId: string | null;
+  /** Paso Grabación al que pertenece. Una grabación solo existe como paso de un flujo. */
+  flowRunStepId: string;
+}
+
+/**
+ * Crea en cola la ejecución de un paso Grabación. No tiene agente: la toma un runner con cupo de
+ * grabación, que corre en su host la prueba indicada del branch base, según la receta del
+ * proyecto. El nombre de la prueba es un dato (regla 1): aquí se comprueba su forma y el runner
+ * comprueba que sea un archivo de la carpeta de pruebas.
+ */
+export async function createRecordingRun(db: Transactional, input: NewRecordingRun): Promise<Run> {
+  const problem = recordingTestNameProblem(input.test);
+  if (problem !== null) {
+    throw new HttpError(400, 'invalid_request', `Nombre de prueba inválido: ${problem}`);
+  }
+  return db.transaction(async (tx) => {
+    const [project] = await tx.select().from(projects).where(eq(projects.id, input.projectId));
+    if (!project) throw new HttpError(400, 'invalid_request', 'El proyecto no existe');
+    if (!project.active) {
+      throw new HttpError(409, 'conflict', `El proyecto ${project.name} está inactivo`);
+    }
+    const [run] = await tx
+      .insert(runs)
+      .values({
+        kind: 'recording',
+        projectId: project.id,
+        origin: input.origin,
+        instruction: `Grabación de la prueba ${input.test}`,
+        recordingTest: input.test,
+        requestedByUserId: input.requestedByUserId,
+        flowRunStepId: input.flowRunStepId,
+      })
+      .returning();
+    if (!run) throw new Error('no se pudo crear la grabación');
+    await appendEvents(tx, run.id, [{ type: 'status', payload: { status: 'queued' } }]);
+    await recordAudit(tx, {
+      actorUserId: input.requestedByUserId,
+      action: 'run.create',
+      entityType: 'run',
+      entityId: run.id,
+      details: {
+        kind: 'recording',
+        test: input.test,
+        project: project.name,
+        origin: input.origin,
+        flowRunStep: input.flowRunStepId,
+      },
+    });
+    return run;
+  });
+}
+
 /** Pide cancelar. En cola se cancela ya; con runner, queda en `cancelling` hasta que él confirme. */
 export async function requestCancel(
   db: Transactional,
@@ -325,7 +388,36 @@ export async function requestCancel(
 
 // ---------- Protocolo del runner ----------
 
-async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
+/** Holgura sobre el tope de una grabación con recompilación: el runner corta antes. */
+const RECORDING_MARGIN_SECONDS = 5 * 60;
+
+async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJob> {
+  const [project] = await tx.select().from(projects).where(eq(projects.id, run.projectId));
+  if (!project || run.recordingTest === null) {
+    throw new Error(`la grabación ${run.id} apunta a datos que no existen`);
+  }
+  return {
+    kind: 'recording',
+    runId: run.id,
+    attempt: run.attempt,
+    project: {
+      name: project.name,
+      repoUrl: project.repoUrl,
+      defaultBranch: project.defaultBranch,
+      forbiddenBranches: project.forbiddenBranches,
+    },
+    test: run.recordingTest,
+    maxDurationSeconds: RECORDING_LIMITS.rebuildSeconds + RECORDING_MARGIN_SECONDS,
+  };
+}
+
+async function buildJob(tx: DbOrTx, run: Run): Promise<AnyRunnerJob> {
+  if (run.kind === 'recording') return buildRecordingJob(tx, run);
+  return buildAgentJob(tx, run);
+}
+
+async function buildAgentJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
+  if (run.agentVersionId === null) throw new Error(`la ejecución ${run.id} no tiene agente`);
   const [row] = await tx
     .select({ version: agentVersions, agentName: agents.name, project: projects })
     .from(agentVersions)
@@ -412,10 +504,20 @@ async function buildJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
 }
 
 /**
- * Entrega a un runner la ejecución más antigua en cola, o `null` si no le toca ninguna: pausa
- * general, concurrencia global al tope, el runner ya está lleno o la cola está vacía.
+ * Entrega a un runner la ejecución más antigua en cola de los tipos que pide, o `null` si no le
+ * toca ninguna: pausa general, cupo lleno o cola vacía.
+ *
+ * Los dos tipos tienen cupos separados (regla 3). Las de agente cuentan para la concurrencia
+ * global, que cuenta sandboxes, y para la capacidad del runner. Las grabaciones no ocupan
+ * sandbox: solo las toma un runner con cupo de grabación, una a la vez por runner (un
+ * simulador). Cada tipo se busca por separado, así que una grabación en cola no frena a los
+ * agentes ni al revés.
  */
-export async function claimRun(db: Db, runner: AuthenticatedRunner): Promise<RunnerJob | null> {
+export async function claimRun(
+  db: Db,
+  runner: AuthenticatedRunner,
+  kinds: readonly RunKind[] = ['agent'],
+): Promise<AnyRunnerJob | null> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${CLAIM_LOCK_ID})`);
 
@@ -423,19 +525,37 @@ export async function claimRun(db: Db, runner: AuthenticatedRunner): Promise<Run
     if (config.paused) return null;
 
     const held = await tx
-      .select({ runnerId: runs.runnerId })
+      .select({ runnerId: runs.runnerId, kind: runs.kind })
       .from(runs)
       .where(inArray(runs.status, [...HELD_STATUSES]));
-    if (held.length >= config.max_concurrent_runs) return null;
-    if (held.filter((run) => run.runnerId === runner.id).length >= runner.capacity) return null;
+    const agentRuns = held.filter((run) => run.kind === 'agent');
+    const recordingRuns = held.filter((run) => run.kind === 'recording');
+    const open: RunKind[] = [];
+    if (
+      kinds.includes('recording') &&
+      recordingRuns.filter((run) => run.runnerId === runner.id).length < runner.recordingCapacity
+    ) {
+      open.push('recording');
+    }
+    if (
+      kinds.includes('agent') &&
+      agentRuns.length < config.max_concurrent_runs &&
+      agentRuns.filter((run) => run.runnerId === runner.id).length < runner.capacity
+    ) {
+      open.push('agent');
+    }
 
-    const [next] = await tx
-      .select()
-      .from(runs)
-      .where(eq(runs.status, 'queued'))
-      .orderBy(asc(runs.createdAt), asc(runs.id))
-      .limit(1)
-      .for('update', { skipLocked: true });
+    let next: Run | undefined;
+    for (const kind of open) {
+      [next] = await tx
+        .select()
+        .from(runs)
+        .where(and(eq(runs.status, 'queued'), eq(runs.kind, kind)))
+        .orderBy(asc(runs.createdAt), asc(runs.id))
+        .limit(1)
+        .for('update', { skipLocked: true });
+      if (next) break;
+    }
     if (!next) return null;
 
     const claimed = { runnerId: runner.id, claimedAt: new Date(), attempt: next.attempt + 1 };
@@ -648,7 +768,12 @@ export async function registerRunner(
   await db.transaction(async (tx) => {
     await tx
       .update(runners)
-      .set({ driver: info.driver, capacity: info.capacity, lastHeartbeatAt: new Date() })
+      .set({
+        driver: info.driver,
+        capacity: info.capacity,
+        recordingCapacity: info.recordingCapacity ?? 0,
+        lastHeartbeatAt: new Date(),
+      })
       .where(eq(runners.id, runner.id));
     const owned = await tx
       .select()

@@ -8,6 +8,8 @@ export interface AuthenticatedRunner {
   id: string;
   name: string;
   capacity: number;
+  /** Grabaciones simultáneas que declaró al registrarse: 0 o 1. */
+  recordingCapacity: number;
 }
 
 const TOKEN_PREFIX = 'cmr_';
@@ -28,7 +30,12 @@ export async function findRunnerByToken(
 ): Promise<AuthenticatedRunner | null> {
   if (!token.startsWith(TOKEN_PREFIX)) return null;
   const [row] = await db
-    .select({ id: runners.id, name: runners.name, capacity: runners.capacity })
+    .select({
+      id: runners.id,
+      name: runners.name,
+      capacity: runners.capacity,
+      recordingCapacity: runners.recordingCapacity,
+    })
     .from(runners)
     .where(and(eq(runners.tokenHash, hashRunnerToken(token)), eq(runners.enabled, true)));
   return row ?? null;

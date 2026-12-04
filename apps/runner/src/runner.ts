@@ -1,4 +1,9 @@
-import { SANDBOX_NAME_PREFIX, type RunnerDriver } from '@code-mill/core';
+import {
+  SANDBOX_NAME_PREFIX,
+  type RunKind,
+  type RunnerDriver,
+  type RunnerRecordingJob,
+} from '@code-mill/core';
 import type { SandboxDriver } from '@code-mill/sandbox';
 import { ControlPlaneError, type ControlPlane } from './control-plane.js';
 import { runJob, type RunningJob } from './job.js';
@@ -17,6 +22,20 @@ export interface RunnerOptions {
   /** Cada cuánto late. Si falta, lo dice el plano de control al registrarse. */
   heartbeatMs?: number;
   log?: (message: string) => void;
+  /**
+   * Grabaciones (regla 10): solo en un host con el simulador y con recetas. Sin esto, el runner
+   * no declara cupo de grabación y el plano de control nunca le da una.
+   */
+  recorder?: Recorder;
+}
+
+/** Lo que el runner necesita para grabar. Tiene un cupo propio, aparte del de sandboxes. */
+export interface Recorder {
+  /** Grabaciones simultáneas: 1 (hay un solo simulador). */
+  capacity: number;
+  start(job: RunnerRecordingJob): RunningJob;
+  /** Al arrancar: mata y borra lo que haya quedado de una grabación anterior. */
+  cleanup(): Promise<void>;
 }
 
 /**
@@ -25,6 +44,8 @@ export interface RunnerOptions {
  */
 export class Runner {
   private readonly active = new Map<string, RunningJob>();
+  /** Grabaciones en marcha: también están en `active`, que es lo que se informa al latir. */
+  private readonly recordings = new Set<string>();
   private stopping = false;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private wake: (() => void) | null = null;
@@ -40,10 +61,22 @@ export class Runner {
   }
 
   async start(): Promise<void> {
-    const { controlPlane, driverName, capacity } = this.options;
+    const { controlPlane, driverName, capacity, recorder } = this.options;
+    // Antes de registrarse: limpiar lo que dejó una grabación anterior, para que la siguiente
+    // parta de un simulador y una carpeta conocidos.
+    await recorder?.cleanup();
     // Registrarse le dice al plano de control que este runner arranca sin nada en marcha.
-    const registered = await controlPlane.register({ driver: driverName, capacity });
-    this.log(`registrado como ${registered.name} (capacidad ${capacity}, driver ${driverName})`);
+    const recordingCapacity = recorder?.capacity ?? 0;
+    const registered = await controlPlane.register({
+      driver: driverName,
+      capacity,
+      recordingCapacity,
+    });
+    this.log(
+      `registrado como ${registered.name} (capacidad ${String(capacity)}, grabaciones ${String(
+        recordingCapacity,
+      )}, driver ${driverName})`,
+    );
     await this.removeOrphans();
 
     const heartbeatMs = this.options.heartbeatMs ?? registered.heartbeatSeconds * 1000;
@@ -92,14 +125,34 @@ export class Runner {
     }
   }
 
+  /** Qué tipos de ejecución puede tomar ahora: cada uno tiene su cupo. */
+  private freeKinds(): RunKind[] {
+    const kinds: RunKind[] = [];
+    if (this.active.size - this.recordings.size < this.options.capacity) kinds.push('agent');
+    const recorder = this.options.recorder;
+    if (recorder !== undefined && this.recordings.size < recorder.capacity) kinds.push('recording');
+    return kinds;
+  }
+
   private async claimLoop(): Promise<void> {
     while (!this.stopping) {
       let claimed = false;
-      if (this.active.size < this.options.capacity) {
+      const kinds = this.freeKinds();
+      if (kinds.length > 0) {
         try {
-          const job = await this.options.controlPlane.claim();
+          const job = await this.options.controlPlane.claim(kinds);
           if (job && this.isStopping()) {
             await this.options.controlPlane.release(job.runId);
+          } else if (job?.kind === 'recording') {
+            const recorder = this.options.recorder;
+            if (recorder === undefined) {
+              // No debería pasar: sin cupo de grabación el plano de control no la da.
+              await this.options.controlPlane.release(job.runId);
+            } else {
+              claimed = true;
+              this.log(`reclamada ${job.runId} (grabación de ${job.test} en ${job.project.name})`);
+              this.track(job.runId, recorder.start(job), true);
+            }
           } else if (job) {
             claimed = true;
             this.log(`reclamada ${job.runId} (${job.agentName} sobre ${job.project.name})`);
@@ -111,19 +164,25 @@ export class Runner {
               sandbox: this.options.sandbox,
               log: this.log,
             });
-            this.active.set(job.runId, running);
-            void running.done.then(() => {
-              this.active.delete(job.runId);
-              this.wake?.();
-            });
+            this.track(job.runId, running, false);
           }
         } catch (error) {
           this.log(`no se pudo reclamar: ${(error as Error).message}`);
         }
       }
       // Si acaba de tomar una y le queda cupo, pide otra enseguida.
-      if (!claimed || this.active.size >= this.options.capacity) await this.pause();
+      if (!claimed || this.freeKinds().length === 0) await this.pause();
     }
+  }
+
+  private track(runId: string, running: RunningJob, recording: boolean): void {
+    this.active.set(runId, running);
+    if (recording) this.recordings.add(runId);
+    void running.done.then(() => {
+      this.active.delete(runId);
+      this.recordings.delete(runId);
+      this.wake?.();
+    });
   }
 
   private pause(): Promise<void> {
