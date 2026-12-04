@@ -2,10 +2,13 @@ import {
   FLOW_LIMITS,
   FLOW_STEP_TYPES,
   FLOW_STEP_TYPE_LABELS,
+  type Engine,
   type FlowProblem,
   type FlowStepType,
 } from '@code-mill/core';
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { FlowGraph } from '../FlowGraph.js';
+import { layoutFlowGraph } from '../lib/flow-graph.js';
 import {
   EMPTY_INPUTS,
   OUTPUT_FIELD_TYPES,
@@ -45,15 +48,20 @@ import {
 } from '../lib/flow-draft.js';
 
 /*
- * El diseñador de flujos por formulario: la lista de pasos a la izquierda y el formulario del
- * paso elegido a la derecha. Todo lo que hacen sus botones vive en `lib/flow-draft.ts`; aquí solo
+ * El diseñador de flujos por formulario: el gráfico o la lista de pasos a la izquierda (dicen lo
+ * mismo; pulsar una caja o un paso lo abre) y el formulario del paso elegido a la derecha. Todo lo que hacen sus botones vive en `lib/flow-draft.ts`; aquí solo
  * se pinta. Cada problema del validador de `core` se muestra junto al campo que lo causa.
  */
 
 export interface AgentOption {
   name: string;
   active: boolean;
+  /** Motor de la versión vigente: el gráfico lo muestra en cada paso que corre un agente. */
+  engine?: Engine;
 }
+
+/** Qué muestra la columna de la izquierda del diseñador. */
+export type DesignerNav = 'graph' | 'list';
 
 export interface FlowFormProps {
   draft: FlowDraft;
@@ -66,6 +74,8 @@ export interface FlowFormProps {
   /** Cambia el borrador y, si se da, el paso abierto. */
   onChange: (draft: FlowDraft, selected?: number) => void;
   disabled: boolean;
+  /** Con qué abre la columna de la izquierda; las pruebas la fijan. */
+  initialNav?: DesignerNav;
 }
 
 export function FlowForm(props: FlowFormProps) {
@@ -73,6 +83,14 @@ export function FlowForm(props: FlowFormProps) {
   const routed = routeProblems(draft, props.problems);
   const selected = Math.min(Math.max(props.selected, 0), draft.steps.length - 1);
   const step = draft.steps[selected];
+  const [nav, setNav] = useState<DesignerNav>(props.initialNav ?? 'graph');
+  // La disposición depende solo del borrador; se recalcula cuando cambia.
+  const layout = useMemo(() => layoutFlowGraph(draft), [draft]);
+  const engineOf = (index: number): Engine | null => {
+    const item = draft.steps[index];
+    if (item?.type !== 'agent' && item?.type !== 'review') return null;
+    return props.agents?.find((agent) => agent.name === item.config.agent)?.engine ?? null;
+  };
 
   return (
     <div className="stack">
@@ -82,9 +100,44 @@ export function FlowForm(props: FlowFormProps) {
         disabled={disabled}
         onChange={props.onChange}
       />
-      <div className="designer">
-        <nav className="card designer-steps" aria-label="Pasos del flujo">
-          <ol>
+      <div className={nav === 'graph' ? 'designer with-graph' : 'designer'}>
+        <nav
+          className={nav === 'graph' ? 'card designer-steps designer-graph' : 'card designer-steps'}
+          aria-label="Pasos del flujo"
+        >
+          <div className="segmented" role="tablist" aria-label="Cómo se muestran los pasos">
+            {(
+              [
+                ['graph', 'Gráfico'],
+                ['list', 'Lista'],
+              ] as const
+            ).map(([value, text]) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={nav === value}
+                aria-pressed={nav === value}
+                onClick={() => {
+                  setNav(value);
+                }}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+          {nav === 'graph' && (
+            <FlowGraph
+              draft={draft}
+              layout={layout}
+              label="Gráfico del flujo: pulsa una caja para abrir su paso"
+              engineOf={engineOf}
+              selected={selected}
+              onSelect={props.onSelect}
+              problemCounts={draft.steps.map((_, index) => routed.steps[index]?.length ?? 0)}
+            />
+          )}
+          <ol hidden={nav !== 'list'}>
             {draft.steps.map((item, index) => {
               const count = routed.steps[index]?.length ?? 0;
               return (

@@ -87,6 +87,7 @@
   --diff-add-bg: #e3f4ea;
   --diff-del: #8a1b21;
   --diff-del-bg: #fce8e8;
+  --engine-claude: #c15f3c;
 }
 
 :root[data-theme='dark'] {
@@ -133,6 +134,7 @@
   --diff-add-bg: #123022;
   --diff-del: #ff9a9a;
   --diff-del-bg: #3a1519;
+  --engine-claude: #e3906f;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -180,5 +182,6 @@
     --diff-add-bg: #123022;
     --diff-del: #ff9a9a;
     --diff-del-bg: #3a1519;
+    --engine-claude: #e3906f;
   }
 }

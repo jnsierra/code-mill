@@ -278,7 +278,7 @@ El tema va en `data-theme` de `<html>` (`light` o `dark`; sin atributo sigue al 
 
 Las fuentes (IBM Plex Sans y Mono) se sirven desde el propio panel con `@fontsource`; el panel no carga nada de un CDN.
 
-Los iconos salen de `<Icon name>` (`src/icons.tsx`). El estado de una ejecución se pinta siempre con `StatusBadge` (`src/StatusBadge.tsx`): color, icono y texto, nunca solo color. Cargas y vacíos, con `Loading` y `Empty` (`src/Loading.tsx`).
+Los iconos salen de `<Icon name>` (`src/icons.tsx`); la excepción son los logos de los motores, `EngineLogo` y `EngineMark` (`src/EngineLogo.tsx`), dibujados en el panel y siempre junto al nombre del motor. El gráfico de un flujo es `FlowGraph` (`src/FlowGraph.tsx`) sobre la disposición de `layoutFlowGraph` (`src/lib/flow-graph.ts`, sin React y con sus pruebas de geometría); sus colores van por clase en `styles.css`, no como atributos del SVG. El estado de una ejecución se pinta siempre con `StatusBadge` (`src/StatusBadge.tsx`): color, icono y texto, nunca solo color. Cargas y vacíos, con `Loading` y `Empty` (`src/Loading.tsx`).
 
 Las pruebas de `apps/web` corren en Node con `renderToString`, sin DOM: lo que dependa de `document` o `localStorage` se prueba con `vi.stubGlobal`.
 

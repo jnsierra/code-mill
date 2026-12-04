@@ -5,7 +5,7 @@ import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { compareFlowDefinitions } from '../lib/flow-compare.js';
-import type { DraftOutput, FlowDraft } from '../lib/flow-draft.js';
+import type { DraftOutput, DraftStep, FlowDraft } from '../lib/flow-draft.js';
 import { createPanelQueryClient } from '../session.js';
 import { FlowForm } from './FlowForm.js';
 import { DraftPreview } from './FlowPreview.js';
@@ -161,6 +161,66 @@ describe('diseñador por formulario', () => {
     expect(html).toContain('Agregar destino…');
     expect(html).toContain('Insertar un campo de una salida anterior…');
     expect(html).toContain('{{validar.prueba}}');
+  });
+
+  it('el gráfico va junto al formulario: una caja por paso, que abre su paso', () => {
+    const broken: FlowDraft = {
+      steps: help.steps.map((item): DraftStep =>
+        item.type === 'delivery' && item.key === 'explicar'
+          ? { ...item, config: { kind: 'text', text: '' } }
+          : item,
+      ),
+    };
+    const { problems } = validateFlowDefinition(broken, { agents: AGENTS });
+    const html = renderToString(
+      <FlowForm
+        draft={broken}
+        problems={problems}
+        agents={[
+          { name: 'validador', active: true, engine: 'claude' },
+          { name: 'redactor', active: true, engine: 'codex' },
+        ]}
+        selected={3}
+        onSelect={() => undefined}
+        onChange={() => undefined}
+        disabled={false}
+      />,
+    );
+    expect(html).toContain('class="designer with-graph"');
+    expect(html).toContain('aria-label="Gráfico del flujo: pulsa una caja para abrir su paso"');
+    // Cada paso es un botón; el abierto lo dice.
+    for (const key of help.steps.map((item) => item.key)) {
+      expect(html).toMatch(
+        new RegExp(`<button type="button" class="flow-node[^"]*"[^>]*>.*?${key}`),
+      );
+    }
+    expect(html).toMatch(/aria-current="step"[^>]*>.*?preguntar/);
+    // Formas del diagrama: rombo para la Condición, hexágono para la Pregunta.
+    expect(html).toContain('flow-shape shape-decision');
+    expect(html).toContain('flow-shape shape-hexagon selected');
+    // El motor con su logo y su nombre; las ramas con su valor y el defecto.
+    expect(html).toMatch(/engine-logo claude.*?Claude/s);
+    expect(html).toMatch(/flow-edge-label[^>]*>verdadero</);
+    expect(html).toMatch(/flow-edge-label[^>]*>si ninguna coincide</);
+    // El paso con problemas se marca en el gráfico como en la lista.
+    expect(html).toContain('flow-shape shape-document has-problems');
+    expect(html).toContain('aria-label="1 problemas"');
+    // La lista sigue disponible.
+    expect(html).toContain('aria-selected="false" aria-pressed="false">Lista</button>');
+    const list = renderToString(
+      <FlowForm
+        draft={help}
+        problems={[]}
+        agents={AGENTS}
+        selected={0}
+        onSelect={() => undefined}
+        onChange={() => undefined}
+        disabled={false}
+        initialNav="list"
+      />,
+    );
+    expect(list).not.toContain('class="flow-graph"');
+    expect(list).toContain('class="designer-step"');
   });
 
   it('los insumos solo ofrecen pasos que corren antes y que dejan eso', () => {

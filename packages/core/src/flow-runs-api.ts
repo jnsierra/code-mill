@@ -115,6 +115,8 @@ export const flowRunStepViewSchema = z.object({
   /** Solo en pasos que corren un agente. */
   agentName: z.string().nullable(),
   agentVersion: z.number().int().nullable(),
+  /** Motor de esa versión del agente (la que resolvió la ejecución, no la vigente). */
+  engine: engineSchema.nullable().default(null),
   repoAccess: repoAccessSchema.nullable(),
   /** `null`: el flujo todavía no llegó a este paso, o no pasó por él. */
   status: flowStepStatusSchema.nullable(),

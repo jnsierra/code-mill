@@ -7,6 +7,7 @@ import {
   flowRunResponseSchema,
   flowStepStatusSchema,
   flowRunStatusSchema,
+  flowVersionContentSchema,
   isTerminalFlowRunStatus,
   questionStepInputSchema,
   questionStepOutputSchema,
@@ -17,21 +18,25 @@ import {
   type FlowRunSummary,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
+import { ENGINE_LABELS } from '../EngineLogo.js';
+import { FlowGraph, type FlowGraphNodeState } from '../FlowGraph.js';
 import { Icon } from '../icons.js';
 import { formatDate } from '../lib/files.js';
+import { layoutFlowGraph, takenPath } from '../lib/flow-graph.js';
 import {
+  FLOW_STEP_STATUS_TONES,
   flowRunDuration,
   flowRunWritesBranch,
-  idleStepLabel,
   shownStepStatus,
 } from '../lib/flow-runs.js';
 import { ORIGIN_LABELS, excerpt, formatClock, formatCost, formatDuration } from '../lib/runs.js';
 import { Empty, Loading } from '../Loading.js';
 import { useCanOperate } from '../session.js';
-import { FlowStatusBadge, Pill, StepStatusBadge } from '../StatusBadge.js';
+import { FlowStatusBadge, FlowStepState, Pill, StepStatusBadge } from '../StatusBadge.js';
 import { StepFiles } from '../StepFiles.js';
 import { Message } from './Message.js';
 import { useNow } from './RunsPage.js';
@@ -440,6 +445,92 @@ function StepOutcome({ step, now }: { step: FlowRunStepView; now: number }) {
   );
 }
 
+/** El id de la fila de un paso en la tabla: a donde lleva su caja del gráfico. */
+export const stepAnchor = (key: string): string => `paso-${key}`;
+
+/** Las vueltas de un paso, si dio más de una (o, en una Revisión, en cuál va de su máximo). */
+export function roundsNote(step: Pick<FlowRunStepView, 'type' | 'rounds' | 'maxRounds'>) {
+  if (step.type === 'review' && step.maxRounds !== null && step.rounds.length > 0) {
+    return `vuelta ${step.rounds.length} de ${step.maxRounds}`;
+  }
+  return step.rounds.length > 1 ? `${step.rounds.length} vueltas` : null;
+}
+
+/**
+ * El gráfico de la versión del flujo que corrió, con el estado de cada paso y el camino
+ * recorrido. La definición sale de la versión (no cambia nunca); el estado, del mismo sondeo
+ * que la tabla, así que se actualiza con ella. La tabla de abajo dice lo mismo en texto.
+ */
+export function FlowRunGraph(props: {
+  flowId: string;
+  flowVersion: number;
+  steps: FlowRunStepView[];
+  flowFinished: boolean;
+}) {
+  const { steps, flowFinished } = props;
+  const version = useQuery({
+    queryKey: ['flows', props.flowId, 'version', props.flowVersion],
+    queryFn: () =>
+      apiRequest(`/api/flows/${props.flowId}/versions/${props.flowVersion}`, {
+        schema: flowVersionContentSchema,
+      }),
+    staleTime: Infinity, // una versión no cambia nunca
+  });
+  const definition = version.data?.definition;
+  const layout = useMemo(
+    () => (definition === undefined ? null : layoutFlowGraph(definition, { withStatus: true })),
+    [definition],
+  );
+  if (version.isPending) return <Loading label="Cargando el gráfico…" rows={2} />;
+  if (version.isError || definition === undefined || layout === null) {
+    return (
+      <p className="notice warn" role="status">
+        No se pudo cargar el gráfico: {errorMessage(version.error)}. La tabla de pasos dice lo
+        mismo.
+      </p>
+    );
+  }
+  // Los pasos de la vista son los de la definición, en el mismo orden.
+  const stepAt = (index: number) => {
+    const key = definition.steps[index]?.key;
+    return steps.find((step) => step.key === key);
+  };
+  const taken = takenPath(
+    layout,
+    definition.steps.map((_, index) => {
+      const step = stepAt(index);
+      return {
+        status: step ? shownStepStatus(step) : null,
+        output: step?.output ?? null,
+        rounds: step?.rounds.length ?? 0,
+      };
+    }),
+  );
+  const stateOf = (index: number): FlowGraphNodeState => {
+    const step = stepAt(index);
+    const status = step ? shownStepStatus(step) : null;
+    return {
+      tone: status === null ? 'idle' : FLOW_STEP_STATUS_TONES[status],
+      badge: step ? <FlowStepState step={step} flowFinished={flowFinished} /> : null,
+      note: step ? roundsNote(step) : null,
+    };
+  };
+  return (
+    <div className="flow-run-graph">
+      <FlowGraph
+        draft={definition}
+        layout={layout}
+        label="Gráfico de la ejecución: cada caja lleva a su fila en la tabla de pasos"
+        engineOf={(index) => stepAt(index)?.engine ?? null}
+        hrefOf={(index) => `#${stepAnchor(definition.steps[index]?.key ?? '')}`}
+        stateOf={stateOf}
+        taken={taken}
+        finished={flowFinished}
+      />
+    </div>
+  );
+}
+
 export function FlowRunSteps(props: {
   steps: FlowRunStepView[];
   flowFinished: boolean;
@@ -463,9 +554,12 @@ export function FlowRunSteps(props: {
         </thead>
         <tbody>
           {steps.map((step) => {
-            const status = shownStepStatus(step);
             return (
-              <tr key={step.key} className={step.status === null ? 'inactive' : undefined}>
+              <tr
+                key={step.key}
+                id={stepAnchor(step.key)}
+                className={step.status === null ? 'inactive' : undefined}
+              >
                 <td>
                   <span className="mono">{step.key}</span>
                   {step.name !== '' && <span className="cell-sub">{step.name}</span>}
@@ -476,19 +570,15 @@ export function FlowRunSteps(props: {
                     <span className="cell-sub">
                       {step.agentName}
                       {step.agentVersion !== null && ` v${step.agentVersion}`}
+                      {step.engine !== null && ` · ${ENGINE_LABELS[step.engine]}`}
                       {step.repoAccess === 'write' && ' · escribe'}
                     </span>
                   )}
                 </td>
                 <td>
-                  {status === null ? (
-                    flowFinished ? (
-                      <span className="muted">{idleStepLabel(true)}</span>
-                    ) : (
-                      <Pill tone="queued">{idleStepLabel(false)}</Pill>
-                    )
-                  ) : (
-                    <StepStatusBadge status={status} />
+                  <FlowStepState step={step} flowFinished={flowFinished} />
+                  {roundsNote(step) !== null && (
+                    <span className="cell-sub">{roundsNote(step)}</span>
                   )}
                 </td>
                 <td className="wrap">
@@ -782,6 +872,12 @@ function FlowRunDetail({ id }: { id: string }) {
       </div>
 
       <h2>Pasos</h2>
+      <FlowRunGraph
+        flowId={flowRun.flowId}
+        flowVersion={flowRun.flowVersion}
+        steps={steps}
+        flowFinished={finished}
+      />
       <FlowRunSteps steps={steps} flowFinished={finished} now={now} />
 
       <section className="card log" aria-label="Bitácora">

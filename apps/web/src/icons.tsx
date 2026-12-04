@@ -50,6 +50,18 @@ const PATHS = {
   sun: 'M12 4V2M12 22v-2M4 12H2M22 12h-2M5.600 5.600 4.200 4.200M19.800 19.800l-1.400-1.400M5.600 18.400l-1.400 1.400M19.800 4.200l-1.400 1.400M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0z',
   moon: 'M20 14.500A8 8 0 0 1 9.500 4a8 8 0 1 0 10.500 10.500z',
   back: 'M15 6l-6 6 6 6',
+  // Tipos de paso de un flujo (el Agente usa `agentes`)
+  condicion: 'M12 3l9 9-9 9-9-9z',
+  pregunta: `${CIRCLE}M9.500 9.500a2.500 2.500 0 1 1 3.500 2.300c-.800.400-1 1-1 1.700M12 16.500v.500`,
+  revision:
+    'M2 12s3.500-7 10-7 10 7 10 7-3.500 7-10 7S2 12 2 12zM15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',
+  grabacion: 'M3 7h12v10H3zM15 10.500l6-3.500v10l-6-3.500',
+  entrega: 'M21 3 10 14M21 3l-7 18-4-7-7-4z',
+  // Inicio y fin de un flujo
+  inicio: 'M8 5v14l11-7z',
+  fin: 'M7 7h10v10H7z',
+  // Vuelta de una Revisión
+  vuelta: 'M4 12a8 8 0 0 1 14-5.300L20 9M20 4v5h-5',
 } as const;
 
 export type IconName = keyof typeof PATHS;

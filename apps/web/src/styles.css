@@ -2143,3 +2143,334 @@ textarea.editor {
 details.card > * + * {
   margin-top: var(--s-3);
 }
+
+/* ---------- Gráfico de un flujo ---------- */
+
+.flow-graph {
+  overflow: auto;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--sunk);
+}
+
+.flow-graph-canvas {
+  position: relative;
+  margin: 0 auto;
+}
+
+.flow-graph-svg {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+}
+
+.flow-edge,
+.flow-loop {
+  fill: none;
+  stroke: var(--text-3);
+  stroke-width: 1.5;
+}
+
+.flow-loop {
+  stroke-dasharray: 6 4;
+}
+
+.flow-loop.cycle {
+  stroke: var(--st-failed);
+}
+
+.flow-edge.taken,
+.flow-loop.taken {
+  stroke: var(--brand);
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+}
+
+.flow-edge.idle,
+.flow-loop.idle {
+  opacity: 0.45;
+}
+
+.flow-arrow {
+  fill: var(--text-3);
+}
+
+.flow-arrow.taken {
+  fill: var(--brand);
+}
+
+.flow-shape {
+  fill: var(--surface);
+  stroke: var(--border-strong);
+  stroke-width: 1.5;
+}
+
+.flow-shape.shape-decision {
+  fill: var(--surface-2);
+}
+
+.flow-shape.start {
+  fill: var(--brand-soft);
+  stroke: var(--brand);
+}
+
+.flow-shape.end {
+  fill: var(--surface-2);
+  stroke: var(--text-2);
+  stroke-width: 2;
+}
+
+.flow-shape.has-problems {
+  stroke: var(--st-failed);
+}
+
+.flow-shape.selected {
+  stroke: var(--brand);
+  stroke-width: 3;
+}
+
+.flow-shape.tone-queued {
+  fill: var(--st-queued-bg);
+  stroke: var(--st-queued);
+}
+
+.flow-shape.tone-running {
+  fill: var(--st-running-bg);
+  stroke: var(--st-running);
+  stroke-width: 3;
+}
+
+.flow-shape.tone-done {
+  fill: var(--st-done-bg);
+  stroke: var(--st-done);
+}
+
+.flow-shape.tone-failed {
+  fill: var(--st-failed-bg);
+  stroke: var(--st-failed);
+  stroke-width: 2.5;
+}
+
+.flow-shape.tone-cancelled {
+  fill: var(--st-cancelled-bg);
+  stroke: var(--st-cancelled);
+}
+
+.flow-shape.tone-timeout {
+  fill: var(--st-timeout-bg);
+  stroke: var(--st-timeout);
+  stroke-width: 2.5;
+}
+
+.flow-shape.tone-idle {
+  stroke-dasharray: 5 4;
+}
+
+.flow-terminal {
+  position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s-1);
+  color: var(--text);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+
+.flow-terminal.start {
+  color: var(--brand-ink);
+}
+
+.flow-node {
+  position: absolute;
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: var(--s-2) var(--s-3);
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+  line-height: var(--lh-small);
+  text-align: left;
+  text-decoration: none;
+}
+
+button.flow-node,
+a.flow-node {
+  cursor: pointer;
+}
+
+button.flow-node:focus-visible,
+a.flow-node:focus-visible {
+  border-radius: var(--r-md);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+a.flow-node:hover .flow-node-key,
+button.flow-node:hover .flow-node-key {
+  color: var(--link);
+  text-decoration: underline;
+}
+
+.flow-node.shape-decision {
+  align-items: center;
+  /* Lo que cabe dentro del rombo (el porcentaje se tomaría del lienzo, no de la caja). */
+  padding: 0 56px;
+  text-align: center;
+}
+
+.flow-node.shape-hexagon {
+  padding-inline: 24px;
+}
+
+.flow-node.shape-parallelogram {
+  padding-inline: 22px;
+}
+
+.flow-node.shape-subprocess {
+  padding-inline: 18px;
+}
+
+.flow-node.shape-document {
+  padding-bottom: var(--s-4);
+}
+
+.flow-node.dim {
+  opacity: 0.6;
+}
+
+.flow-node > span {
+  display: flex;
+  max-width: 100%;
+  min-width: 0;
+  align-items: center;
+  gap: var(--s-1);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.flow-node.shape-decision > span {
+  justify-content: center;
+}
+
+.flow-node-head {
+  color: var(--text-2);
+  font-size: var(--fs-label);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.flow-node-head .badge {
+  margin-left: auto;
+  text-transform: none;
+}
+
+.flow-node-key {
+  display: block;
+  overflow: hidden;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.flow-node-detail {
+  color: var(--text-2);
+}
+
+.flow-node-detail .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flow-node-state {
+  margin-top: 2px;
+}
+
+.flow-edge-label,
+.flow-loop-label {
+  position: absolute;
+  display: inline-flex;
+  max-width: 240px;
+  align-items: center;
+  gap: 4px;
+  overflow: hidden;
+  padding: 1px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-label);
+  line-height: var(--lh-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+}
+
+.flow-loop-label {
+  border-style: dashed;
+  transform: translateY(-50%);
+}
+
+.flow-loop-label.left {
+  transform: translate(-100%, -50%);
+}
+
+.flow-edge-label.taken,
+.flow-loop-label.taken {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-weight: 600;
+}
+
+.flow-edge-label.idle,
+.flow-loop-label.idle {
+  opacity: 0.6;
+}
+
+.engine-mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.engine-logo {
+  flex: none;
+}
+
+.engine-logo.claude {
+  color: var(--engine-claude);
+}
+
+.engine-mark + .mono::before {
+  content: '·';
+  margin-right: 4px;
+  color: var(--text-3);
+}
+
+/* El diseñador con el gráfico: la columna de la izquierda se ensancha. */
+.designer.with-graph {
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+}
+
+.designer-graph .flow-graph {
+  max-height: 75vh;
+}
+
+.flow-run-graph .flow-graph {
+  max-height: 80vh;
+}
+
+@media (max-width: 1100px) {
+  .designer.with-graph {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

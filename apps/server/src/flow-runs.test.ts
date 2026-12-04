@@ -442,7 +442,12 @@ describe('camino feliz', () => {
       admin.request({
         method: 'POST',
         url: `/api/agents/${agentId('arreglador')}/versions`,
-        payload: agentPayload('arreglador', 'Rol editado después.'),
+        // También cambia de motor: el paso muestra el de la versión que resolvió.
+        payload: {
+          ...agentPayload('arreglador', 'Rol editado después.'),
+          engine: 'codex',
+          model: 'default',
+        },
       }),
       admin.request({
         method: 'POST',
@@ -466,6 +471,8 @@ describe('camino feliz', () => {
     const detail = await detailOf(id);
     expect(detail.flowRun.flowVersion).toBe(1);
     expect(stepOf(detail, 'arreglar').agentVersion).toBe(1);
+    expect(stepOf(detail, 'arreglar').engine).toBe('claude');
+    expect(stepOf(detail, 'decidir').engine).toBeNull();
     const used = await ctx.database.db
       .select({ version: skillVersions.version })
       .from(runSkills)

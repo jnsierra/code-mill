@@ -18,6 +18,7 @@ import type { DbOrTx } from '../skills/service.js';
 import { idParamsSchema } from './params.js';
 
 const {
+  agentVersions,
   agents,
   flowRunEvents,
   flowRunSteps,
@@ -124,6 +125,16 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
               .from(runs)
               .where(inArray(runs.id, runIds));
       const runById = new Map(stepRuns.map((run) => [run.id, run]));
+      // El motor de cada versión de agente que resolvió la ejecución.
+      const versionIds = Object.values(stored.resolved.agents).map((item) => item.agentVersionId);
+      const engines =
+        versionIds.length === 0
+          ? []
+          : await db
+              .select({ id: agentVersions.id, engine: agentVersions.engine })
+              .from(agentVersions)
+              .where(inArray(agentVersions.id, versionIds));
+      const engineByVersion = new Map(engines.map((row) => [row.id, row.engine]));
       // Los archivos que dejó cada ejecución: los artefactos de los pasos.
       const stepFiles =
         runIds.length === 0
@@ -196,6 +207,8 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
           type: step.type,
           agentName,
           agentVersion: resolved?.version ?? null,
+          engine:
+            resolved === undefined ? null : (engineByVersion.get(resolved.agentVersionId) ?? null),
           repoAccess:
             step.type === 'agent' ? step.config.repoAccess : step.type === 'review' ? 'read' : null,
           status: row?.status ?? null,

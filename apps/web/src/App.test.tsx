@@ -671,6 +671,7 @@ describe('App', () => {
       type: 'agent',
       agentName: 'clasificador',
       agentVersion: 2,
+      engine: 'claude',
       repoAccess: 'read',
       status: null,
       runId: null,
@@ -704,6 +705,7 @@ describe('App', () => {
         type: 'condition',
         agentName: null,
         agentVersion: null,
+        engine: null,
         repoAccess: null,
         status: 'succeeded',
         output: { value: 'bug', branch: 0, next: ['arreglar'] },
@@ -712,6 +714,7 @@ describe('App', () => {
       }),
       step('arreglar', {
         agentName: 'arreglador',
+        engine: 'codex',
         repoAccess: 'write',
         status: 'running',
         runId: agentId,
@@ -724,12 +727,56 @@ describe('App', () => {
       { id: 1, type: 'status', payload: { status: 'running' }, createdAt: now },
       { id: 2, type: 'step', payload: { step: 'clasificar', status: 'succeeded' }, createdAt: now },
     ];
+    // La versión del flujo que corrió: de ahí sale el gráfico.
+    const definition = {
+      steps: [
+        {
+          key: 'clasificar',
+          name: 'Clasificar el pedido',
+          type: 'agent',
+          config: { agent: 'clasificador', repoAccess: 'read' },
+          inputs: { request: true, outputs: [], files: [] },
+          next: ['decidir'],
+        },
+        {
+          key: 'decidir',
+          name: '',
+          type: 'condition',
+          config: {
+            step: 'clasificar',
+            field: 'tipo',
+            branches: [{ values: ['bug'], next: ['arreglar'] }],
+            otherwise: ['construir'],
+          },
+        },
+        {
+          key: 'arreglar',
+          name: '',
+          type: 'agent',
+          config: { agent: 'arreglador', repoAccess: 'write' },
+          inputs: { request: true, outputs: [], files: [] },
+          next: [],
+        },
+        {
+          key: 'construir',
+          name: '',
+          type: 'agent',
+          config: { agent: 'constructor', repoAccess: 'write' },
+          inputs: { request: true, outputs: [], files: [] },
+          next: [],
+        },
+      ],
+    };
     const seed = (
       changes: object = {},
       stepList: object[] = steps,
     ): [readonly unknown[], unknown][] => [
       [['flow-runs', id], { flowRun: { ...flowRun, ...changes }, steps: stepList, events }],
       [['flow-runs', 'list'], { flowRuns: [{ ...flowRun, ...changes }] }],
+      [
+        ['flows', flowRun.flowId, 'version', flowRun.flowVersion],
+        { id: runId, version: 3, createdAt: now, createdByEmail: null, definition },
+      ],
     ];
     const agents = (flowName: string | null) =>
       [
@@ -779,12 +826,42 @@ describe('App', () => {
       expect(html).toContain(`href="/ejecuciones/${runId}"`);
       expect(html).toContain('1 min 05 s');
       expect(html).toMatch(/rama 1.*arreglar/s);
-      expect(html).toContain('arreglador<!-- --> v2<!-- --> · escribe');
+      expect(html).toContain('arreglador<!-- --> v2<!-- --> · Codex<!-- --> · escribe');
       expect(html).toContain('Pendiente');
       expect(html).not.toContain('No corrió');
       // Bitácora.
       expect(html).toContain('Bitácora');
       expect(html).toContain('Se actualiza sola');
+    });
+
+    it('el gráfico muestra cada paso con su estado, su motor y el camino recorrido', () => {
+      const html = render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, seed());
+      const graph = html.slice(
+        html.indexOf('<div class="flow-run-graph">'),
+        html.indexOf('<table aria-label="Pasos de la ejecución de flujo">'),
+      );
+      expect(graph).toContain('aria-label="Gráfico de la ejecución');
+      // Un rombo para la Condición, Inicio y Fin.
+      expect(graph).toContain('flow-shape shape-decision tone-done');
+      expect(graph).toContain('Inicio');
+      expect(graph).toContain('Fin');
+      // El paso en curso, con color, icono y texto, como en la tabla.
+      expect(graph).toContain('flow-shape shape-process tone-running');
+      expect(graph).toMatch(/pill st-running.*En curso/s);
+      expect(graph).toMatch(/pill st-queued.*Pendiente/s);
+      // El logo de cada motor siempre con su nombre.
+      expect(graph).toMatch(/engine-logo claude.*Claude/s);
+      expect(graph).toMatch(/engine-logo openai.*Codex/s);
+      // La rama tomada y su flecha resaltadas; la otra no.
+      expect(graph).toContain('flow-edge-label taken" style');
+      expect(graph).toMatch(/flow-edge-label taken[^>]*>bug</);
+      expect(graph).toMatch(/flow-edge-label [^t"]*"[^>]*>si ninguna coincide</);
+      expect(graph.match(/class="flow-edge taken"/g)).toHaveLength(3);
+      // Cada caja lleva a su fila de la tabla.
+      expect(graph).toContain('href="#paso-arreglar"');
+      expect(html).toContain('id="paso-arreglar"');
+      // Nada de fuera del panel.
+      expect(graph).not.toMatch(/(?:src|href)="https?:/);
     });
 
     it('sin pasos que escriban no muestra el branch del requerimiento', () => {

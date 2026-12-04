@@ -1,10 +1,12 @@
-import type { FlowRunStatus, FlowStepStatus, RunStatus } from '@code-mill/core';
+import type { FlowRunStatus, FlowRunStepView, FlowStepStatus, RunStatus } from '@code-mill/core';
 import { Icon, type IconName } from './icons.js';
 import {
   FLOW_RUN_STATUS_LABELS,
   FLOW_RUN_STATUS_TONES,
   FLOW_STEP_STATUS_LABELS,
   FLOW_STEP_STATUS_TONES,
+  idleStepLabel,
+  shownStepStatus,
 } from './lib/flow-runs.js';
 import { RUN_STATUS_LABELS, RUN_STATUS_TONES, type StatusTone } from './lib/runs.js';
 
@@ -62,4 +64,18 @@ export function StepStatusBadge({ status }: { status: FlowStepStatus }) {
       {FLOW_STEP_STATUS_LABELS[status]}
     </Pill>
   );
+}
+
+/**
+ * Cómo va un paso de una ejecución de flujo: su estado o, si no arrancó, si todavía puede
+ * tocarle. Lo usan la tabla de pasos y el gráfico, para que digan lo mismo.
+ */
+export function FlowStepState(props: {
+  step: Pick<FlowRunStepView, 'status' | 'reviewQuestion'>;
+  flowFinished: boolean;
+}) {
+  const status = shownStepStatus(props.step);
+  if (status !== null) return <StepStatusBadge status={status} />;
+  if (props.flowFinished) return <span className="muted">{idleStepLabel(true)}</span>;
+  return <Pill tone="queued">{idleStepLabel(false)}</Pill>;
 }
