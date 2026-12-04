@@ -17,7 +17,13 @@ import { unpackBundle } from './bundle-archive.js';
 import { FAKE_BRANCH_COMMIT } from './recording/fake.js';
 import { fakeEngineScript, outputSchemaInPrompt } from './fake-engine.js';
 import { runJob } from './job.js';
-import { NoRepo, type PushOutcome, type RepoJob, type RepoSource } from './repo-mirror.js';
+import {
+  NoRepo,
+  RepoMirror,
+  type PushOutcome,
+  type RepoJob,
+  type RepoSource,
+} from './repo-mirror.js';
 import { Runner } from './runner.js';
 import { FakeControlPlane } from './testing.js';
 
@@ -32,6 +38,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     project: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
+      gitAccount: null,
       defaultBranch: 'main',
       allowedNetworkHosts: [],
       forbiddenBranches: [],
@@ -153,6 +160,30 @@ const untilAborted = (signal: AbortSignal) =>
       resolve({ status: 'aborted' });
     });
   });
+
+describe('cuenta de git del proyecto', () => {
+  it('si el runner no tiene el perfil, falla antes de clonar y sin crear el sandbox', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const gitCalls: string[][] = [];
+    const repos = new RepoMirror(join(workDir, 'repos'), (_command, args) => {
+      gitCalls.push([...args]);
+      return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+    });
+    const job = makeJob({
+      project: {
+        ...makeJob().project,
+        repoUrl: 'git@github.com:example/demo.git',
+        gitAccount: 'banco',
+      },
+    });
+    await runJob(job, { ...env(driver), repos }).done;
+    const finished = controlPlane.finished.get(job.runId);
+    expect(finished?.status).toBe('failed');
+    expect(finished?.error).toMatch(/cuenta de git "banco".*RUNNER_GIT_ACCOUNTS/);
+    expect(gitCalls).toEqual([]);
+    expect(driver.calls.filter((call) => call.startsWith('create'))).toEqual([]);
+  });
+});
 
 describe('una ejecución que escribe', () => {
   it('sube el branch después del motor y antes de eliminar el sandbox, y lo deja en un evento', async () => {

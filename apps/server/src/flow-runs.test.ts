@@ -2082,6 +2082,33 @@ describe('paso Grabación', () => {
       .filter((event) => event.payload.step === undefined)
       .map((event) => event.payload.status);
 
+  it('el trabajo de una grabación lleva el nombre de la cuenta de git del proyecto', async () => {
+    const setAccount = (payload: Record<string, unknown>) =>
+      admin.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
+    const edited = await setAccount({
+      repoUrl: 'git@github.com:example/demo.git',
+      gitAccount: 'banco',
+    });
+    expect(edited.statusCode, edited.body).toBe(200);
+    try {
+      await launch(recordAndDeliver());
+      await advance();
+      const job = await (await createRecorder()).claimAny();
+      expect(job?.kind).toBe('recording');
+      // Solo el nombre del perfil: la llave vive en el host del runner.
+      expect(job?.project).toMatchObject({
+        repoUrl: 'git@github.com:example/demo.git',
+        gitAccount: 'banco',
+      });
+    } finally {
+      const restored = await setAccount({
+        repoUrl: 'https://github.com/example/demo.git',
+        gitAccount: null,
+      });
+      expect(restored.statusCode, restored.body).toBe(200);
+    }
+  });
+
   it('graba una prueba del branch base y entrega el video y los pantallazos', async () => {
     const id = await launch(recordAndDeliver());
     await advance();
@@ -2119,6 +2146,7 @@ describe('paso Grabación', () => {
         repoUrl: 'https://github.com/example/demo.git',
         defaultBranch: 'main',
         forbiddenBranches: [],
+        gitAccount: null,
       },
       test: 'movimientos/lista.yaml',
       source: 'base',

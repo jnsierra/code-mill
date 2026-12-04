@@ -49,7 +49,7 @@ El plano de control es determinista: no hay un LLM escuchando Slack. Los LLM viv
 
 ## Modelo de datos
 
-- **Proyectos:** repo, branch base (`default_branch`), canales de Slack, usuarios de Slack permitidos, lista de red permitida, motor por defecto, las tres listas que acotan el push: `forbidden_branches`, `protected_paths` (por defecto `.github/`) y `forbidden_commit_prefixes`, y el autor de los commits del agente (`git_author_name` y `git_author_email`, por defecto `code-mill <code-mill@localhost>`). No se borran: se desactivan.
+- **Proyectos:** repo, branch base (`default_branch`), canales de Slack, usuarios de Slack permitidos, lista de red permitida, motor por defecto, las tres listas que acotan el push: `forbidden_branches`, `protected_paths` (por defecto `.github/`) y `forbidden_commit_prefixes`, y el autor de los commits del agente (`git_author_name` y `git_author_email`, por defecto `code-mill <code-mill@localhost>`), y la cuenta de git (`git_account`, nula por defecto: solo el nombre de un perfil del runner; ver [Cuentas de git por proyecto](#cuentas-de-git-por-proyecto)). No se borran: se desactivan.
 - **Agentes:** en `agents` va lo no versionado (nombre, descripción, activo y las referencias a los dos secretos de Slack). En `agent_versions`, lo versionado: motor (`claude` | `codex`), modelo, prompt de rol, límites (de 30 s a 4 h, hasta 500 turnos), herramientas del motor bloqueadas (`disallowed_tools`, vacía por defecto: todas permitidas; solo aplica a Claude) y skills (hasta 50). No se borran: se desactivan. Un agente sin tokens de Slack es válido: se lanza desde el panel o la API y no atiende menciones.
 - **Skills:** `SKILL.md` y adjuntos, versionadas. El nombre sale del frontmatter y no se puede cambiar. Guardar sin cambios responde 409. No se borra una skill que usa un agente o usó una ejecución.
 - **Runners:** nombre, token, driver, capacidad, cupo de grabación (`recording_capacity`, 0 o 1; desde la fase 20), `enabled` y último latido. No hay columna de estado: "en línea" se deduce del latido. El token es `cmr_` más 32 bytes, se muestra una sola vez y se guarda su SHA-256.
@@ -166,7 +166,7 @@ Versiones probadas: `sbx` v0.55.0, Claude Code 2.1.335, Codex 0.173.0. Dentro de
 
 ### Espejo del repo
 
-`RepoMirror` (`apps/runner/src/repo-mirror.ts`) es el único lugar que invoca `git`, y por tanto el único que hace push. Carpeta: `<RUNNER_WORK_DIR>/repos/<proyecto>-<huella de la URL>`. Todo lo que hace sobre un repo (actualizarlo y crear el sandbox, o subir un branch) va bajo una cola por repo. `git` corre con `protocol.ext.allow=never` y sin preguntar credenciales; URL, branches, rutas y prefijos se validan otra vez en el runner.
+`RepoMirror` (`apps/runner/src/repo-mirror.ts`) es el único lugar que invoca `git`, y por tanto el único que hace push. Carpeta: `<RUNNER_WORK_DIR>/repos/<proyecto>-<huella>`, donde la huella es la de la URL o, si el proyecto tiene cuenta de git, la de la URL y la cuenta: la misma URL con dos cuentas no comparte espejo ni credenciales (sin cuenta, la carpeta es la de siempre). Todo lo que hace sobre un repo (actualizarlo y crear el sandbox, o subir un branch) va bajo una cola por repo. `git` corre con `protocol.ext.allow=never` y sin preguntar credenciales; URL, branches, rutas y prefijos se validan otra vez en el runner.
 
 **Preparar.** La primera vez `git clone --branch <base> -- <url> <dir>`; después `fetch --prune origin`. Luego `checkout --force -B <branch> refs/remotes/origin/<origen>` y `clean -ffdx`. Sin branch de trabajo, `<branch>` y `<origen>` son el base. Con branch de trabajo, `<branch>` es ese y `<origen>` es él mismo si ya está en el remoto, o el base si todavía no. El branch de trabajo se rechaza aquí si no empieza por `code-mill/`, si es el base o si es un prohibido.
 
@@ -178,6 +178,20 @@ Versiones probadas: `sbx` v0.55.0, Claude Code 2.1.335, Codex 0.173.0. Dentro de
 4. Se borra `refs/cm-incoming/<ejecución>`, haya pasado lo que haya pasado.
 
 La carpeta de trabajo del espejo no recibe nada directamente del sandbox. Sí puede contener trabajo de un agente cuando se prepara sobre un branch `code-mill/…` que ya está en el remoto: son archivos, y `git` en el host no ejecuta nada de ellos.
+
+### Cuentas de git por proyecto
+
+Un proyecto puede nombrar una cuenta de git (`git_account`): solo el **nombre** de un perfil del runner, como `personal` o `banco` (minúsculas, números y guiones, empieza por letra, 32 como mucho; se valida en `core` y otra vez en el runner). Nulo es lo de siempre: la configuración de git del host. La credencial nunca pasa por el plano de control: el nombre viaja en el trabajo (de agente y de grabación) y la llave vive en el host del runner, en el archivo de `RUNNER_GIT_ACCOUNTS`:
+
+```json
+{ "accounts": { "personal": { "sshKey": "/Users/ana/.ssh/id_ed25519_personal" } } }
+```
+
+Se valida al arrancar (Zod estricto, ruta absoluta y sin caracteres de control, y la llave debe existir; no se lee); si el archivo no vale, el runner no arranca. Con cuenta, el espejo corre el `clone`, el `fetch` de `origin` y el `push` de ese proyecto con `GIT_SSH_COMMAND=ssh -i '<llave>' -o IdentitiesOnly=yes` (git lo pasa por `sh`: la ruta va entre comillas simples) y el resto del entorno del runner; los demás `git` no cambian. Las barreras del push son las mismas. Si el trabajo nombra un perfil que el runner no tiene, o la URL no es ssh, falla antes de tocar el espejo: sin clonar ni crear el sandbox.
+
+**Solo con URL ssh.** Un perfil es una llave SSH: con una URL `https://` no tendría efecto, así que la combinación se rechaza (en `core` al crear, en el servidor con la fila completa al editar, porque la URL y la cuenta pueden cambiar por separado, en el panel con un aviso y otra vez en el runner) en vez de ignorar el perfil en silencio.
+
+Límites: `IdentitiesOnly` no quita las `IdentityFile` que `~/.ssh/config` tenga para ese host; se ofrecen después de la del perfil. Una llave con frase necesita estar en el agente de SSH (no hay terminal para pedirla). Un runner anterior a este cambio no conoce el campo, lo descarta y usaría la config del host: hay que actualizar los runners antes de darle cuenta a un proyecto.
 
 ### Adaptadores de motores
 
@@ -395,7 +409,7 @@ Programado en la fase 12 para ejecuciones sueltas; los flujos lo usarán tal cua
 - Un requerimiento es un branch nuevo, `code-mill/<id corto>`, creado desde el branch base. El nombre lo arma y valida `workBranchName` (`packages/core/src/branches.ts`): el prefijo más minúsculas, números y guiones. En una ejecución suelta el id corto son los 8 primeros caracteres de su id; en un flujo se fijará al crear la ejecución de flujo y se pasará a `createRun`.
 - Ejecución que escribe (`repo_access = write`): el espejo se prepara en ese branch (desde el remoto si ya existe; si no, desde el base). Al terminar el motor, el runner trae el branch con `git fetch sandbox-<nombre>` **antes** de eliminar el sandbox, y hace push. La siguiente parte de ahí.
 - Ejecución que lee: no se trae nada del sandbox. Lo que cambie muere con él, aunque haya hecho commits. Puede llevar `work_branch` para leer lo que otra ya subió.
-- El sandbox sigue sin credenciales y sin red hacia el servidor de git. El push usa las credenciales de git del host.
+- El sandbox sigue sin credenciales y sin red hacia el servidor de git. El push usa las credenciales de git del host: las de por defecto o, si el proyecto tiene cuenta de git, la llave de ese perfil del runner.
 - Solo se sube si el motor terminó bien. Sin commits nuevos no hay push y la ejecución termina bien (evento `push` con `unchanged`).
 - Lo que el agente deje sin commit, o en otro branch, no sale del sandbox.
 - Al final la persona recibe solo el nombre del branch.
@@ -548,12 +562,12 @@ Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que 
 8. Toda acción administrativa del panel queda en el registro de auditoría. **(0.1)** Crear, editar y asignar flujos se audita; las respuestas dadas en Slack quedan en la bitácora del flujo.
 9. Los motores corren con permisos omitidos únicamente dentro del sandbox, nunca en el host.
 10. **(0.1) Excepción de grabación.** En el host solo corre código del repo durante un paso Grabación y en un runner con cupo de grabación. Del branch base, lo que la receta necesite. Del branch de un agente, únicamente el bundle de JavaScript generado en el sandbox; compilar lo nativo de ese branch exige una respuesta afirmativa de un usuario permitido en Slack.
-11. **(0.1) Push.** Solo el runner hace push, solo al branch `code-mill/…` del requerimiento, sin forzar y pasando las dos barreras. Nunca al branch base ni a los prohibidos.
+11. **(0.1) Push.** Solo el runner hace push, solo al branch `code-mill/…` del requerimiento, sin forzar y pasando las dos barreras. Nunca al branch base ni a los prohibidos. Las credenciales de git viven solo en el host del runner: un proyecto puede elegir una cuenta, pero lo que viaja es el nombre del perfil, nunca la llave.
 12. **(0.1) Confianza.** Registrar un proyecto es confiar en su contenido: solo un `admin` lo hace.
 
 ## Límites conocidos
 
-- Repos privados: el espejo usa las credenciales de `git` del host, también para el push; no hay credenciales por proyecto.
+- Repos privados: el espejo usa las credenciales de `git` del host, también para el push. Por proyecto solo se elige un perfil de llave SSH del runner (`git_account`); no hay credenciales https por proyecto, y todos los runners que puedan tomar sus ejecuciones deben tener el perfil.
 - Los commits de un agente salen con el autor del proyecto (`git_author_name` y `git_author_email`), como autor y como committer. El runner lo fija con `git config --global` dentro del sandbox antes de arrancar el motor; se lee al reclamar, como las barreras. Es una atribución, no un control: el agente puede cambiarlo (`--author`, `-c user.name=…`) y ninguna de las dos barreras lo comprueba: rechazar el push por el autor sería una regla nueva que haría fallar un paso por algo que no protege nada. Si se quiere, es una decisión pendiente.
 - El espejo acumula branches locales `code-mill/*` y referencias `refs/sandboxes/*`; los branches `code-mill/*` viejos del remoto tampoco se borran.
 - Si un runner muere después del push y antes de informar, la ejecución vuelve a la cola y el nuevo intento sigue sobre el branch ya subido.

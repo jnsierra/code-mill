@@ -4,6 +4,7 @@ import { FakeSandboxDriver, SbxDriver, spawnProcess } from '@code-mill/sandbox';
 import { loadRunnerConfig, type RunnerConfig } from './config.js';
 import { HttpControlPlane, type ControlPlane } from './control-plane.js';
 import { fakeEngineScript } from './fake-engine.js';
+import { loadGitAccounts, type GitAccounts } from './git-accounts.js';
 import { FakeRecordingHost, fakeRecipe } from './recording/fake.js';
 import { HostRecordingHost, type RecordingHost } from './recording/host.js';
 import {
@@ -24,8 +25,20 @@ const log = (message: string) => {
   console.log(`${new Date().toISOString()} ${message}`);
 };
 
+/** Perfiles de cuenta de git: si el archivo falta o no vale, el runner no arranca. */
+let gitAccounts: GitAccounts = new Map();
+if (config.gitAccountsFile !== null) {
+  try {
+    gitAccounts = await loadGitAccounts(config.gitAccountsFile);
+    log(`cuentas de git: ${[...gitAccounts.keys()].join(', ') || 'ninguna'}`);
+  } catch (error) {
+    log(`no se pudieron cargar las cuentas de git: ${(error as Error).message}`);
+    process.exit(1);
+  }
+}
+
 const reposDir = join(config.workDir, 'repos');
-const mirror = new RepoMirror(reposDir, undefined, log);
+const mirror = new RepoMirror(reposDir, undefined, log, undefined, gitAccounts);
 // Solo con el driver `fake`: ahí deja el motor simulado lo que un agente dejaría en su sandbox.
 const fakeSandboxesDir = join(config.workDir, 'fake-sandboxes');
 const controlPlane = new HttpControlPlane(config.baseUrl, config.token);

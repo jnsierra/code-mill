@@ -46,6 +46,8 @@ export const projectSchema = z.object({
   /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
   gitAuthorName: z.string().min(1),
   gitAuthorEmail: z.string().min(1),
+  /** Perfil de cuenta de git del runner (solo el nombre). `null`: la config de git del host. */
+  gitAccount: z.string().min(1).nullable(),
   active: z.boolean(),
   createdAt: date,
   updatedAt: date,

@@ -33,6 +33,11 @@ export const projects = pgTable('projects', {
   /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
   gitAuthorName: text('git_author_name').notNull().default('code-mill'),
   gitAuthorEmail: text('git_author_email').notNull().default('code-mill@localhost'),
+  /**
+   * Perfil de cuenta de git del runner (`RUNNER_GIT_ACCOUNTS`): solo el nombre; la llave vive
+   * en el host del runner. Nulo: la configuración de git por defecto del host.
+   */
+  gitAccount: text('git_account'),
   active: boolean('active').notNull().default(true),
   createdAt: createdAt(),
   updatedAt: updatedAt(),

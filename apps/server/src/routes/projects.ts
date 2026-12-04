@@ -2,6 +2,7 @@ import {
   addSlackChannelRequestSchema,
   addSlackUserRequestSchema,
   createProjectRequestSchema,
+  gitAccountProblem,
   updateProjectRequestSchema,
   type Project,
   type ProjectDetailResponse,
@@ -32,6 +33,7 @@ const TRACKED = [
   'forbiddenCommitPrefixes',
   'gitAuthorName',
   'gitAuthorEmail',
+  'gitAccount',
 ] as const;
 
 function sameValue(a: unknown, b: unknown): boolean {
@@ -112,6 +114,12 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
       await db.transaction(async (tx) => {
         const [current] = await tx.select().from(projects).where(eq(projects.id, id)).for('update');
         if (!current) throw new HttpError(404, 'not_found', 'El proyecto no existe');
+        // La URL y la cuenta pueden llegar por separado: se comprueban con la fila resultante.
+        const problem = gitAccountProblem(
+          body.repoUrl ?? current.repoUrl,
+          body.gitAccount === undefined ? current.gitAccount : body.gitAccount,
+        );
+        if (problem !== null) throw new HttpError(400, 'invalid_request', problem);
 
         const changes: Record<string, { from: unknown; to: unknown }> = {};
         for (const field of TRACKED) {

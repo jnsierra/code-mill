@@ -210,6 +210,8 @@ El push tiene dos barreras que no comparten código, y un cambio en una se repit
 
 "Commits nuevos" son los que no están en `refs/remotes/origin/*`; no uses `--remotes` a secas, porque `sbx` deja en el espejo referencias del sandbox. Las pruebas de `apps/runner/src/repo-mirror.test.ts` usan `git` real: cada rechazo de la barrera 1 se prueba con un hook que lo deja pasar todo, y cada uno de la barrera 2 con `git push` directo.
 
+Cuenta de git por proyecto (`projects.git_account`): es solo el nombre de un perfil del runner, nunca una credencial. La llave vive en el archivo de `RUNNER_GIT_ACCOUNTS` del host (`apps/runner/src/git-accounts.ts`) y `RepoMirror.gitEnvFor` la convierte en `GIT_SSH_COMMAND` solo para `clone`, `fetch` de `origin` y `push`; un perfil que falte o una URL https fallan antes de tocar el espejo. Una cuenta solo vale con URL ssh (`gitAccountProblem`, en `core`; el PATCH la comprueba con la fila completa). Con cuenta, el espejo va en otra carpeta (`dirFor`); sin cuenta, la de siempre.
+
 `runJob` llama a `deliver` con el sandbox todavía vivo. Un `git push` que ya empezó no se corta al cancelar; todo lo anterior sí.
 
 ## Flujos

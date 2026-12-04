@@ -843,4 +843,37 @@ describe('herramientas bloqueadas y autor de los commits en el trabajo', () => {
     expect(second?.disallowedTools).toEqual(['CronCreate', 'WebSearch']);
     expect(second?.project.gitAuthor).toEqual({ name: 'Fábrica', email: 'fabrica@example.com' });
   });
+
+  it('el trabajo lleva el nombre de la cuenta de git del proyecto, leído al reclamar', async () => {
+    const before = await createRun();
+    const after = await createRun();
+    const runner = await createRunner(2);
+    const first = await runner.claim();
+    expect(first?.runId).toBe(before);
+    expect(first?.project.gitAccount).toBeNull();
+
+    const setAccount = (payload: Record<string, unknown>) =>
+      admin.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
+    const edited = await setAccount({
+      repoUrl: 'git@github.com:example/demo.git',
+      gitAccount: 'banco',
+    });
+    expect(edited.statusCode, edited.body).toBe(200);
+    try {
+      const second = await runner.claim();
+      expect(second?.runId).toBe(after);
+      expect(second?.project).toMatchObject({
+        repoUrl: 'git@github.com:example/demo.git',
+        gitAccount: 'banco',
+      });
+      // Nada más que el nombre: ninguna llave ni ruta del host viaja en el trabajo.
+      expect(JSON.stringify(second)).not.toMatch(/sshKey|\.ssh/);
+    } finally {
+      const restored = await setAccount({
+        repoUrl: 'https://github.com/example/demo.git',
+        gitAccount: null,
+      });
+      expect(restored.statusCode, restored.body).toBe(200);
+    }
+  });
 });

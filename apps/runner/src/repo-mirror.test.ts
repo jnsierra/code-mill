@@ -1,15 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnProcess, type ProcessRunner } from '@code-mill/sandbox';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { artifactName } from './artifacts.js';
+import { gitSshCommand, type GitAccounts } from './git-accounts.js';
 import { DEFAULT_HOOKS_DIR, RepoMirror, type JobProject, type RepoJob } from './repo-mirror.js';
 
 const project: JobProject = {
   name: 'demo',
   repoUrl: 'https://github.com/example/demo.git',
+  gitAccount: null,
   defaultBranch: 'main',
   allowedNetworkHosts: [],
   forbiddenBranches: [],
@@ -195,22 +198,33 @@ describe('RepoMirror: comandos de git', () => {
 });
 
 const LOCAL_URL = 'https://example.com/origen.git';
+/** La misma carpeta de origen, como URL ssh: la única que admite una cuenta de git. */
+const LOCAL_SSH_URL = 'git@example.com:origen.git';
 
 /** Como el origen de prueba es una carpeta local, se salta solo la validación de la URL. */
-function createLocalMirror(mirrorRoot: string, origin: string, hooksDir?: string) {
+function createLocalMirror(
+  mirrorRoot: string,
+  origin: string,
+  hooksDir?: string,
+  accounts?: GitAccounts,
+) {
   /** Cada `git` que corrió, sin las opciones -c de seguridad. */
   const calls: string[][] = [];
+  /** El `GIT_SSH_COMMAND` con que corrió cada uno, en el mismo orden. */
+  const sshCommands: (string | undefined)[] = [];
   const mirror = new RepoMirror(
     mirrorRoot,
     (command, args, options) => {
       calls.push(args.slice(8));
-      const real = args.map((arg) => (arg === LOCAL_URL ? origin : arg));
+      sshCommands.push(options?.env?.GIT_SSH_COMMAND);
+      const real = args.map((arg) => (arg === LOCAL_URL || arg === LOCAL_SSH_URL ? origin : arg));
       return spawnProcess(command, real, options);
     },
     undefined,
     hooksDir,
+    accounts,
   );
-  return Object.assign(mirror, { calls });
+  return Object.assign(mirror, { calls, sshCommands });
 }
 
 describe('RepoMirror: con git de verdad', () => {
@@ -479,6 +493,40 @@ describe('RepoMirror: push del branch de trabajo (barrera 1)', () => {
     // No queda la referencia temporal, y la carpeta de trabajo del espejo no cambió.
     expect(git(dir, 'for-each-ref', 'refs/cm-incoming')).toBe('');
     expect(git(dir, 'rev-parse', 'HEAD').trim()).toBe(main);
+  });
+
+  it('con cuenta de git, trae y sube con la llave del perfil y pasa por las mismas barreras', async () => {
+    const hooks = join(root, 'hooks-permisivos');
+    const key = '/llaves/banco';
+    const withKey = createLocalMirror(
+      join(root, 'espejos-banco'),
+      origin,
+      hooks,
+      new Map([['banco', { sshKey: key }]]),
+    );
+    const job = writeJob({ project: { repoUrl: LOCAL_SSH_URL, gitAccount: 'banco' } });
+    const dir = await withKey.use(job, (repoDir) => Promise.resolve(repoDir));
+    expect(dir).not.toBe(mirror.dirFor({ ...project, repoUrl: LOCAL_SSH_URL }));
+    const sandbox = join(root, job.sandboxName);
+    git(root, 'clone', '--quiet', dir, sandbox);
+    git(dir, 'remote', 'add', `sandbox-${job.sandboxName}`, sandbox);
+    const change = await commit(sandbox, '.github/workflows/x.yml', 'x\n', 'toca lo protegido');
+    // La barrera 1 rechaza igual que sin cuenta.
+    await expect(withKey.deliver(job, never)).resolves.toMatchObject({ status: 'rejected' });
+    git(sandbox, 'reset', '--quiet', '--hard', 'HEAD~1');
+    const good = await commit(sandbox, 'src/a.txt', 'a\n', 'cambio');
+    expect(await withKey.deliver(job, never)).toMatchObject({ status: 'pushed', to: good });
+    expect(refsOf(origin)).toContain(`refs/heads/code-mill/abc12345 ${good}`);
+    expect(change).not.toBe(good);
+
+    const ssh = gitSshCommand({ sshKey: key });
+    const withEnv = withKey.calls.filter((_call, index) => withKey.sshCommands[index] === ssh);
+    // clone, fetch de origin en cada entrega y el push; nada más lleva la llave.
+    expect(
+      withEnv.map((call) => call.find((arg) => ['clone', 'fetch', 'push'].includes(arg))),
+    ).toEqual(['clone', 'fetch', 'fetch', 'push']);
+    expect(withEnv.every((call) => !call.includes(`sandbox-${job.sandboxName}`))).toBe(true);
+    expect(withKey.sshCommands.filter((value) => value !== undefined && value !== ssh)).toEqual([]);
   });
 
   it('el push es un refspec explícito por hash, sin --force, con el hook fijado y tras "--"', async () => {
@@ -964,5 +1012,176 @@ describe('artifactName', () => {
     ['///', 'artefacto'],
   ])('%s → %s', (input, expected) => {
     expect(artifactName(input)).toBe(expected);
+  });
+});
+
+describe('RepoMirror: cuenta de git del proyecto', () => {
+  const SSH_URL = 'git@example.com:example/demo.git';
+  const KEY = "/llaves/con espacio/it's";
+  let root: string;
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'code-mill-cuentas-'));
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  /** Anota cada `git` con su entorno; responde que todo salió bien. */
+  const recorder = (accounts: GitAccounts = new Map([['banco', { sshKey: KEY }]])) => {
+    const calls: { args: string[]; env: Readonly<Record<string, string>> | undefined }[] = [];
+    const run: ProcessRunner = (_command, args, options) => {
+      calls.push({ args: args.slice(8), env: options?.env });
+      return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+    };
+    return { calls, mirror: new RepoMirror(root, run, undefined, undefined, accounts) };
+  };
+  const withAccount = (gitAccount: string, repoUrl = SSH_URL) =>
+    makeJob({ project: { repoUrl, gitAccount } });
+
+  it('GIT_SSH_COMMAND usa solo la llave del perfil, citada para sh', () => {
+    expect(gitSshCommand({ sshKey: KEY })).toBe(
+      `ssh -i '/llaves/con espacio/it'\\''s' -o IdentitiesOnly=yes`,
+    );
+    expect(() => gitSshCommand({ sshKey: 'relativa' })).toThrow();
+    expect(() => gitSshCommand({ sshKey: '/a\nb' })).toThrow();
+  });
+
+  it('clona y trae con la llave del perfil; sin cuenta, git corre con el entorno de siempre', async () => {
+    const { calls, mirror } = recorder();
+    await mirror.use(withAccount('banco'), () => Promise.resolve());
+    // Como si el clon hubiera salido: la segunda vez trae lo nuevo.
+    await mkdir(join(mirror.dirFor(withAccount('banco').project), '.git'), { recursive: true });
+    await mirror.use(withAccount('banco'), () => Promise.resolve());
+    const network = calls.filter(
+      (call) => call.args.includes('clone') || call.args.includes('fetch'),
+    );
+    expect(
+      network.map((call) => call.args.find((arg) => arg === 'clone' || arg === 'fetch')),
+    ).toEqual(['clone', 'fetch']);
+    for (const call of network) {
+      expect(call.env?.GIT_SSH_COMMAND).toBe(gitSshCommand({ sshKey: KEY }));
+      // El resto del entorno sigue: git necesita el PATH y el HOME del runner.
+      expect(call.env?.PATH).toBe(process.env.PATH);
+    }
+    // Lo que no habla con el remoto no lleva la llave.
+    for (const call of calls.filter((entry) => !network.includes(entry))) {
+      expect(call.env).toBeUndefined();
+    }
+
+    const plain = recorder();
+    await plain.mirror.use(makeJob(), () => Promise.resolve());
+    expect(plain.calls.every((call) => call.env === undefined)).toBe(true);
+  });
+
+  it.each([
+    ['un perfil que el runner no tiene', withAccount('personal'), /RUNNER_GIT_ACCOUNTS/],
+    ['un nombre que es propiedad de Object', withAccount('constructor'), /RUNNER_GIT_ACCOUNTS/],
+    ['un nombre que parece opción', withAccount('--upload-pack=x'), /./],
+    ['una URL https', withAccount('banco', 'https://github.com/example/demo.git'), /ssh/],
+  ])('falla antes de ejecutar git con %s', async (_label, job, message) => {
+    const { calls, mirror } = recorder();
+    let called = false;
+    await expect(
+      mirror.use(job, () => {
+        called = true;
+        return Promise.resolve();
+      }),
+    ).rejects.toThrow(message);
+    await expect(
+      mirror.deliver({ ...job, repoAccess: 'write', workBranch: 'code-mill/abc12345' }, never),
+    ).rejects.toThrow(message);
+    await expect(mirror.checkoutBase(job.project, join(root, 'grabacion'), never)).rejects.toThrow(
+      message,
+    );
+    expect(called).toBe(false);
+    expect(calls).toEqual([]);
+    await expect(stat(join(root, 'grabacion'))).rejects.toThrow();
+  });
+
+  it('el espejo se separa por cuenta; sin cuenta, la carpeta es la de antes', () => {
+    const mirror = new RepoMirror(root);
+    const base = { ...project, repoUrl: SSH_URL };
+    const hash = createHash('sha256').update(SSH_URL).digest('hex').slice(0, 10);
+    expect(mirror.dirFor(base)).toBe(join(root, `demo-${hash}`));
+    const banco = mirror.dirFor({ ...base, gitAccount: 'banco' });
+    const personal = mirror.dirFor({ ...base, gitAccount: 'personal' });
+    expect(new Set([mirror.dirFor(base), banco, personal]).size).toBe(3);
+  });
+
+  describe('con git de verdad', () => {
+    let origin: string;
+    beforeEach(async () => {
+      origin = join(root, 'origen');
+      execFileSync('git', ['init', '--quiet', '--initial-branch', 'main', origin]);
+      await writeFile(join(origin, 'README.md'), 'uno\n');
+      git(origin, 'add', '.');
+      git(origin, 'commit', '--quiet', '-m', 'uno');
+    });
+
+    /** Espejo cuyo `SSH_URL` es en realidad la carpeta del origen. */
+    const localMirror = (accounts: GitAccounts) =>
+      new RepoMirror(
+        join(root, 'espejos'),
+        (command, args, options) =>
+          spawnProcess(
+            command,
+            args.map((arg) => (arg === SSH_URL ? origin : arg)),
+            options,
+          ),
+        undefined,
+        undefined,
+        accounts,
+      );
+
+    it('la misma URL con y sin cuenta, o con dos cuentas, usa espejos distintos', async () => {
+      const mirror = localMirror(
+        new Map([
+          ['banco', { sshKey: KEY }],
+          ['personal', { sshKey: '/llaves/personal' }],
+        ]),
+      );
+      const dirs = await Promise.all(
+        [null, 'banco', 'personal'].map((gitAccount) =>
+          mirror.use(makeJob({ project: { repoUrl: SSH_URL, gitAccount } }), (dir) =>
+            Promise.resolve(dir),
+          ),
+        ),
+      );
+      expect(new Set(dirs).size).toBe(3);
+      for (const dir of dirs) {
+        expect(await readFile(join(dir, 'README.md'), 'utf8')).toBe('uno\n');
+      }
+    });
+
+    it('git invoca ssh con la llave del perfil (un ssh de mentira en el PATH)', async () => {
+      const bin = join(root, 'bin');
+      const log = join(root, 'ssh.log');
+      await mkdir(bin);
+      await writeFile(
+        join(bin, 'ssh'),
+        `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\necho 'sin red en la prueba' >&2\nexit 255\n`,
+      );
+      await chmod(join(bin, 'ssh'), 0o755);
+      vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+      vi.stubEnv('GIT_SSH', '');
+      // Sin mapear la URL: git sale por ssh hacia un host que no existe.
+      const mirror = new RepoMirror(
+        join(root, 'espejos'),
+        undefined,
+        undefined,
+        undefined,
+        new Map([['banco', { sshKey: KEY }]]),
+      );
+      await expect(
+        mirror.use(withAccount('banco', 'git@host-de-prueba.invalid:example/demo.git'), () =>
+          Promise.resolve(),
+        ),
+      ).rejects.toThrow(/git clone falló/);
+      const args = (await readFile(log, 'utf8')).split('\n');
+      // La ruta llega entera, con su espacio y su comilla, como un solo argumento.
+      expect(args.slice(0, 4)).toEqual(['-i', KEY, '-o', 'IdentitiesOnly=yes']);
+      expect(args).toContain('git@host-de-prueba.invalid');
+    });
   });
 });

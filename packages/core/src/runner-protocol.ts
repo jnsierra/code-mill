@@ -140,6 +140,11 @@ export const runnerJobSchema = z.object({
     forbiddenCommitPrefixes: z.array(z.string()),
     /** Autor (y committer) de los commits del agente. El runner lo fija en el sandbox. */
     gitAuthor: z.object({ name: z.string(), email: z.string() }).default({ ...DEFAULT_GIT_AUTHOR }),
+    /**
+     * Perfil de cuenta de git del runner con el que se clona, se trae y se sube. Solo el nombre:
+     * la llave vive en el host del runner (`RUNNER_GIT_ACCOUNTS`). `null`: la config del host.
+     */
+    gitAccount: z.string().nullable().default(null),
   }),
   /** `write`: al terminar el motor, el runner trae el branch del sandbox y lo sube. */
   repoAccess: repoAccessSchema,
@@ -207,6 +212,8 @@ export const runnerRecordingJobSchema = z.object({
     /** Branch base: de él salen siempre los scripts de soporte y los subflujos de Maestro. */
     defaultBranch: z.string(),
     forbiddenBranches: z.array(z.string()),
+    /** Perfil de cuenta de git del runner, como en el trabajo de un agente. */
+    gitAccount: z.string().nullable().default(null),
   }),
   /** Ruta de la prueba, relativa a la carpeta de pruebas de la receta. */
   test: z.string(),

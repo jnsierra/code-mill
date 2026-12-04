@@ -34,6 +34,12 @@ const envSchema = z.object({
   /** Programas para recortar, recomprimir y sacar pantallazos del video. */
   RUNNER_FFMPEG: z.string().min(1).default('ffmpeg'),
   RUNNER_FFPROBE: z.string().min(1).default('ffprobe'),
+  /**
+   * Archivo de perfiles de cuenta de git (JSON, fuera del repo): el nombre que un proyecto elige
+   * en el panel y la llave SSH con la que el runner clona, trae y sube. Sin él, solo sirven los
+   * proyectos sin cuenta, con la config de git del host.
+   */
+  RUNNER_GIT_ACCOUNTS: z.string().min(1).optional(),
 });
 
 export interface RunnerConfig {
@@ -46,6 +52,8 @@ export interface RunnerConfig {
   pollMs: number;
   fakeSeconds: number;
   fakeArtifacts: boolean;
+  /** Archivo de perfiles de cuenta de git, o `null`. */
+  gitAccountsFile: string | null;
   recording: {
     enabled: boolean;
     recipesFile: string | null;
@@ -73,6 +81,10 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
     pollMs: parsed.data.RUNNER_POLL_SECONDS * 1000,
     fakeSeconds: parsed.data.RUNNER_FAKE_SECONDS,
     fakeArtifacts: parsed.data.RUNNER_FAKE_ARTIFACTS === '1',
+    gitAccountsFile:
+      parsed.data.RUNNER_GIT_ACCOUNTS === undefined
+        ? null
+        : resolve(parsed.data.RUNNER_GIT_ACCOUNTS),
     recording: {
       enabled: parsed.data.RUNNER_RECORDING === '1',
       recipesFile:

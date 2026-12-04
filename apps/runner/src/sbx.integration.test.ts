@@ -48,6 +48,7 @@ function job(engine: Engine, model: string): RunnerJob {
     project: {
       name: 'ejemplo',
       repoUrl: 'https://github.com/octocat/Hello-World.git',
+      gitAccount: null,
       defaultBranch: 'master',
       allowedNetworkHosts: [],
       forbiddenBranches: [],

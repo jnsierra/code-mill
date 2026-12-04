@@ -8,7 +8,7 @@ El diseño está en «Grabación en el host» de [`arquitectura.md`](arquitectur
 
 Solo durante un paso Grabación y solo en un runner con `RUNNER_RECORDING=1`. Siempre:
 
-- `git`, desde el espejo del repo: un clon local del branch base en una carpeta de trabajo propia (`<RUNNER_WORK_DIR>/recording/work/<ejecución>/repo`), sin hooks ni remoto.
+- `git`, desde el espejo del repo: un clon local del branch base en una carpeta de trabajo propia (`<RUNNER_WORK_DIR>/recording/work/<ejecución>/repo`), sin hooks ni remoto. El espejo se pone al día con la cuenta de git del proyecto, si tiene (perfil de `RUNNER_GIT_ACCOUNTS`, como en una ejecución de agente); si este runner no tiene el perfil, la grabación falla antes de clonar y sin ejecutar nada.
 - `xcrun simctl` (comprobar el simulador, ver si la app está instalada, cerrarla), `ffprobe` y `ffmpeg` (recortar, recomprimir y sacar pantallazos del video), y `ps` para limpiar.
 - El **script de la prueba del branch base**, que hace el ingreso y corre Maestro con **la prueba del branch base**. Siempre corre en el clon del base, con la prueba y los subflujos del base, también al grabar el branch de un agente: de ese branch nunca se lee la prueba.
 

@@ -121,6 +121,34 @@ export const projectRepoUrlSchema = z
     'Usa una URL https://, ssh:// o git@host:ruta',
   );
 
+/**
+ * Nombre de un perfil de cuenta de git del runner (`RUNNER_GIT_ACCOUNTS`). Es solo un nombre: la
+ * llave vive en el host del runner y nunca pasa por el plano de control. Empieza por una letra
+ * minúscula, así que no se lee como opción.
+ */
+export const GIT_ACCOUNT_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
+export const gitAccountSchema = z
+  .string()
+  .trim()
+  .regex(
+    GIT_ACCOUNT_PATTERN,
+    'La cuenta de git empieza por una letra minúscula y solo lleva minúsculas, números y guiones (32 como mucho)',
+  );
+
+/** `true` si la URL del repo es ssh (`ssh://…` o `usuario@host:ruta`), la única que usa una llave. */
+export function isSshRepoUrl(repoUrl: string): boolean {
+  return /^(ssh:\/\/|[A-Za-z0-9._-]+@)/.test(repoUrl.trim());
+}
+
+/**
+ * Problema de combinar una URL con una cuenta de git, o `null`. Un perfil es una llave SSH: con
+ * una URL https no tendría efecto, así que se rechaza en vez de ignorarlo en silencio.
+ */
+export function gitAccountProblem(repoUrl: string, gitAccount: string | null): string | null {
+  if (gitAccount === null || isSshRepoUrl(repoUrl)) return null;
+  return 'Una cuenta de git solo se usa con una URL ssh (ssh:// o git@host:ruta): con https no tendría efecto';
+}
+
 /** Host de red, con comodín inicial y puerto opcionales: `api.example.com`, `*.example.com:443`. */
 export const networkHostSchema = z
   .string()
@@ -132,22 +160,29 @@ export const networkHostSchema = z
     'Host inválido: usa algo como api.example.com o *.example.com',
   );
 
-export const createProjectRequestSchema = z.object({
-  name: projectName,
-  repoUrl: projectRepoUrlSchema,
-  defaultBranch: projectBranchSchema.default('main'),
-  defaultEngine: engineSchema.default('claude'),
-  allowedNetworkHosts: z.array(networkHostSchema).max(100).default([]),
-  /** Branches a los que el runner nunca sube, además del branch base. */
-  forbiddenBranches: forbiddenBranchesSchema.default([]),
-  /** Rutas que un commit subido por el runner no puede tocar. */
-  protectedPaths: protectedPathsSchema.default([...DEFAULT_PROTECTED_PATHS]),
-  /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
-  forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema.default([]),
-  /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
-  gitAuthorName: gitAuthorNameSchema.default(DEFAULT_GIT_AUTHOR.name),
-  gitAuthorEmail: gitAuthorEmailSchema.default(DEFAULT_GIT_AUTHOR.email),
-});
+export const createProjectRequestSchema = z
+  .object({
+    name: projectName,
+    repoUrl: projectRepoUrlSchema,
+    defaultBranch: projectBranchSchema.default('main'),
+    defaultEngine: engineSchema.default('claude'),
+    allowedNetworkHosts: z.array(networkHostSchema).max(100).default([]),
+    /** Branches a los que el runner nunca sube, además del branch base. */
+    forbiddenBranches: forbiddenBranchesSchema.default([]),
+    /** Rutas que un commit subido por el runner no puede tocar. */
+    protectedPaths: protectedPathsSchema.default([...DEFAULT_PROTECTED_PATHS]),
+    /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
+    forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema.default([]),
+    /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
+    gitAuthorName: gitAuthorNameSchema.default(DEFAULT_GIT_AUTHOR.name),
+    gitAuthorEmail: gitAuthorEmailSchema.default(DEFAULT_GIT_AUTHOR.email),
+    /** Perfil de cuenta de git del runner. `null`: la configuración de git por defecto del host. */
+    gitAccount: gitAccountSchema.nullable().default(null),
+  })
+  .superRefine((value, ctx) => {
+    const problem = gitAccountProblem(value.repoUrl, value.gitAccount);
+    if (problem !== null) ctx.addIssue({ code: 'custom', path: ['gitAccount'], message: problem });
+  });
 export type CreateProjectRequest = z.input<typeof createProjectRequestSchema>;
 
 export const updateProjectRequestSchema = z
@@ -162,6 +197,8 @@ export const updateProjectRequestSchema = z
     forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema,
     gitAuthorName: gitAuthorNameSchema,
     gitAuthorEmail: gitAuthorEmailSchema,
+    /** `null` la quita. Que case con la URL lo comprueba el servidor con la fila completa. */
+    gitAccount: gitAccountSchema.nullable(),
     active: z.boolean(),
   })
   .partial()

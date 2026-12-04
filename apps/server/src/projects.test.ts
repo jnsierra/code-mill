@@ -167,6 +167,81 @@ describe('proyectos', () => {
     });
   });
 
+  it('nace sin cuenta de git; se pone, se cambia y se quita, y se audita', async () => {
+    const ssh = 'git@github.com:example/demo.git';
+    const project = await createProject({ repoUrl: ssh });
+    const detail = async () =>
+      projectDetailResponseSchema.parse(
+        (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+      ).project;
+    expect((await detail()).gitAccount).toBeNull();
+
+    const patch = (payload: Record<string, unknown>) =>
+      admin.request({ method: 'PATCH', url: `/api/projects/${project.id}`, payload });
+    expect((await patch({ gitAccount: 'personal' })).statusCode).toBe(200);
+    expect((await detail()).gitAccount).toBe('personal');
+    expect((await patch({ gitAccount: null })).statusCode).toBe(200);
+    expect((await detail()).gitAccount).toBeNull();
+
+    const entries = await audit(project.id);
+    expect(entries.map((entry) => entry.details)).toMatchObject([
+      { gitAccount: null },
+      { changes: { gitAccount: { from: null, to: 'personal' } } },
+      { changes: { gitAccount: { from: 'personal', to: null } } },
+    ]);
+  });
+
+  it('crea con cuenta de git y la deja en la auditoría', async () => {
+    const project = await createProject({
+      repoUrl: 'ssh://git@github.com/example/demo.git',
+      gitAccount: 'banco',
+    });
+    const detail = projectDetailResponseSchema.parse(
+      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+    );
+    expect(detail.project.gitAccount).toBe('banco');
+    expect((await audit(project.id))[0]?.details).toMatchObject({ gitAccount: 'banco' });
+  });
+
+  it('rechaza una cuenta de git inválida o con URL https, también por separado al editar', async () => {
+    for (const payload of [
+      { ...valid(), repoUrl: 'git@github.com:example/demo.git', gitAccount: '--upload-pack=x' },
+      { ...valid(), gitAccount: 'banco' },
+    ]) {
+      const response = await admin.request({ method: 'POST', url: '/api/projects', payload });
+      expect(response.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+
+    const https = await createProject();
+    const withAccount = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${https.id}`,
+      payload: { gitAccount: 'banco' },
+    });
+    expect(withAccount.statusCode, withAccount.body).toBe(400);
+    expect(withAccount.json<{ error: string }>().error).toMatch(/ssh/);
+
+    const ssh = await createProject({
+      repoUrl: 'git@github.com:example/demo.git',
+      gitAccount: 'banco',
+    });
+    const toHttps = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${ssh.id}`,
+      payload: { repoUrl: 'https://github.com/example/demo.git' },
+    });
+    expect(toHttps.statusCode, toHttps.body).toBe(400);
+    // Cambiar a https y quitar la cuenta a la vez sí vale.
+    const both = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${ssh.id}`,
+      payload: { repoUrl: 'https://github.com/example/demo.git', gitAccount: null },
+    });
+    expect(both.statusCode, both.body).toBe(200);
+    // Los rechazos no escribieron auditoría.
+    expect((await audit(https.id)).map((entry) => entry.action)).toEqual(['project.create']);
+  });
+
   it('nace con .github/ protegida; las barreras del push se editan y se auditan', async () => {
     const project = await createProject();
     const before = projectDetailResponseSchema.parse(

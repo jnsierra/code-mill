@@ -3,6 +3,7 @@ import {
   DEFAULT_PROTECTED_PATHS,
   ENGINES,
   WORK_BRANCH_PREFIX,
+  gitAccountProblem,
   projectDetailResponseSchema,
   projectListResponseSchema,
   type CreateProjectRequest,
@@ -133,6 +134,8 @@ interface FormValues {
   forbiddenCommitPrefixes: string;
   gitAuthorName: string;
   gitAuthorEmail: string;
+  /** Vacío: sin cuenta propia. */
+  gitAccount: string;
 }
 
 const EMPTY: FormValues = {
@@ -146,7 +149,14 @@ const EMPTY: FormValues = {
   forbiddenCommitPrefixes: '',
   gitAuthorName: DEFAULT_GIT_AUTHOR.name,
   gitAuthorEmail: DEFAULT_GIT_AUTHOR.email,
+  gitAccount: '',
 };
+
+/** La cuenta de git del formulario: vacía es `null`, que quita la cuenta. */
+function gitAccountOf(values: FormValues): string | null {
+  const account = values.gitAccount.trim();
+  return account === '' ? null : account;
+}
 
 /** Una entrada por línea, sin las vacías. */
 function lines(text: string): string[] {
@@ -171,6 +181,7 @@ function toRequest(values: FormValues): CreateProjectRequest {
     forbiddenCommitPrefixes: lines(values.forbiddenCommitPrefixes),
     gitAuthorName: values.gitAuthorName,
     gitAuthorEmail: values.gitAuthorEmail,
+    gitAccount: gitAccountOf(values),
   };
 }
 
@@ -191,6 +202,7 @@ function ProjectForm(props: {
     event.preventDefault();
     props.onSubmit(values);
   }
+  const accountProblem = gitAccountProblem(values.repoUrl, gitAccountOf(values));
 
   return (
     <form className="card stack" onSubmit={submit} aria-label="Datos del proyecto">
@@ -314,6 +326,30 @@ function ProjectForm(props: {
             Uno por línea. Un push con un commit cuyo asunto empiece así se rechaza.
           </small>
         </label>
+        <h2>Cuenta de git</h2>
+        <label>
+          Perfil del runner
+          <input
+            className="mono"
+            placeholder="personal"
+            value={values.gitAccount}
+            onChange={(event) => {
+              set('gitAccount')(event.target.value);
+            }}
+          />
+          <small className="muted">
+            Nombre de un perfil del archivo <span className="mono">RUNNER_GIT_ACCOUNTS</span> del
+            runner. El runner clona, trae y sube este repo con la llave SSH de ese perfil; la llave
+            vive en el host del runner y nunca pasa por el panel ni por el sandbox. Solo con una URL
+            ssh. Vacío: la configuración de git del host. Si el runner no tiene el perfil, la
+            ejecución falla antes de clonar.
+          </small>
+        </label>
+        {accountProblem !== null && (
+          <p className="notice warn" role="status">
+            {accountProblem}
+          </p>
+        )}
         <h2>Autor de los commits</h2>
         <p className="muted">
           Los commits que haga un agente dentro del sandbox salen con este nombre y este correo,
@@ -473,6 +509,7 @@ function ProjectDetail() {
                     forbiddenCommitPrefixes: project.forbiddenCommitPrefixes.join('\n'),
                     gitAuthorName: project.gitAuthorName,
                     gitAuthorEmail: project.gitAuthorEmail,
+                    gitAccount: project.gitAccount ?? '',
                   }}
                   disabled={!canEdit}
                   pending={update.isPending}

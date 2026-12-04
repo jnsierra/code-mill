@@ -6,6 +6,8 @@ import {
   forbiddenBranchesSchema,
   forbiddenCommitPrefixesSchema,
   forbiddenPrefixOf,
+  gitAccountProblem,
+  gitAccountSchema,
   isProtectedPath,
   projectBranchSchema,
   projectRepoUrlSchema,
@@ -16,13 +18,20 @@ import {
   type RunnerJob,
 } from '@code-mill/core';
 import { spawnProcess, type ProcessResult, type ProcessRunner } from '@code-mill/sandbox';
+import { gitSshCommand, type GitAccounts } from './git-accounts.js';
 
 export type JobProject = RunnerJob['project'];
 /** Lo que hace falta del proyecto para sacar una copia de un branch (grabaciones). */
 export type CheckoutProject = Pick<
   JobProject,
-  'name' | 'repoUrl' | 'defaultBranch' | 'forbiddenBranches'
+  'name' | 'repoUrl' | 'defaultBranch' | 'forbiddenBranches' | 'gitAccount'
 >;
+
+/**
+ * Entorno de los `git` que hablan con el remoto de un proyecto con cuenta propia. `undefined`:
+ * el del runner, sin cambios (la config de git por defecto del host).
+ */
+type GitEnv = Readonly<Record<string, string>> | undefined;
 
 /** Lo que el espejo necesita saber de un trabajo. */
 export type RepoJob = Pick<
@@ -93,15 +102,48 @@ export class RepoMirror implements RepoSource {
     private readonly run: ProcessRunner = spawnProcess,
     private readonly log: (message: string) => void = () => undefined,
     private readonly hooksDir: string = DEFAULT_HOOKS_DIR,
+    /** Perfiles de cuenta de git del host (`RUNNER_GIT_ACCOUNTS`). */
+    private readonly accounts: GitAccounts = new Map(),
   ) {}
 
-  /** Carpeta del espejo: el nombre del proyecto y una huella de la URL, por si esta cambia. */
-  dirFor(project: Pick<JobProject, 'name' | 'repoUrl'>): string {
+  /**
+   * Carpeta del espejo: el nombre del proyecto y una huella de la URL, por si esta cambia, y de
+   * la cuenta de git: la misma URL con dos cuentas no comparte espejo. Sin cuenta, la huella es
+   * solo la de la URL, como antes de que existieran las cuentas.
+   */
+  dirFor(project: Pick<JobProject, 'name' | 'repoUrl'> & { gitAccount?: string | null }): string {
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(project.name)) {
       throw new Error(`nombre de proyecto inválido: ${project.name}`);
     }
-    const hash = createHash('sha256').update(project.repoUrl).digest('hex').slice(0, 10);
+    const account = project.gitAccount ?? null;
+    const hash = createHash('sha256')
+      .update(account === null ? project.repoUrl : `${project.repoUrl}\0cuenta:${account}`)
+      .digest('hex')
+      .slice(0, 10);
     return join(this.rootDir, `${project.name}-${hash}`);
+  }
+
+  /**
+   * Entorno de git para la cuenta del proyecto. Falla, antes de tocar nada, si el nombre es
+   * inválido, si no casa con la URL o si este runner no tiene ese perfil.
+   */
+  gitEnvFor(project: Pick<JobProject, 'name' | 'repoUrl' | 'gitAccount'>): GitEnv {
+    if (project.gitAccount === null) return undefined;
+    const name = gitAccountSchema.parse(project.gitAccount);
+    const problem = gitAccountProblem(project.repoUrl, name);
+    if (problem !== null) throw new Error(`proyecto ${project.name}: ${problem}`);
+    const account = this.accounts.get(name);
+    if (account === undefined) {
+      throw new Error(
+        `el proyecto ${project.name} usa la cuenta de git "${name}", que este runner no tiene en RUNNER_GIT_ACCOUNTS`,
+      );
+    }
+    const env: Record<string, string> = {};
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined) env[key] = value;
+    }
+    env.GIT_SSH_COMMAND = gitSshCommand(account);
+    return env;
   }
 
   /**
@@ -117,16 +159,18 @@ export class RepoMirror implements RepoSource {
   }
 
   async use<T>(job: RepoJob, fn: (repoDir: string) => Promise<T>): Promise<T> {
+    const env = this.gitEnvFor(job.project);
     const dir = this.dirFor(job.project);
     return this.enqueue(dir, async () => {
-      await this.sync(job, dir);
+      await this.sync(job, dir, env);
       return fn(dir);
     });
   }
 
   async deliver(job: RepoJob, signal: AbortSignal): Promise<PushOutcome> {
+    const env = this.gitEnvFor(job.project);
     const dir = this.dirFor(job.project);
-    return this.enqueue(dir, () => this.push(job, dir, signal));
+    return this.enqueue(dir, () => this.push(job, dir, signal, env));
   }
 
   /**
@@ -187,6 +231,7 @@ export class RepoMirror implements RepoSource {
     signal?: AbortSignal,
   ): Promise<string> {
     if (!isAbsolute(target)) throw new Error(`carpeta de destino inválida: ${target}`);
+    const env = this.gitEnvFor(project);
     const job: RepoJob = {
       runId: '00000000-0000-4000-8000-000000000000',
       sandboxName: '',
@@ -202,7 +247,7 @@ export class RepoMirror implements RepoSource {
     };
     const dir = this.dirFor(project);
     return this.enqueue(dir, async () => {
-      await this.sync(job, dir);
+      await this.sync(job, dir, env);
       const sha = await this.resolve(dir, `refs/remotes/origin/${branch}`, signal);
       if (sha === null) throw new Error(missing);
       // Clon local: los objetos se enlazan, no se copian. Sin checkout todavía.
@@ -250,7 +295,7 @@ export class RepoMirror implements RepoSource {
     return branch;
   }
 
-  private async sync(job: RepoJob, dir: string): Promise<void> {
+  private async sync(job: RepoJob, dir: string, env: GitEnv): Promise<void> {
     const { project } = job;
     const url = projectRepoUrlSchema.parse(project.repoUrl);
     const base = projectBranchSchema.parse(project.defaultBranch);
@@ -264,10 +309,15 @@ export class RepoMirror implements RepoSource {
       await rm(dir, { recursive: true, force: true });
       await mkdir(this.rootDir, { recursive: true });
       this.log(`clonando ${project.name}`);
-      await this.git('clone', ['clone', '--quiet', '--branch', base, '--', url, dir]);
+      await this.git(
+        'clone',
+        ['clone', '--quiet', '--branch', base, '--', url, dir],
+        undefined,
+        env,
+      );
       if (work === null) return;
     } else {
-      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin']);
+      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin'], undefined, env);
     }
 
     // El branch del requerimiento sale del remoto si ya existe; si no, nace del base.
@@ -294,7 +344,12 @@ export class RepoMirror implements RepoSource {
    * los branches y de `refs/remotes`, y se suben por su hash: ninguna referencia que el
    * sandbox pueda mover decide qué se sube.
    */
-  private async push(job: RepoJob, dir: string, signal: AbortSignal): Promise<PushOutcome> {
+  private async push(
+    job: RepoJob,
+    dir: string,
+    signal: AbortSignal,
+    env: GitEnv,
+  ): Promise<PushOutcome> {
     if (job.repoAccess !== 'write') {
       throw new Error('solo se sube el trabajo de una ejecución que escribe');
     }
@@ -353,7 +408,7 @@ export class RepoMirror implements RepoSource {
       }
 
       // Lo que hay en el remoto ahora mismo: contra eso se mide todo lo demás.
-      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin'], signal);
+      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin'], signal, env);
       const to = await this.resolve(dir, incoming, signal);
       if (to === null) throw new Error(`no llegó el branch ${branch} del sandbox`);
       const from = await this.resolve(dir, `refs/remotes/origin/${branch}`, signal);
@@ -429,26 +484,31 @@ export class RepoMirror implements RepoSource {
       // Desde aquí no se corta: un push a medias no se puede deshacer, así que termina.
       if (aborted()) return { status: 'aborted' };
       await this.assertHook();
-      const pushed = await this.tryGit([
-        // Barrera 2: el hook y sus listas se fijan en el comando; el repo no puede cambiarlos.
-        '-c',
-        `core.hooksPath=${this.hooksDir}`,
-        ...[base, ...forbidden].flatMap((name) => ['-c', `codemill.forbiddenbranch=${name}`]),
-        ...protectedPaths.flatMap((path) => ['-c', `codemill.protectedpath=${path}`]),
-        ...prefixes.flatMap((prefix) => ['-c', `codemill.forbiddenprefix=${prefix}`]),
-        '-C',
-        dir,
-        'push',
-        '--quiet',
-        // Nada que la configuración del host pueda sumar al push: ni tags ni submódulos.
-        '--no-follow-tags',
-        '--recurse-submodules=no',
-        '--no-signed',
-        '--',
-        'origin',
-        // Refspec explícito, sin `+` ni --force: el remoto solo acepta un avance rápido.
-        `${to}:refs/heads/${branch}`,
-      ]);
+      const pushed = await this.tryGit(
+        [
+          // Barrera 2: el hook y sus listas se fijan en el comando; el repo no puede cambiarlos.
+          '-c',
+          `core.hooksPath=${this.hooksDir}`,
+          ...[base, ...forbidden].flatMap((name) => ['-c', `codemill.forbiddenbranch=${name}`]),
+          ...protectedPaths.flatMap((path) => ['-c', `codemill.protectedpath=${path}`]),
+          ...prefixes.flatMap((prefix) => ['-c', `codemill.forbiddenprefix=${prefix}`]),
+          '-C',
+          dir,
+          'push',
+          '--quiet',
+          // Nada que la configuración del host pueda sumar al push: ni tags ni submódulos.
+          '--no-follow-tags',
+          '--recurse-submodules=no',
+          '--no-signed',
+          '--',
+          'origin',
+          // Refspec explícito, sin `+` ni --force: el remoto solo acepta un avance rápido.
+          `${to}:refs/heads/${branch}`,
+        ],
+        undefined,
+        undefined,
+        env,
+      );
       if (pushed.exitCode !== 0) {
         return rejected(`git push falló (código ${pushed.exitCode}): ${tail(pushed.stderr, 3)}`);
       }
@@ -476,8 +536,13 @@ export class RepoMirror implements RepoSource {
     return result.exitCode === 0 && SHA.test(sha) ? sha : null;
   }
 
-  private async git(action: string, args: string[], signal?: AbortSignal): Promise<void> {
-    const result = await this.tryGit(args, signal);
+  private async git(
+    action: string,
+    args: string[],
+    signal?: AbortSignal,
+    env?: GitEnv,
+  ): Promise<void> {
+    const result = await this.tryGit(args, signal, undefined, env);
     if (result.exitCode !== 0) throw new GitError(action, result);
   }
 
@@ -499,6 +564,8 @@ export class RepoMirror implements RepoSource {
     args: string[],
     signal?: AbortSignal,
     onStdout?: (chunk: string) => void,
+    /** Solo en los `git` que hablan con el remoto de un proyecto con cuenta propia. */
+    env?: GitEnv,
   ): Promise<ProcessResult> {
     return this.run(
       'git',
@@ -518,6 +585,7 @@ export class RepoMirror implements RepoSource {
         timeoutMs: GIT_TIMEOUT_MS,
         ...(signal ? { signal } : {}),
         ...(onStdout ? { onStdout } : {}),
+        ...(env ? { env } : {}),
       },
     );
   }
