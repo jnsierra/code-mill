@@ -10,16 +10,18 @@ Solo durante un paso Grabación y solo en un runner con `RUNNER_RECORDING=1`. Si
 
 - `git`, desde el espejo del repo: un clon local del branch base en una carpeta de trabajo propia (`<RUNNER_WORK_DIR>/recording/work/<ejecución>/repo`), sin hooks ni remoto.
 - `xcrun simctl` (comprobar el simulador, ver si la app está instalada, cerrarla), `ffprobe` y `ffmpeg` (recortar, recomprimir y sacar pantallazos del video), y `ps` para limpiar.
-- El **script de la prueba del branch base**, que hace el ingreso y corre Maestro. Siempre corre en el clon del base, con los subflujos del base.
+- El **script de la prueba del branch base**, que hace el ingreso y corre Maestro con **la prueba del branch base**. Siempre corre en el clon del base, con la prueba y los subflujos del base, también al grabar el branch de un agente: de ese branch nunca se lee la prueba.
 
 Lo demás depende de qué se graba:
 
 | Caso | Qué más corre en el host |
 |---|---|
 | **Branch base** (`source: base`) | Del branch base: instalar dependencias (`install`), Metro y, solo si cambió lo nativo o la app no está instalada, compilar (`build`). |
-| **Branch del agente, sin cambio nativo** | Nada del branch del agente: solo se **sirve su bundle** de JavaScript (generado en su sandbox) con un servidor de archivos del propio runner, sin Metro. Su prueba se copia al clon del base y la lee Maestro. Del base, instalar y compilar solo si la app instalada no es la del base. |
+| **Branch del agente, sin cambio nativo** | Nada del branch del agente: solo se **sirve su bundle** de JavaScript (generado en su sandbox) con un servidor de archivos del propio runner, sin Metro. La prueba es la del base. Del base, instalar y compilar solo si la app instalada no es la del base. |
 | **Branch del agente, cambio nativo, sin autorización** (aún no se respondió, se respondió «sin video», venció la pregunta o el flujo no tiene hilo) | Nada del branch, ni del base: se comparan las huellas, se informa la lista de archivos nativos cambiados y termina sin video. No se instala, no se compila y no se corre la prueba. |
 | **Branch del agente, cambio nativo, con «compilar» en Slack** | Del **branch del agente**: instalar dependencias y compilar (sus scripts de instalación y de compilación corren en el Mac). Su bundle, servido igual que arriba. Después de la prueba, del base: instalar y compilar para dejar otra vez la app del base. |
+
+Del clon del branch del agente solo se leen su commit (para comprobar que el bundle es de él) y los archivos de la huella de lo nativo (se hashean, no se interpretan); únicamente se ejecuta algo de él al compilar con autorización.
 
 Del plano de control solo llegan el **nombre de la prueba**, el nombre del branch (`code-mill/…`) y cuál es el bundle. El runner comprueba, antes de ejecutar nada, que la prueba sea un archivo de la carpeta de pruebas de la receta: con la forma admitida, sin `..`, sin enlaces simbólicos en ningún tramo y con la extensión esperada. Los comandos salen de la receta, que vive en un archivo del host.
 
@@ -171,8 +173,8 @@ Para grabar lo que escribió un agente, el flujo necesita dos cosas:
 
 Cómo corre:
 
-1. La Grabación toma el bundle del último paso que escribió y terminó bien. El runner saca el branch base y el del requerimiento (como está en el remoto), y exige que el bundle sea del commit en que está el branch: si algo subió después, falla.
-2. Copia **solo la prueba** del branch a la misma ruta dentro del clon del base. Los subflujos que cite y el script de soporte son los del base.
+1. La Grabación toma el bundle del último paso que escribió y terminó bien. El runner saca el branch base y busca en él la prueba: **la prueba sale siempre del branch base**, como los subflujos que cite y el script de soporte. Si la prueba solo existe en el branch del agente, la grabación falla sin ejecutar nada en el host («… debe existir en él»): una prueba nueva tiene que llegar antes al base.
+2. Saca el branch del requerimiento (como está en el remoto) y exige que el bundle sea del commit en que está el branch: si algo subió después, falla.
 3. Compara la huella de lo nativo del branch con la del base.
    - **Igual:** sirve el bundle en el puerto de Metro y corre la prueba. La app de depuración instalada lo carga como si fuera Metro. El log de la ejecución dice cuándo la app pidió el bundle y qué pidió que el servidor no tiene.
    - **Distinta:** termina sin video con la lista de archivos. Con hilo, el flujo pregunta «Compilar en el host» o «Entregar sin video» (24 horas, o hasta 5 minutos antes de que venza el flujo; sin respuesta, sin video). Con «compilar», otra vuelta compila el branch con los comandos `install` y `build` de la receta, en el clon del branch, graba y vuelve a compilar el base. Sin hilo no se pregunta ni se compila.

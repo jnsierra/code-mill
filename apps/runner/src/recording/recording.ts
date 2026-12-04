@@ -27,7 +27,7 @@ import {
   type RecordingRecipe,
   type RecordingRecipes,
 } from './recipe.js';
-import { InvalidTestError, copyTestFromBranch, resolveTestFile } from './test-file.js';
+import { InvalidTestError, resolveTestFile } from './test-file.js';
 
 /*
  * Grabación en el host (regla 10): un paso Grabación corre en el Mac del runner una prueba de
@@ -241,9 +241,25 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
     if (stopped() !== null) return stoppedResult();
     info(`branch base en ${commit.slice(0, 12)}`);
 
-    // 1b. Con `source: branch`, el branch del requerimiento y el bundle que generó su agente.
-    // Del branch solo salen la prueba, la huella de lo nativo y el bundle, que se sirve como
-    // bytes; su código nativo solo se compila con la autorización dada en Slack.
+    // 2. La prueba: un archivo de la carpeta de pruebas del branch base. Si no, nada se ejecuta.
+    // También al grabar el branch del requerimiento: la prueba, sus subflujos y el script salen
+    // siempre del base, y de ese branch solo se usa el bundle (regla 10). Se resuelve antes de
+    // sacar el branch, así que una prueba que solo está en él falla sin tocar nada más.
+    let testPath: string;
+    try {
+      testPath = await resolveTestFile(repoDir, recipe.testsDir, job.test, recipe.testExtensions);
+    } catch (error) {
+      if (!fromBranch || !(error instanceof InvalidTestError)) throw error;
+      throw new InvalidTestError(
+        `${error.message}. Al grabar el branch del requerimiento la prueba sale siempre del branch base ${job.project.defaultBranch}: debe existir en él (la del branch del agente no se usa)`,
+      );
+    }
+
+    // 2b. Con `source: branch`, el branch del requerimiento y el bundle que generó su agente.
+    // Del branch solo se ejecuta el bundle, que se sirve como bytes. El clon del branch sirve para
+    // comprobar que el bundle es de su commit y para comparar la huella de lo nativo (se leen
+    // sus archivos, no se interpretan); su código nativo solo se compila con la autorización
+    // dada en Slack. Nada más de ese clon corre ni se lee como prueba.
     let branchDir: string | null = null;
     let bundle: UnpackedBundle | null = null;
     if (fromBranch) {
@@ -281,18 +297,6 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       );
     }
 
-    // 2. La prueba: un archivo de la carpeta de pruebas. Si no, nada se ejecuta. Del branch del
-    // requerimiento se toma solo ella, copiada a la misma ruta dentro del base.
-    const testPath =
-      branchDir === null
-        ? await resolveTestFile(repoDir, recipe.testsDir, job.test, recipe.testExtensions)
-        : await copyTestFromBranch(
-            branchDir,
-            repoDir,
-            recipe.testsDir,
-            job.test,
-            recipe.testExtensions,
-          );
     const appDirIn = async (root: string): Promise<string> => {
       const dir = resolve(root, recipe.appDir);
       const appInfo = await lstat(dir).catch(() => null);

@@ -1,13 +1,4 @@
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import type { RunnerRecordingJob } from '@code-mill/core';
@@ -23,12 +14,12 @@ import {
 } from './fake.js';
 import { FingerprintStore, nativeChanges, nativeFingerprint } from './fingerprint.js';
 import { recordingBaseEnv, runRecording, type RecordingEnvironment } from './recording.js';
-import { InvalidTestError, copyTestFromBranch } from './test-file.js';
 
 /*
- * Grabación del branch del requerimiento (fase 21): del branch solo se toman el bundle (que se
- * sirve como archivos, sin Metro), la prueba indicada y la huella de lo nativo. Lo nativo del
- * branch solo se compila con la autorización dada en Slack.
+ * Grabación del branch del requerimiento (fase 21): del branch solo se usa el bundle (que se
+ * sirve como archivos, sin Metro); de su clon se leen el commit y la huella de lo nativo. La
+ * prueba sale siempre del branch base. Lo nativo del branch solo se compila con la autorización
+ * dada en Slack.
  */
 
 let root: string;
@@ -80,11 +71,15 @@ function makeJob(overrides: Partial<RunnerRecordingJob> = {}): RunnerRecordingJo
   };
 }
 
-/** Lo que cambia el agente en su branch: JavaScript y la prueba. */
+/**
+ * Lo que cambia el agente en su branch: JavaScript, la prueba que se graba (que no se usa: sale
+ * del base) y una prueba nueva que el base no tiene.
+ */
 const JS_ONLY = {
   ...FAKE_REPO_FILES,
   'app/src/App.tsx': 'export default function App() { return "nuevo"; }\n',
   'app/e2e/inicio.yaml': 'appId: ${APP_ID}\n---\n- launchApp\n- assertVisible: nuevo\n',
+  'app/e2e/nueva.yaml': 'appId: ${APP_ID}\n---\n- evalScript: ${output.x = 1}\n',
 };
 /** Y además lo nativo. */
 const NATIVE = { ...JS_ONLY, 'app/ios/Podfile.lock': 'PODS: [algo-nuevo]\n' };
@@ -142,7 +137,7 @@ function setup(options: ConstructorParameters<typeof FakeRecordingHost>[0] = {})
 }
 
 describe('grabación del branch: solo JavaScript', () => {
-  it('sirve el bundle del sandbox sin Metro, sin instalar ni compilar nada, con la prueba del branch', async () => {
+  it('sirve el bundle del sandbox sin Metro, sin instalar ni compilar nada, con la prueba del base', async () => {
     const t = setup({ branchFiles: JS_ONLY });
     await t.installBase();
     const { job, finished } = await t.record();
@@ -168,13 +163,14 @@ describe('grabación del branch: solo JavaScript', () => {
       expect(call.cwd.startsWith(join(workDir, 'branch') + sep)).toBe(false);
       expect(call.argv.join(' ')).not.toContain(join(workDir, 'branch'));
     }
-    // El branch se sacó del remoto, y la prueba corre en la copia del base con el contenido
-    // del branch.
+    // El branch se sacó del remoto, pero la prueba que corre es la del base, aunque el branch
+    // tenga otra con el mismo nombre.
     expect(t.host.branchCheckouts).toEqual([{ branch: BRANCH, target: join(workDir, 'branch') }]);
     const test = t.host.calls.find((call) => call.argv[0]?.endsWith('/correr.sh'));
     expect(test?.argv[0]).toBe(join(workDir, 'repo', 'app', 'e2e', 'correr.sh'));
     expect(test?.argv.at(-1)).toBe(join(workDir, 'repo', 'app', 'e2e', 'inicio.yaml'));
-    expect(t.host.testContents).toEqual([JS_ONLY['app/e2e/inicio.yaml']]);
+    expect(t.host.testContents).toEqual([FAKE_REPO_FILES['app/e2e/inicio.yaml']]);
+    expect(t.host.testContents).not.toContain(JS_ONLY['app/e2e/inicio.yaml']);
 
     // El bundle, servido en el puerto de Metro con la carpeta de la app del base, y cerrado.
     const [server] = t.host.bundleServers;
@@ -339,12 +335,33 @@ describe('grabación del branch: lo que se rechaza', () => {
     expect(t.host.calls).toEqual([]);
   });
 
-  it('una prueba que no está en el branch', async () => {
+  it('una prueba que no está en ningún branch', async () => {
     const t = setup({ branchFiles: JS_ONLY });
     const { finished } = await t.record(makeJob({ test: 'auth/no-esta.yaml' }));
     expect(finished?.status).toBe('failed');
     expect(finished?.error).toMatch(/no existe en la carpeta de pruebas/);
     expect(t.host.calls).toEqual([]);
+  });
+
+  it('una prueba que solo está en el branch del agente falla sin lanzar nada en el host', async () => {
+    const t = setup({ branchFiles: JS_ONLY });
+    await t.installBase();
+    const { job, finished } = await t.record(makeJob({ test: 'nueva.yaml' }));
+    expect(finished?.status).toBe('failed');
+    expect(finished?.error).toMatch(
+      /no existe en la carpeta de pruebas \(app\/e2e\) del branch base/,
+    );
+    expect(finished?.error).toMatch(
+      /la prueba sale siempre del branch base main: debe existir en él/,
+    );
+    // Ningún proceso, ni siquiera el simulador; ni se sacó el branch ni se bajó el bundle.
+    expect(t.host.calls).toEqual([]);
+    expect(t.host.testStarted).toBe(false);
+    expect(t.host.branchCheckouts).toEqual([]);
+    expect(t.controlPlane.downloads).toEqual([]);
+    expect(t.host.bundleServers).toEqual([]);
+    expect(await readdir(join(t.env.rootDir, 'work'))).toEqual([]);
+    expect(t.texts(job.runId)).not.toContain('branch del requerimiento en');
   });
 
   it('sin branch o sin bundle no graba', async () => {
@@ -407,35 +424,6 @@ describe('nativeChanges', () => {
       await nativeChanges(base, branch, ['app/ios', 'app/package.json'], ['app/ios/build']),
     ).toEqual(['app/ios/Nuevo.swift', 'app/ios/Podfile.lock', 'app/ios/Quitado.swift']);
     expect(await nativeChanges(base, base, ['app/ios', 'app/package.json'])).toEqual([]);
-  });
-});
-
-describe('copyTestFromBranch', () => {
-  it('copia la prueba del branch a la misma ruta del base, creando las carpetas que falten', async () => {
-    const base = join(root, 'base');
-    const branch = join(root, 'branch');
-    await mkdir(join(base, 'e2e'), { recursive: true });
-    await mkdir(join(branch, 'e2e', 'nueva'), { recursive: true });
-    await writeFile(join(branch, 'e2e', 'nueva', 'prueba.yaml'), 'contenido del branch');
-    const target = await copyTestFromBranch(branch, base, 'e2e', 'nueva/prueba.yaml', ['.yaml']);
-    expect(target).toBe(join(base, 'e2e', 'nueva', 'prueba.yaml'));
-    expect(await readFile(target, 'utf8')).toBe('contenido del branch');
-
-    // Un enlace en el base no se sigue.
-    await mkdir(join(root, 'fuera'), { recursive: true });
-    await symlink(join(root, 'fuera'), join(base, 'e2e', 'enlace'));
-    await mkdir(join(branch, 'e2e', 'enlace'), { recursive: true });
-    await writeFile(join(branch, 'e2e', 'enlace', 'p.yaml'), 'x');
-    await expect(
-      copyTestFromBranch(branch, base, 'e2e', 'enlace/p.yaml', ['.yaml']),
-    ).rejects.toBeInstanceOf(InvalidTestError);
-    expect(await readdir(join(root, 'fuera'))).toEqual([]);
-
-    // Una prueba enorme no se copia.
-    await writeFile(join(branch, 'e2e', 'grande.yaml'), Buffer.alloc(300 * 1024));
-    await expect(copyTestFromBranch(branch, base, 'e2e', 'grande.yaml', ['.yaml'])).rejects.toThrow(
-      /pesa más/,
-    );
   });
 });
 

@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat } from 'node:fs/promises';
 import { extname, join, resolve, sep } from 'node:path';
 import { recordingTestNameProblem } from '@code-mill/core';
 
@@ -15,6 +15,9 @@ export class InvalidTestError extends Error {
  * de la carpeta de pruebas del repo: con la forma admitida, sin `..`, con una de las extensiones
  * de la receta, sin enlaces simbólicos en ningún tramo (ni en la propia carpeta de pruebas) y
  * que exista como archivo normal. Devuelve su ruta absoluta.
+ *
+ * Se resuelve siempre en la copia del branch base, también al grabar el branch del requerimiento
+ * (`source: branch`): de ese branch solo se usa el bundle de JavaScript (regla 10), nunca la prueba.
  */
 export async function resolveTestFile(
   repoDir: string,
@@ -60,61 +63,5 @@ export async function resolveTestFile(
       );
     }
   }
-  return target;
-}
-
-/** Lo que puede pesar una prueba que se toma del branch del requerimiento. */
-export const MAX_BRANCH_TEST_BYTES = 256 * 1024;
-
-/**
- * Grabación del branch del requerimiento (fase 21): de ese branch solo se toma la prueba
- * indicada. Se valida en la copia del branch con las mismas reglas que `resolveTestFile` y se
- * copia a la misma ruta dentro de la copia del branch base, donde corre todo lo demás: así los
- * subflujos que cite y el script de soporte son los del base. Devuelve su ruta en la copia del
- * base. Ningún tramo de esa ruta en el base puede ser un enlace; las carpetas que falten se crean.
- */
-export async function copyTestFromBranch(
-  branchDir: string,
-  baseDir: string,
-  testsDir: string,
-  name: string,
-  extensions: readonly string[],
-): Promise<string> {
-  const source = await resolveTestFile(branchDir, testsDir, name, extensions);
-  const info = await lstat(source);
-  if (info.size > MAX_BRANCH_TEST_BYTES) {
-    throw new InvalidTestError(
-      `La prueba ${name} pesa más de ${String(MAX_BRANCH_TEST_BYTES / 1024)} KiB: no se graba`,
-    );
-  }
-  const root = resolve(baseDir);
-  const tests = resolve(root, testsDir);
-  const target = resolve(tests, name);
-  if (!target.startsWith(tests + sep) || !tests.startsWith(root + sep)) {
-    throw new InvalidTestError(`La prueba ${name} queda fuera de la carpeta de pruebas`);
-  }
-  const parts = [...testsDir.split('/'), ...name.split('/')];
-  let current = root;
-  for (const [index, part] of parts.entries()) {
-    current = join(current, part);
-    const last = index === parts.length - 1;
-    const found = await lstat(current).catch(() => null);
-    if (found?.isSymbolicLink() === true) {
-      throw new InvalidTestError(
-        `La prueba ${name} pasa por un enlace simbólico (${part}) en el branch base: no se graba`,
-      );
-    }
-    if (last) {
-      if (found !== null && !found.isFile()) {
-        throw new InvalidTestError(`La prueba ${name} no es un archivo en el branch base`);
-      }
-    } else if (found === null) {
-      await mkdir(current);
-    } else if (!found.isDirectory()) {
-      throw new InvalidTestError(`${part} no es una carpeta en el branch base`);
-    }
-  }
-  // Se copia el contenido, no el archivo: ni permisos ni enlaces del branch llegan al base.
-  await writeFile(target, await readFile(source), { mode: 0o644 });
   return target;
 }
