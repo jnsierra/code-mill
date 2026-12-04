@@ -11,6 +11,7 @@ const {
   agentVersionSkills,
   agentVersions,
   agents,
+  flows,
   secrets,
   skillFiles,
   skillVersions,
@@ -32,10 +33,13 @@ export async function loadAgentInfo(db: DbOrTx, agentId: string): Promise<AgentI
       agent: agents,
       botName: botSecret.name,
       appName: appSecret.name,
+      flowName: flows.name,
+      flowActive: flows.active,
     })
     .from(agents)
     .leftJoin(botSecret, eq(botSecret.id, agents.slackBotTokenSecretId))
     .leftJoin(appSecret, eq(appSecret.id, agents.slackAppTokenSecretId))
+    .leftJoin(flows, eq(flows.id, agents.flowId))
     .where(eq(agents.id, agentId));
   if (!row) return null;
   const { agent } = row;
@@ -51,6 +55,10 @@ export async function loadAgentInfo(db: DbOrTx, agentId: string): Promise<AgentI
     slackAppTokenSecret:
       agent.slackAppTokenSecretId !== null && row.appName !== null
         ? { id: agent.slackAppTokenSecretId, name: row.appName }
+        : null,
+    flow:
+      agent.flowId !== null && row.flowName !== null && row.flowActive !== null
+        ? { id: agent.flowId, name: row.flowName, active: row.flowActive }
         : null,
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,

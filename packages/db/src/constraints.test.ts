@@ -5,6 +5,8 @@ import {
   agentVersionSkills,
   agentVersions,
   agents,
+  flowVersions,
+  flows,
   projectSlackChannels,
   projects,
   runEvents,
@@ -364,6 +366,58 @@ describe('restricciones de la base', () => {
       await user('Admin@Example.com');
 
       expect(await violatedConstraint(user('admin@example.com'))).toBe('users_email_unique');
+    });
+  });
+
+  describe('flujos', () => {
+    const definition = { steps: [] };
+
+    it('el nombre de un flujo es único', async () => {
+      await database.db.insert(flows).values({ name: 'f-unico' });
+
+      expect(await violatedConstraint(database.db.insert(flows).values({ name: 'f-unico' }))).toBe(
+        'flows_name_unique',
+      );
+    });
+
+    it('una versión tiene número positivo, único dentro de su flujo, y un objeto por definición', async () => {
+      const [flow] = await database.db.insert(flows).values({ name: 'f-versiones' }).returning();
+      if (!flow) throw new Error('no se creó el flujo');
+      const version = (values: { version: number; definition?: unknown }) =>
+        database.db.insert(flowVersions).values({
+          flowId: flow.id,
+          version: values.version,
+          definition: (values.definition ?? definition) as typeof definition,
+        });
+      await version({ version: 1 });
+
+      expect(await violatedConstraint(version({ version: 1 }))).toBe(
+        'flow_versions_flow_version_unique',
+      );
+      expect(await violatedConstraint(version({ version: 0 }))).toBe(
+        'flow_versions_version_positive',
+      );
+      expect(await violatedConstraint(version({ version: 2, definition: ['lista'] }))).toBe(
+        'flow_versions_definition_object',
+      );
+    });
+
+    it('no se borra un flujo que un agente tiene asignado', async () => {
+      const [flow] = await database.db.insert(flows).values({ name: 'f-asignado' }).returning();
+      if (!flow) throw new Error('no se creó el flujo');
+      await database.db.insert(agents).values({ name: 'con-flujo', flowId: flow.id });
+
+      expect(await violatedConstraint(database.db.delete(flows).where(eq(flows.id, flow.id)))).toBe(
+        'agents_flow_id_flows_id_fk',
+      );
+    });
+
+    it('un agente no puede apuntar a un flujo que no existe', async () => {
+      const insert = database.db
+        .insert(agents)
+        .values({ name: 'flujo-fantasma', flowId: '7f1f0a3e-8d4c-4a57-9d0e-2a4a6a3a9b10' });
+
+      expect(await violatedConstraint(insert)).toBe('agents_flow_id_flows_id_fk');
     });
   });
 });

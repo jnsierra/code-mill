@@ -209,6 +209,20 @@ El push tiene dos barreras que no comparten código, y un cambio en una se repit
 
 `runJob` llama a `deliver` con el sandbox todavía vivo. Un `git push` que ya empezó no se corta al cancelar; todo lo anterior sí.
 
+## Flujos
+
+Un flujo es un dato versionado, como un agente o una skill. **Todavía no se ejecuta** (fases 15 y 16): un agente con flujo asignado sigue lanzando ejecuciones sueltas.
+
+La forma de la definición y `validateFlowDefinition` están en `packages/core/src/flows.ts`, y los usan igual el servidor y el panel: una regla nueva de validación va ahí, con su código en `FLOW_PROBLEM_CODES` y su prueba en `flows.test.ts`, no en una ruta ni en un componente. El validador devuelve todos los problemas, cada uno con el paso y el campo.
+
+Toda versión nace en `saveFlow` (`apps/server/src/flows/definitions.ts`); no insertes en `flow_versions` por otro camino. La definición se guarda ya leída por el esquema, con sus valores por defecto. Al agregar un campo a un paso, dale valor por defecto u hazlo opcional: las versiones guardadas no se reescriben.
+
+Los pasos citan a los agentes por nombre. Renombrar o desactivar un agente puede dejar inválido un flujo ya guardado; `GET /api/flows/:id` lo dice en `problems`.
+
+Un flujo no se borra, se desactiva. Asignarlo a un agente es `PATCH /api/agents/:id` con `flowId`.
+
+Importar un archivo es cosa del panel: lo lee con `parseFlowFile`, lo pone en el editor y se guarda por las rutas de siempre. No hay ruta de importación.
+
 ## Ejecuciones en el panel
 
 El log en vivo es SSE: `GET /api/runs/:id/stream` (`apps/server/src/routes/runs.ts`), con reanudación por `Last-Event-ID` o `?after=`. Es la única ruta que escribe la respuesta a mano (`reply.hijack()`); toda ruta así debe registrarse en el `preClose` para cortarse al apagar. En el panel el flujo se abre con `useRunStream` (`apps/web/src/lib/run-stream.ts`), nunca con `EventSource` directo: ese módulo reintenta cuando el navegador ya no lo hace. El componente que lo use lleva `key` con el id de la ejecución.

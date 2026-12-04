@@ -32,7 +32,7 @@ import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { idParamsSchema } from './params.js';
 
-const { agentVersions, agents, secrets, users } = schema;
+const { agentVersions, agents, flows, secrets, users } = schema;
 
 const versionParamsSchema = z.object({ id: z.uuid(), version: z.coerce.number().int().min(1) });
 const previewQuerySchema = z.object({ instruction: z.string().max(10_000).optional() });
@@ -89,6 +89,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
           select count(*)::int from agent_version_skills s where s.agent_version_id = "agent_versions"."id")`,
         slackConfigured: sql<boolean>`(
           "agents"."slack_bot_token_secret_id" is not null and "agents"."slack_app_token_secret_id" is not null)`,
+        flowName: sql<string | null>`(select f.name from flows f where f.id = "agents"."flow_id")`,
       })
       .from(agents)
       .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
@@ -227,7 +228,8 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
       .send(await addVersion(actor, id, data, 'agent.restore', { restoredFrom: version }));
   });
 
-  // Lo no versionado: nombre, descripción, activo y qué secretos usa para conectarse a Slack.
+  // Lo no versionado: nombre, descripción, activo, el flujo asignado y qué secretos usa para
+  // conectarse a Slack.
   app.patch('/api/agents/:id', { config: { access: 'admin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
@@ -265,7 +267,29 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
           }
         }
         const activeChanges = body.active !== undefined && body.active !== current.active;
-        if (Object.keys(changes).length === 0 && !activeChanges) return;
+
+        // Asignar o quitar el flujo. Solo se asigna uno que exista y esté activo.
+        let flowChange: { from: string | null; to: string | null } | undefined;
+        if (body.flowId !== undefined && body.flowId !== current.flowId) {
+          const flowName = async (flowId: string | null, assigning: boolean) => {
+            if (flowId === null) return null;
+            const [row] = await tx.select().from(flows).where(eq(flows.id, flowId));
+            if (!row) throw new HttpError(400, 'invalid_request', 'El flujo elegido no existe');
+            if (assigning && !row.active) {
+              throw new HttpError(
+                400,
+                'invalid_request',
+                `El flujo "${row.name}" está inactivo: actívalo antes de asignarlo`,
+              );
+            }
+            return row.name;
+          };
+          flowChange = {
+            from: await flowName(current.flowId, false),
+            to: await flowName(body.flowId, true),
+          };
+        }
+        if (Object.keys(changes).length === 0 && !activeChanges && !flowChange) return;
 
         const set = Object.fromEntries(
           Object.entries(body).filter(([, value]) => value !== undefined),
@@ -279,6 +303,15 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
             entityType: 'agent',
             entityId: id,
             details: { name: current.name, changes },
+          });
+        }
+        if (flowChange) {
+          await recordAudit(tx, {
+            actorUserId: actor.id,
+            action: flowChange.to === null ? 'agent.flow_unassign' : 'agent.flow_assign',
+            entityType: 'agent',
+            entityId: id,
+            details: { name: current.name, from: flowChange.from, to: flowChange.to },
           });
         }
         if (activeChanges) {

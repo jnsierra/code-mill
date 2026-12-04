@@ -24,6 +24,7 @@ export const PANEL_SECTIONS = [
   { path: 'tablero', label: 'Tablero', minRole: 'lector' },
   { path: 'ejecuciones', label: 'Ejecuciones', minRole: 'lector' },
   { path: 'agentes', label: 'Agentes', minRole: 'lector' },
+  { path: 'flujos', label: 'Flujos', minRole: 'lector' },
   { path: 'skills', label: 'Skills', minRole: 'lector' },
   { path: 'proyectos', label: 'Proyectos', minRole: 'lector' },
   { path: 'runners', label: 'Runners', minRole: 'lector' },

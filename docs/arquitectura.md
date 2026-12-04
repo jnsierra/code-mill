@@ -229,13 +229,14 @@ Cookie `codemill_session` (`HttpOnly`, `SameSite=Lax`, y `Secure` salvo en `loca
 
 - Tablero: ejecuciones activas, cola, estado de runners, pausa general.
 - Ejecuciones: lista con filtros; detalle con log en vivo (SSE), artefactos, el branch de trabajo con botón de copiar, cancelar y relanzar.
-- Agentes: crear, editar, activar, historial de versiones, asistente de conexión con Slack.
+- Agentes: crear, editar, activar, historial de versiones, asistente de conexión con Slack y selector de flujo.
+- Flujos: lista, historial de versiones, y un editor provisional de la definición como JSON que muestra los problemas del validador; exportar e importar como archivo JSON.
 - Skills: editor de `SKILL.md`, archivos, versiones, a qué agentes está asignada.
 - Proyectos, Runners, Secretos, Usuarios, Ajustes.
 
 ## Flujos (0.1)
 
-> Diseño aprobado. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md). Ya está programado lo de la fase 12: [Branches y push](#branches-y-push) y las columnas de `projects` y `runs` que usa.
+> Diseño aprobado. Cada parte llega con la fase que se indica en [fases/README.md](fases/README.md). Ya está programado lo de la fase 12 ([Branches y push](#branches-y-push) y las columnas de `projects` y `runs` que usa) y lo de la fase 14: las tablas `flows` y `flow_versions`, `agents.flow_id`, la [definición de un flujo y su validador](#tipos-de-paso) y la pantalla Flujos. **Los flujos todavía no se ejecutan**: un agente con flujo asignado sigue lanzando ejecuciones sueltas hasta las fases 15 y 16.
 
 ### La idea
 
@@ -255,9 +256,9 @@ Un agente de cara puede tener un flujo asignado. Sin flujo se comporta como hoy.
 | Tabla | Qué cambia |
 |---|---|
 | `projects` | **Hecho (fase 12).** `default_branch` es el **branch base**. Nuevas: `forbidden_branches`, `protected_paths` (por defecto `.github/`) y `forbidden_commit_prefixes`. El prefijo `code-mill/` es una constante de `core` (`WORK_BRANCH_PREFIX`), no se configura. |
-| `flows` | `name` único, `description`, `active`. |
-| `flow_versions` | `flow_id`, `version`, `definition` (JSON), autor. Inmutables. Toda versión nace en una sola función, `saveFlow`. |
-| `agents` | `flow_id`, nulo o un flujo. No versionado, auditado. |
+| `flows` | **Hecho (fase 14).** `name` único (minúsculas, números y guiones), `description`, `active`. No se borran: se desactivan. Uno inactivo no se puede asignar; los agentes que ya lo tenían lo conservan. |
+| `flow_versions` | **Hecho (fase 14).** `flow_id`, `version`, `definition` (JSON, guardada con sus valores por defecto ya puestos), autor. Inmutables; la vigente es la de número mayor. Toda versión nace en una sola función, `saveFlow` (`apps/server/src/flows/definitions.ts`), que valida, responde 409 si no hay cambios y audita. |
+| `agents` | **Hecho (fase 14).** `flow_id`, nulo o un flujo. No versionado, auditado (`agent.flow_assign`, `agent.flow_unassign`). Se cambia con `PATCH /api/agents/:id`. |
 | `flow_runs` | Flujo y versión, agente de cara, proyecto, origen, pedido, columnas de Slack, `status`, `branch_name`, `resolved` (versión exacta de cada agente y skill, resuelta al crear), `cost_usd`, `max_cost_usd`, `deadline_at`, `error`, `slack_reported_at`. Índice único parcial: un flujo activo por canal, hilo y agente de cara. |
 | `flow_run_steps` | `flow_run_id`, `step_key`, `iteration`, `type`, `status`, `run_id` (nulo si el paso no usa runner), `input`, `output`, `waiting_until` y los datos de la pregunta (mensaje de Slack, respuesta, quién respondió). |
 | `flow_run_events` | Bitácora del flujo: cambios de estado, respuestas de Slack, push. |
@@ -268,7 +269,7 @@ Un agente de fondo no necesita nada nuevo: es un agente sin tokens de Slack.
 
 ### Tipos de paso
 
-La definición de un flujo es una lista de pasos, cada uno con `key`, `type`, `config`, de qué pasos recibe insumos y a dónde sigue. Su esquema Zod vive en `packages/core/src/flows.ts` y lo usan el servidor y el panel.
+La definición de un flujo es un objeto con `steps`: la lista de pasos. Cada paso lleva `key`, `name` (opcional), `type`, `config`, de qué pasos recibe insumos y a dónde sigue. Su esquema Zod y su validador viven en `packages/core/src/flows.ts` y los usan el servidor y el panel.
 
 | Tipo | Qué hace | Usa runner |
 |---|---|---|
@@ -279,13 +280,33 @@ La definición de un flujo es una lista de pasos, cada uno con `key`, `type`, `c
 | **Grabación** | Corre en el host una prueba de Maestro que ya existe en el repo y graba video y pantallazos. | Sí (con cupo de grabación) |
 | **Entrega** | Publica en el hilo un texto, un archivo o el nombre de un branch. | No |
 
+**Forma de la definición** (fase 14; los nombres de `type` van en inglés, lo que ve la persona en español):
+
+- **El flujo arranca por el primer paso de la lista.**
+- **`next`** es la lista de pasos a los que sigue. Varios se abren en paralelo; vacío, el flujo termina ahí. Un paso al que llegan varios caminos espera a todos los que se hayan abierto. Una Condición no tiene `next`: cada rama (`config.branches[].next`) y `config.otherwise` llevan el suyo, y se toma una sola rama.
+- **Las flechas no forman ciclos.** La única vuelta es la de una Revisión hacia su autor, y no se dibuja: sale de `config.reviews` y `config.maxRounds`.
+- **Los agentes se citan por nombre** (`config.agent`), no por id: así una definición se puede exportar, importar y guardar en `seeds/`. La versión exacta se resuelve al crear la ejecución del flujo. Si después se renombra o desactiva un agente, el flujo guardado deja de ser válido: su pantalla lo avisa (la API devuelve `problems` en el detalle) y no se puede restaurar esa versión hasta corregirlo.
+- **Insumos** (`inputs`, en pasos Agente y Revisión): `request` (el pedido original, sí por defecto), `outputs` (salidas de pasos anteriores, enteras o solo algunos campos) y `files` (los archivos de un paso anterior).
+- **Referencias en textos:** una Entrega o una Pregunta pueden citar `{{paso.campo}}`.
+- **Configuración por tipo:** `agent`: `agent`, `repoAccess` (`read` por defecto) y `output`. `condition`: `step`, `field`, `branches` (`values` y `next`) y `otherwise`. `question`: `text`, `options` (`value` y `label`, de 2 a 5), `timeoutSeconds` y `defaultOption`; deja su respuesta en el campo `respuesta`. `review`: `agent`, `reviews` y `maxRounds` (1 a 10); deja `veredicto` y `observaciones`. `recording`: `test` (un nombre fijo, o `step` y `field` de donde sale) y `source` (`base` o `branch`). `delivery`: `kind` `text`, `branch` o `files`.
+- Límites: 50 pasos, 10 destinos por paso, 30 campos por salida.
+
 **Salida estructurada.** El paso declara un esquema (subconjunto de JSON Schema: objeto con campos de tipo simple, listas y enumerados). El agente deja `salida.json` en una carpeta fija del sandbox; el runner lo sube (tope de 256 KiB) y el servidor lo valida. Una salida inválida hace fallar el paso. El mecanismo no depende del motor.
 
 **Pregunta.** No hay LLM: la respuesta solo se compara con las opciones. Vale el botón o un texto idéntico a una opción, y solo de un usuario permitido del proyecto.
 
 **Paralelismo.** Pueden correr varios flujos a la vez. Dentro de un flujo, los pasos que escriben van uno tras otro; en paralelo solo los que leen. El validador rechaza una definición donde dos pasos `write` puedan coincidir, y el motor además toma un candado de escritura por ejecución de flujo.
 
-**Validación de una definición.** Pasos sin salida hacia ningún lado, bucles sin máximo, referencias a pasos o campos que no existen, y escrituras en paralelo.
+**Validación de una definición.** `validateFlowDefinition` devuelve todos los problemas a la vez, cada uno con su código, el paso y el campo. El servidor rechaza con 400 una definición con problemas y el panel los muestra antes de guardar. Detecta:
+
+- lo que no tiene la forma esperada, incluida una Revisión sin `maxRounds`;
+- claves repetidas;
+- pasos sin salida hacia ningún lado: una Condición sin ramas, una rama sin destino y una Pregunta que no sigue a nada. Los demás tipos pueden cerrar el flujo;
+- pasos a los que no llega ningún camino desde el primero;
+- bucles sin máximo: cualquier ciclo de flechas;
+- referencias a pasos que no existen o que no corren antes, y a campos que su salida no declara (en insumos, condiciones, textos, la prueba de una Grabación, los archivos de una Entrega y el autor de una Revisión). También un valor de una rama que el campo enumerado no puede tomar;
+- dos pasos que escriben y pueden coincidir: abiertos en paralelo desde un mismo paso y sin camino entre ellos. Una Revisión cuenta como escritura si su autor escribe, porque le devuelve el trabajo;
+- agentes que no existen o están inactivos.
 
 ### Estados de una ejecución de flujo
 
@@ -412,7 +433,7 @@ docker-compose.yml, Dockerfile, CLAUDE.md, AGENTS.md
 
 ## Reglas
 
-Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa. Ya rigen, desde la fase 12, la regla 11 y lo que la regla 5 dice de las credenciales de git.
+Las reglas 1 a 9 rigen hoy. Lo marcado **(0.1)** entra en vigor con la fase que lo implementa. Ya rigen, desde la fase 12, la regla 11 y lo que la regla 5 dice de las credenciales de git. Desde la fase 14 rige lo que la regla 8 dice de crear, editar y asignar flujos.
 
 1. El plano de control nunca ejecuta en el host nada derivado de texto de Slack; ese texto viaja solo como dato al prompt dentro del sandbox. **(0.1)** Tampoco elige comandos: un paso Grabación recibe solo el nombre de una prueba que existe en el repo, y el runner lo valida.
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.

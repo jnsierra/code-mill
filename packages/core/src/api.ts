@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  flowSchema,
   projectSchema,
   projectSlackChannelSchema,
   projectSlackUserSchema,
@@ -15,6 +16,7 @@ import {
   protectedPathsSchema,
 } from './branches.js';
 import { engineSchema, userRoleSchema } from './enums.js';
+import { flowDefinitionSchema, flowProblemSchema } from './flows.js';
 
 /*
  * Cuerpos de petición y respuesta de la API del panel. Los usan el servidor para validar lo que
@@ -352,6 +354,8 @@ export const updateAgentRequestSchema = z
     active: z.boolean(),
     slackBotTokenSecretId: z.uuid().nullable(),
     slackAppTokenSecretId: z.uuid().nullable(),
+    /** Flujo asignado, o `null` para quitarlo. */
+    flowId: z.uuid().nullable(),
   })
   .partial()
   .refine((value) => Object.values(value).some((field) => field !== undefined), {
@@ -391,6 +395,8 @@ export const agentInfoSchema = z.object({
   active: z.boolean(),
   slackBotTokenSecret: secretRefSchema.nullable(),
   slackAppTokenSecret: secretRefSchema.nullable(),
+  /** Flujo asignado. Puede estar inactivo: se desactivó después de asignarlo. */
+  flow: z.object({ id: z.uuid(), name: z.string(), active: z.boolean() }).nullable(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 });
@@ -409,6 +415,8 @@ export const agentListResponseSchema = z.object({
       skillCount: z.number().int(),
       /** Tiene los dos tokens de Slack asignados. */
       slackConfigured: z.boolean(),
+      /** Nombre del flujo asignado, o `null`. */
+      flowName: z.string().nullable(),
     }),
   ),
 });
@@ -449,3 +457,79 @@ export const agentPreviewResponseSchema = z.object({
   ),
 });
 export type AgentPreviewResponse = z.infer<typeof agentPreviewResponseSchema>;
+
+// ---------- Flujos ----------
+
+const flowName = z
+  .string()
+  .trim()
+  .regex(/^[a-z0-9][a-z0-9-]{0,63}$/, 'El nombre solo admite minúsculas, números y guiones');
+const flowDescription = z.string().trim().max(500);
+
+/**
+ * La definición viaja sin forma fija: la revisa `validateFlowDefinition`, que responde con la
+ * lista de problemas en vez de con el primer fallo de un esquema.
+ */
+export const createFlowRequestSchema = z.object({
+  name: flowName,
+  description: flowDescription.default(''),
+  definition: z.unknown(),
+});
+export type CreateFlowRequest = z.input<typeof createFlowRequestSchema>;
+
+export const saveFlowVersionRequestSchema = z.object({ definition: z.unknown() });
+
+/** Lo que no se versiona: nombre, descripción y si está activo. */
+export const updateFlowRequestSchema = z
+  .object({ name: flowName, description: flowDescription, active: z.boolean() })
+  .partial()
+  .refine((value) => Object.values(value).some((field) => field !== undefined), {
+    error: 'No hay ningún cambio',
+  });
+export type UpdateFlowRequest = z.infer<typeof updateFlowRequestSchema>;
+
+export const restoreFlowRequestSchema = z.object({ version: z.number().int().min(1) });
+
+export const flowSummarySchema = flowSchema.extend({
+  latestVersion: z.number().int(),
+  /** Pasos de la versión vigente. */
+  stepCount: z.number().int(),
+  /** Agentes que lo tienen asignado. */
+  agentCount: z.number().int(),
+});
+export type FlowSummary = z.infer<typeof flowSummarySchema>;
+export const flowListResponseSchema = z.object({ flows: z.array(flowSummarySchema) });
+
+export const flowVersionContentSchema = z.object({
+  id: z.uuid(),
+  version: z.number().int(),
+  createdAt: z.coerce.date(),
+  createdByEmail: z.string().nullable(),
+  definition: flowDefinitionSchema,
+});
+export type FlowVersionContent = z.infer<typeof flowVersionContentSchema>;
+
+export const flowDetailResponseSchema = z.object({
+  flow: flowSchema,
+  current: flowVersionContentSchema,
+  versions: z.array(
+    z.object({
+      id: z.uuid(),
+      version: z.number().int(),
+      createdAt: z.coerce.date(),
+      createdByEmail: z.string().nullable(),
+      stepCount: z.number().int(),
+    }),
+  ),
+  /** Agentes que lo tienen asignado. */
+  agents: z.array(z.object({ id: z.uuid(), name: z.string(), active: z.boolean() })),
+  /**
+   * Problemas de la versión vigente contra los agentes de hoy. Al guardar no tenía ninguno;
+   * aparecen si después se renombró o desactivó un agente que usa.
+   */
+  problems: z.array(flowProblemSchema),
+});
+export type FlowDetailResponse = z.infer<typeof flowDetailResponseSchema>;
+
+export const flowSaveResponseSchema = z.object({ flow: flowSchema, version: z.number().int() });
+export type FlowSaveResponse = z.infer<typeof flowSaveResponseSchema>;

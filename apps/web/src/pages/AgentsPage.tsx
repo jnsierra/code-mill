@@ -6,6 +6,7 @@ import {
   agentPreviewResponseSchema,
   agentSaveResponseSchema,
   agentVersionContentSchema,
+  flowListResponseSchema,
   secretListResponseSchema,
   skillListResponseSchema,
   type AgentDetailResponse,
@@ -26,6 +27,7 @@ import { useCanAdminister } from '../session.js';
 import { SlackAssistant, SlackPill, SlackStatus } from './AgentSlack.js';
 import { Tabs } from '../Tabs.js';
 import { Loading } from '../Loading.js';
+import { FLOWS_KEY } from './FlowsPage.js';
 import { Message } from './Message.js';
 import { SECRETS_KEY } from './SecretsPage.js';
 import { DiffBlock } from './SkillsPage.js';
@@ -80,6 +82,7 @@ function AgentList() {
                 <th>Modelo</th>
                 <th>Versión</th>
                 <th>Skills</th>
+                <th>Flujo</th>
                 <th>Slack</th>
                 <th>Estado</th>
               </tr>
@@ -94,6 +97,7 @@ function AgentList() {
                   <td className="mono">{agent.model}</td>
                   <td>v{agent.version}</td>
                   <td>{agent.skillCount}</td>
+                  <td className="mono">{agent.flowName ?? '—'}</td>
                   <td>{agent.slackConfigured ? 'con tokens' : 'sin tokens'}</td>
                   <td>
                     <span className={`badge ${agent.active ? 'ok' : 'off'}`}>
@@ -599,6 +603,15 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
   const [description, setDescription] = useState(agent.description);
   const [bot, setBot] = useState(agent.slackBotTokenSecret?.id ?? '');
   const [appToken, setAppToken] = useState(agent.slackAppTokenSecret?.id ?? '');
+  const [flowId, setFlowId] = useState(agent.flow?.id ?? '');
+  const flows = useQuery({
+    queryKey: FLOWS_KEY,
+    queryFn: () => apiRequest('/api/flows', { schema: flowListResponseSchema }),
+  });
+  // Solo se ofrecen los activos, más el que ya tiene aunque lo hayan desactivado después.
+  const flowOptions = (flows.data?.flows ?? (agent.flow ? [agent.flow] : [])).filter(
+    (flow) => flow.active || flow.id === agent.flow?.id,
+  );
   // La lista de secretos es solo de administradores; los demás ven el nombre del asignado.
   const secrets = useQuery({
     queryKey: SECRETS_KEY,
@@ -644,6 +657,7 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
           description,
           slackBotTokenSecretId: bot === '' ? null : bot,
           slackAppTokenSecretId: appToken === '' ? null : appToken,
+          flowId: flowId === '' ? null : flowId,
         });
       }}
     >
@@ -658,6 +672,27 @@ function AgentSettings(props: { agent: AgentInfo; canEdit: boolean; onSaved: () 
             }}
           />
         </label>
+        <label>
+          Flujo
+          <select
+            value={flowId}
+            onChange={(event) => {
+              setFlowId(event.target.value);
+            }}
+          >
+            <option value="">(sin flujo)</option>
+            {flowOptions.map((flow) => (
+              <option key={flow.id} value={flow.id}>
+                {flow.name}
+                {flow.active ? '' : ' (inactivo)'}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="muted">
+          Con un flujo asignado, el agente lo lanzará en vez de una ejecución suelta. Los flujos
+          todavía no se ejecutan: por ahora el agente sigue trabajando como siempre.
+        </p>
         <div className="grid-2">
           {secretSelect('Token del bot (xoxb-…)', bot, setBot, agent.slackBotTokenSecret)}
           {secretSelect('Token de app (xapp-…)', appToken, setAppToken, agent.slackAppTokenSecret)}

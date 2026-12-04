@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
 import { engineSchema, runOriginSchema, runnerDriverSchema, userRoleSchema } from './enums.js';
+import { flowDefinitionSchema } from './flows.js';
 import { runStatusSchema } from './run-status.js';
 
 /*
@@ -99,6 +100,8 @@ export const agentSchema = z.object({
   active: z.boolean(),
   slackBotTokenSecretId: id.nullable(),
   slackAppTokenSecretId: id.nullable(),
+  /** Flujo que lanza este agente en vez de una ejecución suelta. `null`: sin flujo. */
+  flowId: id.nullable(),
   createdAt: date,
   updatedAt: date,
 });
@@ -125,6 +128,29 @@ export const agentVersionSkillSchema = z.object({
   skillVersionId: id.nullable(),
 });
 export type AgentVersionSkill = z.infer<typeof agentVersionSkillSchema>;
+
+// ---------- Flujos ----------
+
+export const flowSchema = z.object({
+  id,
+  name: z.string().min(1),
+  description: z.string(),
+  active: z.boolean(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type Flow = z.infer<typeof flowSchema>;
+
+export const flowVersionSchema = z.object({
+  id,
+  flowId: id,
+  version: z.number().int().min(1),
+  /** La lista de pasos, ya validada al guardar. */
+  definition: flowDefinitionSchema,
+  createdByUserId: id.nullable(),
+  createdAt: date,
+});
+export type FlowVersion = z.infer<typeof flowVersionSchema>;
 
 // ---------- Runners ----------
 

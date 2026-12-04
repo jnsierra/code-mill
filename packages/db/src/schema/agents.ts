@@ -13,6 +13,7 @@ import {
 import { secrets, users } from './admin.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
 import { engineEnum } from './enums.js';
+import { flows } from './flows.js';
 import { skillVersions, skills } from './skills.js';
 
 /** Lo que no se versiona de un agente: identidad, si está activo y su conexión con Slack. */
@@ -27,6 +28,8 @@ export const agents = pgTable('agents', {
   slackAppTokenSecretId: uuid('slack_app_token_secret_id').references(() => secrets.id, {
     onDelete: 'set null',
   }),
+  /** Flujo asignado. Los flujos no se borran, se desactivan. */
+  flowId: uuid('flow_id').references(() => flows.id, { onDelete: 'restrict' }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });

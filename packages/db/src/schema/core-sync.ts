@@ -23,6 +23,8 @@ export type CoreSync = AllTrue<
     Same<Row<typeof schema.agents>, core.Agent>,
     Same<Row<typeof schema.agentVersions>, core.AgentVersion>,
     Same<Row<typeof schema.agentVersionSkills>, core.AgentVersionSkill>,
+    Same<Row<typeof schema.flows>, core.Flow>,
+    Same<Row<typeof schema.flowVersions>, core.FlowVersion>,
     Same<Omit<Row<typeof schema.runners>, 'tokenHash'>, core.Runner>,
     Same<Row<typeof schema.runs>, core.Run>,
     Same<Row<typeof schema.runSkills>, core.RunSkill>,

@@ -10,6 +10,8 @@ Fase 14. Leer "Estados de una ejecución de flujo", "Tipos de paso" y "Tiempos, 
 
 De la fase 13: el prompt de una ejecución debe seguir empezando por el prompt de rol, y los insumos y la nota de la salida estructurada deben ir después. Un agente padre que lanza una skill del proyecto con la barra (`/skill` al comienzo de su prompt de rol) depende de eso; lo vigila una prueba de `packages/core/src/prompt.test.ts`.
 
+De la fase 14 (leer sus notas de cierre): los pasos citan a los agentes por nombre, así que hay que volver a validar la definición al crear la ejecución del flujo; un paso al que llegan varios caminos espera a todos los que se hayan abierto, y el validador de escrituras en paralelo cuenta con eso; una referencia a un paso anterior puede quedar en una rama que no se tomó. `saveFlow` está en `apps/server/src/flows/definitions.ts`; `flows/service.ts` queda para los estados.
+
 ## Tareas
 
 - [ ] Tablas `flow_runs`, `flow_run_steps` y `flow_run_events`; columnas `runs.flow_run_step_id` y `runs.output`. Estados y transiciones del flujo en `core`, con su función que las valida.

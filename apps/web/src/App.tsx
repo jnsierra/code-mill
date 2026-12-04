@@ -8,6 +8,7 @@ import { LoginPage } from './LoginPage.js';
 import { AgentsPage } from './pages/AgentsPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { EmptyPage } from './pages/EmptyPage.js';
+import { FlowsPage } from './pages/FlowsPage.js';
 import { Message } from './pages/Message.js';
 import { ProjectsPage } from './pages/ProjectsPage.js';
 import { RunnersPage } from './pages/RunnersPage.js';
@@ -25,6 +26,7 @@ const PAGES: Partial<Record<PanelSection['path'], ReactNode>> = {
   ejecuciones: <RunsPage />,
   ajustes: <SettingsPage />,
   agentes: <AgentsPage />,
+  flujos: <FlowsPage />,
   proyectos: <ProjectsPage />,
   runners: <RunnersPage />,
   secretos: <SecretsPage />,

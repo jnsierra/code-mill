@@ -11,6 +11,7 @@ const SECTION_ICONS: Record<PanelSectionPath, IconName> = {
   tablero: 'tablero',
   ejecuciones: 'ejecuciones',
   agentes: 'agentes',
+  flujos: 'flujos',
   skills: 'skills',
   proyectos: 'proyectos',
   runners: 'runners',

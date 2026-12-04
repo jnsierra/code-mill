@@ -8,6 +8,8 @@ Que un agente revise el trabajo de otro y que, con observaciones, el flujo vuelv
 
 Fase 17 (usa una Pregunta al llegar al máximo).
 
+De la fase 14: el validador ya rechaza una Revisión sin `maxRounds` y una cuyo autor no sea un paso Agente anterior. Falta exigir que ese autor escriba.
+
 ## Tareas
 
 - [ ] Paso Revisión: agente revisor, paso autor que revisa y `max_rounds`. Siempre de solo lectura.

@@ -7,6 +7,8 @@ const EXPECTED_TABLES = [
   'agent_versions',
   'agents',
   'audit_log',
+  'flow_versions',
+  'flows',
   'project_slack_channels',
   'project_slack_users',
   'projects',

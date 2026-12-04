@@ -11,6 +11,7 @@ import { ArtifactStore } from './runs/artifacts.js';
 import { registerAgentRoutes } from './routes/agents.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerDashboardRoutes } from './routes/dashboard.js';
+import { registerFlowRoutes } from './routes/flows.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRunnerProtocolRoutes } from './routes/runner-protocol.js';
 import { registerRunnerRoutes } from './routes/runners.js';
@@ -125,6 +126,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerSkillRoutes(app, options.db);
   registerSecretRoutes(app, options.db, options.secretsKey, options.slack);
   registerAgentRoutes(app, options.db, options.slack);
+  registerFlowRoutes(app, options.db);
   const artifacts = new ArtifactStore(options.artifactsDir);
   registerRunnerRoutes(app, options.db);
   registerRunRoutes(app, options.db, artifacts);

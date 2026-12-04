@@ -3,6 +3,7 @@ export * from './api.js';
 export * from './branches.js';
 export * from './entities.js';
 export * from './enums.js';
+export * from './flows.js';
 export * from './health.js';
 export * from './prompt.js';
 export * from './run-status.js';

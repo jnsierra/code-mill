@@ -4,6 +4,7 @@ import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { App } from './App.js';
+import { ProblemList, checkDraft, formatDefinition } from './pages/FlowsPage.js';
 import { Timeline } from './pages/RunsPage.js';
 import { SESSION_KEY, SESSION_NOTICE_KEY, createPanelQueryClient } from './session.js';
 
@@ -47,6 +48,7 @@ const ALL = [
   'Tablero',
   'Ejecuciones',
   'Agentes',
+  'Flujos',
   'Skills',
   'Proyectos',
   'Runners',
@@ -229,6 +231,233 @@ describe('App', () => {
       expect(form).not.toContain('Rama por defecto');
       // Un proyecto nuevo propone proteger .github/.
       expect(form).toMatch(/<textarea[^>]*>\.github\/<\/textarea>/);
+    });
+  });
+
+  describe('flujos', () => {
+    const now = new Date();
+    const flowId = '55555555-5555-4555-8555-555555555555';
+    const agentId = '44444444-4444-4444-8444-444444444444';
+    const flow = {
+      id: flowId,
+      name: 'flujo-de-ayuda',
+      description: 'Responde dudas.',
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const definition = {
+      steps: [
+        {
+          key: 'responder',
+          name: 'Responder el pedido',
+          type: 'agent',
+          config: { agent: 'agente-question', repoAccess: 'write' },
+          inputs: { request: true, outputs: [], files: [] },
+          next: ['entregar'],
+        },
+        { key: 'entregar', name: '', type: 'delivery', config: { kind: 'branch' }, next: [] },
+      ],
+    };
+    const agents = {
+      agents: [
+        {
+          id: agentId,
+          name: 'agente-question',
+          description: '',
+          active: true,
+          version: 1,
+          engine: 'claude',
+          model: 'sonnet',
+          skillCount: 0,
+          slackConfigured: false,
+          flowName: 'flujo-de-ayuda',
+        },
+      ],
+    };
+    const version = { id: flowId, version: 2, createdAt: now, createdByEmail: 'admin@example.com' };
+    const detail = (changes: object = {}) => ({
+      flow,
+      current: { ...version, definition },
+      versions: [
+        { ...version, stepCount: 2 },
+        { ...version, id: agentId, version: 1, stepCount: 1 },
+      ],
+      agents: [{ id: agentId, name: 'agente-question', active: true }],
+      problems: [],
+      ...changes,
+    });
+    const seed = (changes: object = {}): [readonly unknown[], unknown][] => [
+      [['flows'], { flows: [{ ...flow, latestVersion: 2, stepCount: 2, agentCount: 1 }] }],
+      [['flows', flowId], detail(changes)],
+      [['agents'], agents],
+    ];
+
+    it('la lista muestra versión, pasos y estado, y avisa de que aún no se ejecutan', () => {
+      const html = render('/flujos', session('lector'), undefined, seed());
+
+      expect(html).toContain('<h1>Flujos</h1>');
+      expect(html).toContain('flujo-de-ayuda');
+      expect(html).toContain('Responde dudas.');
+      expect(html).toMatch(/<td>v(<!-- -->)?2<\/td>/);
+      expect(html).toContain('Los flujos todavía no se ejecutan');
+    });
+
+    it.each(['operador', 'lector'] as const)('%s los ve pero no los cambia', (role) => {
+      expect(render('/flujos', session(role), undefined, seed())).not.toContain('Nuevo flujo');
+      expect(render('/flujos/nuevo', session(role))).toContain('Sin permiso');
+
+      const html = render(`/flujos/${flowId}`, session(role), undefined, seed());
+      expect(html).toContain('Exportar JSON');
+      expect(html).toContain('Definición válida: 2 pasos');
+      expect(html).not.toContain('Guardar como versión nueva');
+      expect(html).not.toContain('Restaurar');
+      expect(html).not.toContain('Desactivar flujo');
+      expect(html).not.toContain('Importar JSON');
+    });
+
+    it('el administrador crea un flujo con el editor JSON y puede importar un archivo', () => {
+      expect(render('/flujos', session('admin'), undefined, seed())).toContain('Nuevo flujo');
+
+      const html = render('/flujos/nuevo', session('admin'), undefined, seed());
+      expect(html).toContain('Definición (JSON)');
+      expect(html).toContain('Crear flujo');
+      expect(html).toContain('Importar JSON');
+      expect(html).toContain('Formato de la definición');
+      // La plantilla usa un agente que existe: se puede guardar tal cual.
+      expect(html).toContain('Definición válida: 2 pasos');
+    });
+
+    it('el editor muestra los problemas del validador con el paso y el campo, y no deja guardar', () => {
+      // Sin el agente que cita la plantilla, el validador lo dice.
+      const html = render('/flujos/nuevo', session('admin'), undefined, [
+        [['agents'], { agents: [] }],
+      ]);
+
+      expect(html).toContain('La definición tiene 1 problema.');
+      expect(html).toContain('>responder</span>');
+      expect(html).toContain('config.agent');
+      expect(html).toContain('El agente &quot;agente-question&quot; no existe.');
+      expect(html).toMatch(/<button type="submit" class="button primary" disabled="">Crear flujo/);
+    });
+
+    it('el detalle muestra la definición, el resumen de pasos, el historial y los agentes', () => {
+      const html = render(`/flujos/${flowId}`, session('admin'), undefined, seed());
+
+      expect(html).toContain('flujo-de-ayuda');
+      expect(html).toContain('&quot;key&quot;: &quot;responder&quot;');
+      expect(html).toContain('Pasos del flujo');
+      expect(html).toContain('Entrega');
+      expect(html).toContain('escribe');
+      // Lo que hay en el editor es la versión vigente: guardar no crearía nada.
+      expect(html).toContain('Sin cambios respecto a la versión vigente.');
+      expect(html).toContain('Restaurar');
+      expect(html).toContain('(vigente)');
+      expect(html).toContain(`/api/flows/${flowId}/export?version=1`);
+      expect(html).toContain('Comparar versiones');
+      expect(html).toContain('Desactivar flujo');
+      expect(html).toContain(`href="/agentes/${agentId}?tab=slack"`);
+    });
+
+    it('el detalle avisa si la versión vigente dejó de ser válida', () => {
+      const html = render(
+        `/flujos/${flowId}`,
+        session('lector'),
+        undefined,
+        seed({
+          problems: [
+            {
+              code: 'inactive_agent',
+              step: 'responder',
+              field: 'config.agent',
+              message: 'El agente "agente-question" está inactivo.',
+            },
+          ],
+        }),
+      );
+
+      expect(html).toContain('La versión vigente ya no es válida');
+      expect(html).toContain('está inactivo');
+    });
+
+    it('la pantalla del agente deja elegir su flujo y la lista lo muestra', () => {
+      const info = {
+        id: agentId,
+        name: 'agente-question',
+        description: '',
+        active: true,
+        slackBotTokenSecret: null,
+        slackAppTokenSecret: null,
+        flow: { id: flowId, name: 'flujo-de-ayuda', active: false },
+        createdAt: now,
+        updatedAt: now,
+      };
+      const current = {
+        id: agentId,
+        version: 1,
+        createdAt: now,
+        createdByEmail: null,
+        engine: 'claude',
+        model: 'sonnet',
+        rolePrompt: 'Rol.',
+        maxDurationSeconds: 900,
+        maxTurns: 40,
+        skills: [],
+      };
+      const agentSeed: [readonly unknown[], unknown][] = [
+        ...seed(),
+        [['agents', agentId], { agent: info, current, versions: [] }],
+      ];
+
+      const html = render(`/agentes/${agentId}`, session('admin'), undefined, agentSeed);
+      expect(html).toContain('(sin flujo)');
+      expect(html).toMatch(
+        new RegExp(`<option value="${flowId}" selected="">flujo-de-ayuda</option>`),
+      );
+      expect(html).toContain('Los flujos\n          todavía no se ejecutan'.replace(/\s+/g, ' '));
+
+      const list = render('/agentes', session('lector'), undefined, agentSeed);
+      expect(list).toContain('<th>Flujo</th>');
+      expect(list).toContain('flujo-de-ayuda');
+    });
+
+    it('checkDraft: JSON roto, definición con problemas y agentes aún sin cargar', () => {
+      expect(checkDraft('{ roto', [])).toMatchObject({
+        definition: null,
+        problems: [{ code: 'structure', step: null }],
+      });
+
+      const text = formatDefinition(definition);
+      const known = [{ name: 'agente-question', active: true }];
+      expect(checkDraft(text, known).problems).toEqual([]);
+      expect(checkDraft(text, []).problems).toMatchObject([
+        { code: 'unknown_agent', step: 'responder' },
+      ]);
+      // Sin la lista de agentes no se inventa un problema: lo revisará el servidor.
+      expect(checkDraft(text, undefined).problems).toEqual([]);
+      expect(
+        checkDraft(text.replace('"entregar"', '"fantasma"'), undefined).problems,
+      ).toMatchObject([
+        { code: 'unknown_step', step: 'responder', field: 'next' },
+        { code: 'unreachable' },
+      ]);
+    });
+
+    it('la lista de problemas nombra el paso, el campo y el motivo', () => {
+      const html = renderToString(
+        <ProblemList
+          problems={[
+            { code: 'loop', step: 'dos', field: 'next', message: 'Bucle sin máximo.' },
+            { code: 'structure', step: null, field: null, message: 'Falta steps.' },
+          ]}
+        />,
+      );
+
+      expect(html).toContain('La definición tiene 2 problemas.');
+      expect(html).toContain('>dos</span>');
+      expect(html).toContain('next');
+      expect(html).toContain('Bucle sin máximo.');
+      expect(html).toContain('>flujo</span>');
     });
   });
 

@@ -22,6 +22,7 @@ describe('roles', () => {
         'tablero',
         'ejecuciones',
         'agentes',
+        'flujos',
         'skills',
         'proyectos',
         'runners',
