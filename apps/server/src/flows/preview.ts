@@ -19,6 +19,8 @@ const { agents } = schema;
 
 const PREVIEW_REQUEST = '(aquí va el pedido de quien lanza el flujo)';
 const PREVIEW_BRANCH = `${WORK_BRANCH_PREFIX}<id>`;
+/** El branch base sale del proyecto con que se lance el flujo: aquí, un marcador. */
+const PREVIEW_BASE_BRANCH = '<branch-base>';
 
 /**
  * Lo que recibiría el agente de un paso Agente o Revisión si el flujo se lanzara ahora, con la
@@ -95,6 +97,10 @@ export async function previewFlowStep(
       writeBranch: repoAccess === 'write' ? PREVIEW_BRANCH : null,
       outputSchema: step.type === 'review' ? REVIEW_OUTPUT_SCHEMA : (step.config.output ?? null),
       bundle: step.type === 'agent' && repoAccess === 'write' && step.config.bundle === true,
+      evidence:
+        step.type === 'agent' && step.config.evidence === true
+          ? { baseBranch: PREVIEW_BASE_BRANCH }
+          : null,
     }),
     skills: skills.map((skill) => ({ name: skill.name, version: skill.version })),
     problems: [...checked.problems, ...flowExecutionProblems(definition)],

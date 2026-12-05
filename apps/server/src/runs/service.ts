@@ -34,7 +34,12 @@ import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
-import { loadStepBundle, loadStepInputFiles, loadStepOutputSchema } from '../flows/step-output.js';
+import {
+  loadStepBundle,
+  loadStepEvidence,
+  loadStepInputFiles,
+  loadStepOutputSchema,
+} from '../flows/step-output.js';
 import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
@@ -467,6 +472,8 @@ async function buildAgentJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
     run.flowRunStepId !== null &&
     run.repoAccess === 'write' &&
     (await loadStepBundle(tx, run.flowRunStepId));
+  // Y puede pedir la carpeta de evidencias del proyecto, que el runner monta de solo lectura.
+  const evidence = run.flowRunStepId !== null && (await loadStepEvidence(tx, run.flowRunStepId));
 
   const versions = await tx
     .select({
@@ -531,12 +538,14 @@ async function buildAgentJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
       writeBranch: run.repoAccess === 'write' ? run.workBranch : null,
       outputSchema,
       bundle,
+      evidence: evidence ? { baseBranch: row.project.defaultBranch } : null,
     }),
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
     disallowedTools: row.version.disallowedTools,
     structuredOutput: outputSchema !== null,
     bundle,
+    evidence,
     inputFiles,
     skills: jobSkills,
   };

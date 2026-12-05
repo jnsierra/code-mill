@@ -16,6 +16,7 @@ import {
 } from '../bundle-archive.js';
 import { RunNotOwnedError, type ControlPlane } from '../control-plane.js';
 import { EventSender } from '../event-sender.js';
+import { storeEvidence } from '../evidence.js';
 import { finishWithRetry, type RunningJob } from '../job.js';
 import type { BundleServer } from './bundle-server.js';
 import { FingerprintStore, nativeChanges, nativeFingerprint } from './fingerprint.js';
@@ -56,6 +57,11 @@ export interface RecordingEnvironment {
   baseEnv: Readonly<Record<string, string>>;
   ffmpeg: string;
   ffprobe: string;
+  /**
+   * Carpeta de evidencias del host (`RUNNER_EVIDENCE_DIR`), o `null`. Si hay, una grabación que
+   * termina bien deja en ella su video y sus pantallazos (los mismos que sube).
+   */
+  evidenceDir?: string | null;
   log: (message: string) => void;
   /** Para las pruebas: tiempos más cortos que los de `RECORDING_LIMITS`. */
   limits?: Partial<{
@@ -240,6 +246,8 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
     const commit = await host.checkoutBase(job.project, repoDir, aborter.signal);
     if (stopped() !== null) return stoppedResult();
     info(`branch base en ${commit.slice(0, 12)}`);
+    /** El commit que se graba: el del base o, con `source: branch`, el del branch. */
+    let recordedCommit = commit;
 
     // 2. La prueba: un archivo de la carpeta de pruebas del branch base. Si no, nada se ejecuta.
     // También al grabar el branch del requerimiento: la prueba, sus subflujos y el script salen
@@ -276,6 +284,7 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       );
       if (stopped() !== null) return stoppedResult();
       info(`branch del requerimiento en ${branchCommit.slice(0, 12)}`);
+      recordedCommit = branchCommit;
       const archive = await controlPlane.downloadInputFile(
         job.runId,
         job.bundle.artifactId,
@@ -624,6 +633,10 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
       }
       if (shots.length > 0) info(`artefactos: ${String(shots.length)} pantallazos`);
       if (failure !== null) throw new RecordingFailure(failure);
+      // La prueba pasó: el mismo video y los mismos pantallazos, a la carpeta de evidencias.
+      if (env.evidenceDir != null && stopped() === null) {
+        await keepEvidence(env.evidenceDir, recordedCommit, media, shots);
+      }
     } finally {
       // 9. Tras compilar lo nativo del branch, se vuelve a instalar la app del base, haya
       // pasado o no la prueba, para que la siguiente grabación parta de un estado conocido.
@@ -638,6 +651,39 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
         truncated: nativeBuild && changes.length > MAX_NATIVE_CHANGES,
       },
     };
+  };
+
+  /**
+   * Copia la evidencia de una grabación que terminó bien. Solo lo que se subió como artefacto:
+   * nunca un video de `excludeVideos` ni nada del archivo de credenciales. Si falla, la
+   * grabación vale igual y queda un aviso.
+   */
+  const keepEvidence = async (
+    root: string,
+    recordedCommit: string,
+    video: string,
+    shots: readonly string[],
+  ): Promise<void> => {
+    try {
+      const target = await storeEvidence({
+        root,
+        project: job.project.name,
+        test: job.test,
+        commit: recordedCommit,
+        origin: job.source,
+        branch: job.source === 'branch' ? job.workBranch : job.project.defaultBranch,
+        runId: job.runId,
+        video,
+        screenshots: shots.map((shot) => ({ path: shot, name: basename(shot) })),
+      });
+      info(`evidencia guardada en el host: ${target}`);
+    } catch (error) {
+      events.push('log', {
+        source: 'grabacion',
+        level: 'warn',
+        text: redact(`no se pudo guardar la evidencia en el host: ${(error as Error).message}`),
+      });
+    }
   };
 
   /** Vuelve a dejar la app del branch base en el simulador. Si no puede, la siguiente compila. */

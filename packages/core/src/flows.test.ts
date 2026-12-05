@@ -32,7 +32,7 @@ import {
   recordingTestNameProblem,
   RECORDING_OUTPUT_SCHEMA,
 } from './flows.js';
-import { buildRunPrompt } from './prompt.js';
+import { SANDBOX_EVIDENCE_DIR, buildRunPrompt } from './prompt.js';
 import { escapeSlackText } from './slack.js';
 
 const context: FlowValidationContext = {
@@ -1459,5 +1459,70 @@ describe('prompt de un paso que genera el bundle', () => {
     expect(buildRunPrompt({ rolePrompt: 'Rol', instruction: 'Pedido' })).not.toContain(
       '/home/agent/bundle',
     );
+  });
+});
+
+describe('carpeta de evidencias (evidencias del host)', () => {
+  it('la opción del paso Agente es opcional y no se escribe si falta', () => {
+    const result = validateFlowDefinition({ steps: [agent('leer')] }, context);
+    expect(result.problems).toEqual([]);
+    expect(result.definition?.steps[0]?.config).not.toHaveProperty('evidence');
+  });
+
+  it('vale en un paso que lee y en uno que escribe: el montaje es de solo lectura', () => {
+    expect(problemsOf({ steps: [agent('leer', {}, { evidence: true })] })).toEqual([]);
+    expect(
+      problemsOf({ steps: [agent('hacer', {}, { evidence: true, repoAccess: 'write' })] }),
+    ).toEqual([]);
+    // Solo en un paso Agente.
+    expect(
+      problemsOf({
+        steps: [{ key: 'grabar', type: 'recording', config: { test: 'a.yaml', evidence: true } }],
+      }).map((problem) => problem.code),
+    ).toContain('structure');
+  });
+
+  it('el ejemplo de flujo «verificar y grabar» de docs/fases/evidencias.md es válido y ejecutable', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const doc = await readFile(
+      new URL('../../../docs/fases/evidencias.md', import.meta.url),
+      'utf8',
+    );
+    const match = /<!-- flujo-verificar-y-grabar -->\s*```json\n([\s\S]*?)\n```/.exec(doc);
+    expect(match).not.toBeNull();
+    const result = validateFlowDefinition(JSON.parse(match?.[1] ?? 'null'), {
+      agents: [{ name: 'verificador', active: true }],
+    });
+    expect(result.problems).toEqual([]);
+    if (result.definition === null) throw new Error('sin definición');
+    expect(flowExecutionProblems(result.definition)).toEqual([]);
+    const verify = result.definition.steps.find((step) => step.key === 'verificar');
+    expect(verify?.type === 'agent' && verify.config.evidence).toBe(true);
+  });
+});
+
+describe('prompt de un paso que pide la carpeta de evidencias', () => {
+  it('explica la carpeta, que es de solo lectura, el commit del base y cómo entregar, antes del pedido', () => {
+    expect(SANDBOX_EVIDENCE_DIR).toBe('/home/agent/evidencias');
+    const prompt = buildRunPrompt({
+      rolePrompt: 'Rol',
+      instruction: 'Pedido',
+      evidence: { baseBranch: 'develop' },
+    });
+    expect(prompt.startsWith('Rol\n')).toBe(true);
+    expect(prompt).toContain(`En ${SANDBOX_EVIDENCE_DIR} tienes la carpeta de evidencias`);
+    expect(prompt).toContain('de solo lectura');
+    expect(prompt).toContain('evidencia.json');
+    expect(prompt).toContain('commit actual del branch base develop');
+    expect(prompt).toContain('git rev-parse HEAD');
+    expect(prompt).toContain('cópialo a /home/agent/artifacts');
+    expect(prompt).toContain('50 MiB');
+    expect(prompt.indexOf(SANDBOX_EVIDENCE_DIR)).toBeLessThan(prompt.indexOf('<pedido>'));
+    for (const prompt of [
+      buildRunPrompt({ rolePrompt: 'Rol', instruction: 'Pedido' }),
+      buildRunPrompt({ rolePrompt: 'Rol', instruction: 'Pedido', evidence: null }),
+    ]) {
+      expect(prompt).not.toContain(SANDBOX_EVIDENCE_DIR);
+    }
   });
 });

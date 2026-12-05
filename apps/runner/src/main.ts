@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { FakeSandboxDriver, SbxDriver, spawnProcess } from '@code-mill/sandbox';
 import { loadRunnerConfig, type RunnerConfig } from './config.js';
@@ -35,6 +35,16 @@ if (config.gitAccountsFile !== null) {
     log(`no se pudieron cargar las cuentas de git: ${(error as Error).message}`);
     process.exit(1);
   }
+}
+
+if (config.evidenceDir !== null) {
+  // La carpeta de evidencias es de la persona: el runner no la crea, solo sus subcarpetas.
+  const info = await stat(config.evidenceDir).catch(() => null);
+  if (info?.isDirectory() !== true) {
+    log(`RUNNER_EVIDENCE_DIR no es una carpeta que exista: ${config.evidenceDir}`);
+    process.exit(1);
+  }
+  log(`evidencias: ${config.evidenceDir}`);
 }
 
 const reposDir = join(config.workDir, 'repos');
@@ -100,6 +110,7 @@ async function buildRecorder(
         baseEnv,
         ffmpeg: settings.recording.ffmpeg,
         ffprobe: settings.recording.ffprobe,
+        evidenceDir: settings.evidenceDir,
         log,
       }),
     cleanup: () => cleanupRecordingLeftovers(host, rootDir, recipes, baseEnv, log),
@@ -133,6 +144,7 @@ const runner = new Runner({
   capacity: config.capacity,
   workDir: join(config.workDir, 'runs'),
   sandbox: config.sandbox,
+  evidenceDir: config.evidenceDir,
   pollMs: config.pollMs,
   log,
 });

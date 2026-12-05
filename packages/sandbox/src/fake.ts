@@ -62,6 +62,8 @@ export class FakeSandboxDriver implements SandboxDriver {
   readonly calls: string[] = [];
   /** Argumentos de cada `git config` que se pidió, tras `git config`. */
   readonly gitConfig: (readonly string[])[] = [];
+  /** Lo que se pidió al crear cada sandbox, en orden (también los que ya se eliminaron). */
+  readonly created: SandboxSpec[] = [];
   private readonly sandboxes = new Map<string, FakeSandbox>();
 
   constructor(private readonly options: FakeDriverOptions = {}) {}
@@ -87,6 +89,7 @@ export class FakeSandboxDriver implements SandboxDriver {
 
   async create(spec: SandboxSpec): Promise<void> {
     this.calls.push(`create ${spec.name}`);
+    this.created.push(spec);
     if (this.sandboxes.has(spec.name)) throw new Error(`el sandbox ${spec.name} ya existe`);
     if ((this.options.createDelayMs ?? 0) > 0) {
       await new Promise((resolve) => setTimeout(resolve, this.options.createDelayMs));

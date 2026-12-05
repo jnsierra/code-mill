@@ -151,6 +151,31 @@ describe('SbxDriver: comandos', () => {
   });
 });
 
+describe('SbxDriver: carpetas de solo lectura', () => {
+  it('monta cada una como workspace extra con destino y ":ro", después del repo', async () => {
+    const { calls, driver } = recorder();
+    await driver.create({
+      ...spec,
+      allowedNetworkHosts: [],
+      readOnlyMounts: [
+        { hostPath: '/Users/prueba/evidencias/demo', sandboxPath: '/home/agent/evidencias' },
+      ],
+    });
+    expect(calls[0]?.slice(-3)).toEqual([
+      'claude',
+      '/srv/runner/repos/demo',
+      '/Users/prueba/evidencias/demo:/home/agent/evidencias:ro',
+    ]);
+  });
+
+  it('sin carpetas, el repo es el único workspace', async () => {
+    const { calls, driver } = recorder();
+    await driver.create({ ...spec, allowedNetworkHosts: [] });
+    expect(calls[0]?.at(-1)).toBe('/srv/runner/repos/demo');
+    expect(calls[0]?.join(' ')).not.toContain(':ro');
+  });
+});
+
 describe('SbxDriver: valores que no llegan a sbx', () => {
   it.each([
     ['nombre que parece opción', { name: '--all' }],
@@ -165,6 +190,23 @@ describe('SbxDriver: valores que no llegan a sbx', () => {
   ])('create rechaza: %s', async (_label, change) => {
     const { calls, driver } = recorder();
     await expect(driver.create({ ...spec, ...change })).rejects.toThrow(/inválid/);
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ['montaje relativo', 'evidencias/demo', '/home/agent/evidencias'],
+    ['montaje que parece opción', '--kit=/tmp/x', '/home/agent/evidencias'],
+    ['montaje con dos puntos', '/srv/e:/etc', '/home/agent/evidencias'],
+    ['montaje sin normalizar', '/srv/evidencias/../..', '/home/agent/evidencias'],
+    ['montaje de la raíz del host', '/', '/home/agent/evidencias'],
+    ['destino relativo', '/srv/evidencias/demo', 'evidencias'],
+    ['destino con dos puntos', '/srv/evidencias/demo', '/home/agent/e:rw'],
+    ['destino sin normalizar', '/srv/evidencias/demo', '/home/agent/../../etc'],
+  ])('create rechaza la carpeta de solo lectura: %s', async (_label, hostPath, sandboxPath) => {
+    const { calls, driver } = recorder();
+    await expect(
+      driver.create({ ...spec, readOnlyMounts: [{ hostPath, sandboxPath }] }),
+    ).rejects.toThrow(/inválida/);
     expect(calls).toEqual([]);
   });
 

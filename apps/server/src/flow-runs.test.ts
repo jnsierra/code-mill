@@ -1619,6 +1619,63 @@ describe('vista previa de un paso', () => {
   });
 });
 
+describe('carpeta de evidencias (evidencias del host)', () => {
+  const withEvidence = () => ({
+    steps: [
+      {
+        key: 'verificar',
+        type: 'agent',
+        config: { agent: 'clasificador', evidence: true },
+        next: ['arreglar'],
+      },
+      { key: 'arreglar', type: 'agent', config: { agent: 'constructor', repoAccess: 'write' } },
+    ],
+  });
+
+  it('el trabajo lleva solo el booleano y el prompt la nota con el branch base', async () => {
+    await launch(withEvidence());
+    await advance();
+    const runner = await createRunner();
+    const job = await runner.claim();
+    if (job === null) throw new Error('sin trabajo');
+    expect(job).toMatchObject({ repoAccess: 'read', evidence: true });
+    expect(job.prompt).toContain('En /home/agent/evidencias tienes la carpeta de evidencias');
+    expect(job.prompt).toContain('commit actual del branch base main');
+    // Ninguna ruta del host viaja en el trabajo.
+    expect(JSON.stringify(job)).not.toMatch(/RUNNER_EVIDENCE_DIR|"evidenceDir"/);
+    await runner.call(`runs/${job.runId}/started`);
+    await runner.call(`runs/${job.runId}/finish`, { status: 'succeeded' });
+    await advance();
+
+    // El paso que no la pide no la recibe.
+    const next = await runner.claim();
+    expect(next).toMatchObject({ repoAccess: 'write', evidence: false });
+    expect(next?.prompt).not.toContain('/home/agent/evidencias');
+  });
+
+  it('la vista previa muestra la misma nota, con un marcador en lugar del branch base', async () => {
+    const face = await faceAgentWith(withEvidence());
+    const response = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/verificar/preview`,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const preview = flowStepPreviewResponseSchema.parse(response.json());
+    expect(preview.prompt).toContain('En /home/agent/evidencias tienes la carpeta de evidencias');
+    expect(preview.prompt).toContain('commit actual del branch base <branch-base>');
+    expect(preview.prompt.indexOf('/home/agent/evidencias')).toBeLessThan(
+      preview.prompt.indexOf('<pedido>'),
+    );
+    const other = await lector.request({
+      method: 'GET',
+      url: `/api/flows/${face.flowId}/steps/arreglar/preview`,
+    });
+    expect(flowStepPreviewResponseSchema.parse(other.json()).prompt).not.toContain(
+      '/home/agent/evidencias',
+    );
+  });
+});
+
 describe('archivos entre pasos', () => {
   const MIB = 1024 * 1024;
 

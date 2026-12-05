@@ -7,7 +7,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "start": "node dist/main.js",
-    "dev": "tsx --conditions=@code-mill/source --env-file-if-exists=../../.env.runner src/main.ts"
+    "dev": "tsx --conditions=@code-mill/source --env-file-if-exists=../../.env.runner src/main.ts",
+    "evidencias:agregar": "tsx --conditions=@code-mill/source --env-file-if-exists=../../.env.runner src/evidence-cli.ts"
   },
   "dependencies": {
     "@code-mill/core": "workspace:*",

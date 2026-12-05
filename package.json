@@ -11,6 +11,7 @@
     "build": "pnpm -r build",
     "start": "pnpm --filter @code-mill/server start",
     "runner": "pnpm --filter @code-mill/runner dev",
+    "evidencias:agregar": "pnpm --filter @code-mill/runner evidencias:agregar",
     "typecheck": "pnpm -r typecheck",
     "lint": "eslint . && prettier --check .",
     "format": "prettier --write .",

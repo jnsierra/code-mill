@@ -567,6 +567,7 @@ export function stepAnchors(step: DraftStep): string[] {
         'config.agent',
         'config.repoAccess',
         'config.bundle',
+        'config.evidence',
         'config.output',
         'config.output.required',
         ...Object.keys(step.config.output?.properties ?? {}).map(

@@ -150,6 +150,20 @@ function assertHostPath(path: string): void {
     throw new Error(`ruta del host inválida: ${path}`);
 }
 
+/**
+ * Una carpeta de solo lectura como workspace extra de `sbx create` (`PATH:TARGET:ro`). Las dos
+ * rutas absolutas, normalizadas y sin dos puntos: `sbx` parte el argumento por ellos.
+ */
+function readOnlyWorkspace(mount: { hostPath: string; sandboxPath: string }): string {
+  assertHostPath(mount.hostPath);
+  if (posix.normalize(mount.hostPath) !== mount.hostPath || mount.hostPath === '/') {
+    throw new Error(`ruta del host inválida: ${mount.hostPath}`);
+  }
+  assertSandboxPath(mount.sandboxPath);
+  if (mount.sandboxPath === '/') throw new Error(`ruta de sandbox inválida: ${mount.sandboxPath}`);
+  return `${mount.hostPath}:${mount.sandboxPath}:ro`;
+}
+
 export interface SbxDriverOptions {
   /** Ejecutable de `sbx`. Por defecto, el del PATH. */
   binary?: string;
@@ -190,6 +204,7 @@ export class SbxDriver implements SandboxDriver {
     for (const host of spec.allowedNetworkHosts) {
       if (!NETWORK_HOST.test(host)) throw new Error(`host de red inválido: ${host}`);
     }
+    const mounts = (spec.readOnlyMounts ?? []).map(readOnlyWorkspace);
 
     await this.sbx(
       'create',
@@ -209,6 +224,8 @@ export class SbxDriver implements SandboxDriver {
         String(spec.cpus),
         spec.engine,
         spec.repoDir,
+        // Workspaces extra, siempre de solo lectura (la carpeta de evidencias del proyecto).
+        ...mounts,
       ],
       this.createTimeoutMs,
     );

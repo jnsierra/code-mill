@@ -1,4 +1,4 @@
-import { resolve } from 'node:path';
+import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 
 const envSchema = z.object({
@@ -40,6 +40,17 @@ const envSchema = z.object({
    * proyectos sin cuenta, con la config de git del host.
    */
   RUNNER_GIT_ACCOUNTS: z.string().min(1).optional(),
+  /**
+   * Carpeta de evidencias (ruta absoluta, sin dos puntos): una subcarpeta por proyecto con
+   * videos de grabaciones ya hechas. Un paso que la pide recibe la de su proyecto, de solo
+   * lectura. Sin ella, no se copia ni se monta nada.
+   */
+  RUNNER_EVIDENCE_DIR: z
+    .string()
+    .refine((value) => isAbsolute(value) && !value.includes(':') && !value.includes('\0'), {
+      error: 'debe ser una ruta absoluta, sin ":"',
+    })
+    .optional(),
 });
 
 export interface RunnerConfig {
@@ -54,6 +65,8 @@ export interface RunnerConfig {
   fakeArtifacts: boolean;
   /** Archivo de perfiles de cuenta de git, o `null`. */
   gitAccountsFile: string | null;
+  /** Carpeta de evidencias del host, o `null`. */
+  evidenceDir: string | null;
   recording: {
     enabled: boolean;
     recipesFile: string | null;
@@ -85,6 +98,10 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
       parsed.data.RUNNER_GIT_ACCOUNTS === undefined
         ? null
         : resolve(parsed.data.RUNNER_GIT_ACCOUNTS),
+    evidenceDir:
+      parsed.data.RUNNER_EVIDENCE_DIR === undefined
+        ? null
+        : resolve(parsed.data.RUNNER_EVIDENCE_DIR),
     recording: {
       enabled: parsed.data.RUNNER_RECORDING === '1',
       recipesFile:

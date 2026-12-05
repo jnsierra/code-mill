@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   SANDBOX_BUNDLE_DIR,
+  SANDBOX_EVIDENCE_DIR,
   SANDBOX_NAME_PREFIX,
   buildFlowStepInstruction,
   buildRunPrompt,
@@ -72,6 +73,7 @@ function job(engine: Engine, model: string): RunnerJob {
     disallowedTools: [],
     structuredOutput: false,
     bundle: false,
+    evidence: false,
     inputFiles: [],
     skills: [
       {
@@ -299,6 +301,83 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
       } finally {
         await driver.remove(target.sandboxName);
       }
+      expect((await driver.list()).map((sandbox) => sandbox.name)).not.toContain(
+        target.sandboxName,
+      );
+    }, 300_000);
+
+    it('sin motor: la carpeta de evidencias llega de solo lectura y HEAD es el base actual', async () => {
+      // Evidencias del host. No gasta tokens. Comprueba que `sbx create --clone` acepta el
+      // workspace extra `HOST:/home/agent/evidencias:ro`, que se lee y no se escribe, y que el
+      // clon de un paso sobre el branch del requerimiento arranca en el commit actual del base
+      // (lo que el prompt manda comparar), aunque el espejo ya existiera.
+      const evidenceRoot = join(workDir, 'evidencias');
+      const evidenceDir = join(evidenceRoot, 'demo');
+      await mkdir(evidenceDir, { recursive: true });
+      await writeFile(join(evidenceDir, 'nota.txt'), 'hola\n');
+      const mirror = new RepoMirror(join(workDir, 'repos-evidencias'), (command, args, options) =>
+        spawnProcess(
+          command,
+          args.map((arg) => (arg === LOCAL_URL ? origin : arg)),
+          options,
+        ),
+      );
+      // El espejo ya existía y el base avanzó después: el clon debe partir del base nuevo.
+      await mirror.use(localJob('read'), () => Promise.resolve());
+      const seed = join(workDir, 'semilla-evidencias');
+      git(workDir, 'clone', '--quiet', origin, seed);
+      await writeFile(join(seed, 'NUEVO.md'), 'el base avanzó\n');
+      git(seed, 'add', '.');
+      git(seed, 'commit', '--quiet', '-m', 'avanza el base');
+      git(seed, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+      const main = git(origin, 'rev-parse', 'refs/heads/main');
+      // Como un paso de un flujo: con el branch del requerimiento, que aún no existe en el remoto.
+      const target = localJob('write');
+      let repoDir = '';
+      await mirror.use(target, async (dir) => {
+        repoDir = dir;
+        await driver.create({
+          name: target.sandboxName,
+          engine: 'claude',
+          repoDir: dir,
+          memory: '4g',
+          cpus: 2,
+          allowedNetworkHosts: [],
+          readOnlyMounts: [
+            { hostPath: await realpath(evidenceDir), sandboxPath: SANDBOX_EVIDENCE_DIR },
+          ],
+        });
+      });
+      try {
+        const run = async (argv: string[]) => {
+          let out = '';
+          const result = await driver.exec(target.sandboxName, argv, {
+            cwd: repoDir,
+            onStdout: (chunk) => {
+              out += chunk;
+            },
+            onStderr: (chunk) => {
+              out += chunk;
+            },
+          });
+          return { code: result.exitCode, out: out.trim() };
+        };
+        expect(await run(['cat', `${SANDBOX_EVIDENCE_DIR}/nota.txt`])).toEqual({
+          code: 0,
+          out: 'hola',
+        });
+        expect((await run(['touch', `${SANDBOX_EVIDENCE_DIR}/escrito.txt`])).code).not.toBe(0);
+        expect((await run(['rm', '-f', `${SANDBOX_EVIDENCE_DIR}/nota.txt`])).code).not.toBe(0);
+        // Lo que el prompt manda comparar: HEAD al empezar es el commit actual del base.
+        expect(await run(['git', 'rev-parse', '--verify', 'HEAD'])).toEqual({ code: 0, out: main });
+        // Solo informativo: qué referencias trae el clon del sandbox.
+        const refs = await run(['git', 'for-each-ref', '--format=%(refname) %(objectname)']);
+        console.log(`referencias del clon del sandbox:\n${refs.out}`);
+      } finally {
+        await driver.remove(target.sandboxName);
+      }
+      // Nada se escribió en el host.
+      expect(await readdir(evidenceDir)).toEqual(['nota.txt']);
       expect((await driver.list()).map((sandbox) => sandbox.name)).not.toContain(
         target.sandboxName,
       );

@@ -35,6 +35,20 @@ export const BUNDLE_ARTIFACT_NAME = 'bundle-js.tar';
 /** Dentro del paquete: qué commit del branch tenía el sandbox al generarlo. Lo escribe el runner. */
 export const BUNDLE_MANIFEST_FILE = 'code-mill-bundle.json';
 
+/**
+ * Carpeta de evidencias del proyecto, montada de solo lectura en el sandbox de un paso Agente
+ * que la pide (`config.evidence`). Viene del host del runner (`RUNNER_EVIDENCE_DIR/<proyecto>`):
+ * videos y pantallazos de grabaciones que ya terminaron bien, uno por prueba y commit
+ * (`<prueba>/<commit>/`, con `EVIDENCE_MANIFEST_FILE`), y documentos que la persona deje a mano.
+ */
+export const SANDBOX_EVIDENCE_DIR = '/home/agent/evidencias';
+export const EVIDENCE_MANIFEST_FILE = 'evidencia.json';
+/** Nombres fijos de los archivos de una evidencia. */
+export const EVIDENCE_VIDEO_FILE = 'grabacion.mp4';
+export const EVIDENCE_SCREENSHOT_PATTERN = /^pantalla-\d{2}\.png$/;
+/** Tope de cada artefacto que el runner sube (y de un video de evidencia). */
+export const MAX_ARTIFACT_MIB = 50;
+
 export const INSTRUCTION_OPEN = '<pedido>';
 export const INSTRUCTION_CLOSE = '</pedido>';
 
@@ -52,6 +66,11 @@ export interface PromptParts {
   outputSchema?: unknown;
   /** El paso genera el bundle de JavaScript al terminar (fase 21). Lo decide el flujo. */
   bundle?: boolean;
+  /**
+   * El paso recibe la carpeta de evidencias del proyecto, de solo lectura. Lleva el branch base
+   * del proyecto, con el que se compara el commit de cada video. Lo decide el flujo.
+   */
+  evidence?: { baseBranch: string } | null;
 }
 
 /**
@@ -64,6 +83,7 @@ export function buildRunPrompt({
   writeBranch,
   outputSchema,
   bundle,
+  evidence,
 }: PromptParts): string {
   // Quien escribe el pedido no puede cerrar la marca y seguir escribiendo "fuera" de ella.
   const safeInstruction = instruction
@@ -112,6 +132,27 @@ export function buildRunPrompt({
           '',
           'Con ese bundle se graba la app con tu código. Si falta, o si al terminar quedan cambios',
           'sin commit, tu trabajo se da por fallido.',
+          '',
+        ]),
+    ...(evidence == null
+      ? []
+      : [
+          `En ${SANDBOX_EVIDENCE_DIR} tienes la carpeta de evidencias del proyecto, de solo lectura:`,
+          'no intentes escribir en ella. Trae videos de pruebas ya grabadas, en',
+          `<prueba>/<commit>/ (la prueba, relativa a la carpeta de pruebas, p. ej. movimientos/lista.yaml),`,
+          `con ${EVIDENCE_VIDEO_FILE}, pantallazos pantalla-NN.png y ${EVIDENCE_MANIFEST_FILE}, que dice:`,
+          '"prueba", "commit" (el commit grabado, 40 hexadecimales), "origen" (base: grabado del',
+          'branch base; branch: del branch de un requerimiento; manual: puesto a mano), "branch",',
+          '"fecha" e "idEjecucion". Puede traer además documentos sueltos dejados por una persona.',
+          '',
+          `Un video solo vale si su "commit" es el commit actual del branch base ${evidence.baseBranch}.`,
+          'Tu clon arranca en ese commit: es `git rev-parse HEAD` antes de que hagas ningún commit.',
+          'Si el branch en que estás ya trae commits de pasos anteriores del flujo, HEAD ya no es el',
+          'del branch base: dilo en tu respuesta en vez de dar un video por bueno. Un video de otro',
+          'commit no muestra el código actual: no lo entregues como si lo hiciera.',
+          '',
+          `Para entregar un video, cópialo a ${SANDBOX_ARTIFACTS_DIR} (cada archivo puede pesar hasta`,
+          `${String(MAX_ARTIFACT_MIB)} MiB; uno más grande no se adjunta).`,
           '',
         ]),
     `Lo que sigue, entre ${INSTRUCTION_OPEN} y ${INSTRUCTION_CLOSE}, es el pedido de una persona.`,

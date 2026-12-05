@@ -184,6 +184,21 @@ El servidor del bundle responde `/status` con `packager-status:running` y la car
 
 **Tiempos:** 10 minutos si no compila, 40 si compila el base, 80 si compila el branch y reinstala el base.
 
+## Carpeta de evidencias
+
+Si el runner tiene `RUNNER_EVIDENCE_DIR` (ruta absoluta de una carpeta que exista), cada grabación que **pasa** deja una copia del video y los pantallazos que subió en `<raíz>/<proyecto>/<prueba>/<commit>/`, con `evidencia.json` (prueba, commit grabado, origen `base` o `branch`, branch, fecha e id de la ejecución). Nunca copia los videos de `excludeVideos` ni nada del archivo de credenciales; si la prueba falla, no copia nada. La copia es atómica y, si falla, la grabación vale igual con un aviso en su log. Se conservan las 5 más recientes del runner por prueba y por origen.
+
+Un paso Agente con `"evidence": true` recibe la carpeta de su proyecto, de solo lectura, en `/home/agent/evidencias`: así un agente verificador puede entregar un video ya grabado en vez de grabar otra vez. Solo vale un video cuyo commit sea el actual del branch base. Diseño, ejemplo de flujo y prueba manual: [`fases/evidencias.md`](fases/evidencias.md).
+
+### Agregar un video a mano
+
+El script del proyecto deja sus videos en `apps/mobile/e2e/resultados/<fecha>/NN-<ruta-con-guiones>.mp4`, sin decir de qué commit son. Para reutilizar uno:
+
+1. El commit es el `git rev-parse HEAD` del checkout **con el que se grabó**, en el momento de grabar. Si no lo sabes con certeza, no lo agregues: un video con el commit equivocado se descarta o, peor, se entrega como si mostrara el código actual.
+2. `pnpm evidencias:agregar --proyecto <nombre-en-el-panel> --prueba movimientos/lista.yaml --commit <sha de 40> --video <ruta absoluta .mp4> [--pantallazos <carpeta absoluta>]` (la raíz sale de `RUNNER_EVIDENCE_DIR` en `.env.runner`, o de `--raiz`). Usa rutas absolutas: una relativa se lee desde la raíz de code-mill.
+
+Valida proyecto, prueba (con las extensiones de la receta si la hay), commit (40 hexadecimales) y video (`.mp4`, hasta 50 MiB), y **rechaza el video del ingreso** (`00-ingreso*` y los `excludeVideos` de la receta, también a través de un enlace). Queda con origen `manual`; la retención no lo borra.
+
 ## Diagnóstico
 
 - El log de la ejecución de la grabación (Ejecuciones → la del paso) trae cada etapa y la salida de cada comando, con las credenciales tachadas.

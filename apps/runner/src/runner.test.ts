@@ -2,6 +2,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   readdir,
   rm,
   symlink,
@@ -57,6 +58,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     disallowedTools: [],
     structuredOutput: false,
     bundle: false,
+    evidence: false,
     inputFiles: [],
     skills: [
       {
@@ -1282,5 +1284,67 @@ describe('bundle de JavaScript de un paso que escribe (fase 21)', () => {
       join(workDir, 'simulado'),
     );
     expect(opened.manifest.commit).toBe(FAKE_BRANCH_COMMIT);
+  });
+});
+
+describe('carpeta de evidencias (evidencias del host)', () => {
+  const logs = (runId: string) =>
+    (controlPlane.events.get(runId) ?? []).map((event) => JSON.stringify(event.payload));
+
+  it('un paso que la pide recibe solo la carpeta de su proyecto, de solo lectura', async () => {
+    const root = join(workDir, 'evidencias');
+    await mkdir(root);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({ evidence: true });
+    await runJob(job, { ...env(driver), evidenceDir: root }).done;
+
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    const real = await realpath(root);
+    expect(driver.created[0]?.readOnlyMounts).toEqual([
+      { hostPath: join(real, 'demo'), sandboxPath: '/home/agent/evidencias' },
+    ]);
+    // La subcarpeta del proyecto se creó vacía; la raíz nunca se monta.
+    expect(await readdir(root)).toEqual(['demo']);
+    expect(logs(job.runId).join('\n')).toContain(
+      'evidencias: /home/agent/evidencias (solo lectura',
+    );
+  });
+
+  it('sin pedirla no se monta nada, aunque el runner tenga la carpeta', async () => {
+    const root = join(workDir, 'evidencias');
+    await mkdir(root);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob();
+    await runJob(job, { ...env(driver), evidenceDir: root }).done;
+    expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it('si el runner no tiene carpeta, el paso sigue con una vacía y un aviso', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const mkdirs: (readonly string[])[] = [];
+    const exec = driver.exec.bind(driver);
+    driver.exec = (name, argv, options) => {
+      if (argv[0] === 'mkdir') mkdirs.push(argv);
+      return exec(name, argv, options);
+    };
+    const job = makeJob({ evidence: true });
+    await runJob(job, env(driver)).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
+    expect(mkdirs.some((argv) => argv.includes('/home/agent/evidencias'))).toBe(true);
+    expect(logs(job.runId).join('\n')).toMatch(/no tiene RUNNER_EVIDENCE_DIR.*queda vacía/);
+  });
+
+  it('si la carpeta del proyecto es un enlace, no la monta', async () => {
+    const root = join(workDir, 'evidencias');
+    await mkdir(root);
+    await mkdir(join(workDir, 'fuera'));
+    await symlink(join(workDir, 'fuera'), join(root, 'demo'));
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({ evidence: true });
+    await runJob(job, { ...env(driver), evidenceDir: root }).done;
+    expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
+    expect(logs(job.runId).join('\n')).toMatch(/enlace simbólico.*queda vacía/);
   });
 });

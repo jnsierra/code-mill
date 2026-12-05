@@ -240,6 +240,12 @@ const agentStepSchema = z.strictObject({
      * app y el runner lo deja como artefacto, para que una Grabación del branch lo sirva.
      */
     bundle: z.boolean().optional(),
+    /**
+     * El paso recibe, de solo lectura, la carpeta de evidencias del proyecto en el host del
+     * runner (videos de grabaciones ya hechas). Vale también en un paso que escribe: el montaje
+     * es de solo lectura.
+     */
+    evidence: z.boolean().optional(),
   }),
   inputs: inputsSchema,
   next: nextSchema,

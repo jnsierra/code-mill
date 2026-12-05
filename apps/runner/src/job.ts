@@ -9,6 +9,7 @@ import {
   OVERSIZED_ARTIFACT_EVENT_KEY,
   SANDBOX_ARTIFACTS_DIR,
   SANDBOX_BUNDLE_DIR,
+  SANDBOX_EVIDENCE_DIR,
   SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
@@ -24,6 +25,7 @@ import { MAX_ARTIFACT_BYTES, collectArtifacts } from './artifacts.js';
 import { packBundle, readBundleDir } from './bundle-archive.js';
 import { RunNotOwnedError, type ControlPlane } from './control-plane.js';
 import { EventSender } from './event-sender.js';
+import { projectEvidenceDir } from './evidence.js';
 import type { PushOutcome, RepoSource } from './repo-mirror.js';
 
 export interface JobEnvironment {
@@ -34,6 +36,11 @@ export interface JobEnvironment {
   workDir: string;
   /** Recursos de cada sandbox. Siempre se fijan: sin tope, un sandbox toma media RAM del host. */
   sandbox: { memory: string; cpus: number };
+  /**
+   * Carpeta de evidencias del host (`RUNNER_EVIDENCE_DIR`), o `null`. Un trabajo que la pide
+   * recibe solo la subcarpeta de su proyecto, de solo lectura.
+   */
+  evidenceDir?: string | null;
   log: (message: string) => void;
 }
 
@@ -203,6 +210,26 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
 
   const execute = async (): Promise<RunnerFinishRequest> => {
     const adapter = ENGINE_ADAPTERS[job.engine];
+    // La carpeta de evidencias del proyecto, si el paso la pide: de solo lectura, nunca la raíz.
+    // Si el runner no tiene, o no se puede usar, el paso sigue con una carpeta vacía y un aviso.
+    let evidenceMount: string | null = null;
+    if (job.evidence) {
+      if (env.evidenceDir == null) {
+        events.push('log', {
+          level: 'warn',
+          text: `el paso pide la carpeta de evidencias y este runner no tiene RUNNER_EVIDENCE_DIR: ${SANDBOX_EVIDENCE_DIR} queda vacía`,
+        });
+      } else {
+        try {
+          evidenceMount = await projectEvidenceDir(env.evidenceDir, job.project.name);
+        } catch (error) {
+          events.push('log', {
+            level: 'warn',
+            text: `no se puede usar la carpeta de evidencias del proyecto (${(error as Error).message}): ${SANDBOX_EVIDENCE_DIR} queda vacía`,
+          });
+        }
+      }
+    }
     // El repo se actualiza y el sandbox se crea de un tirón, sin que otra ejecución del mismo
     // proyecto mueva el repo entre medias. Dentro del sandbox el repo queda en la misma ruta.
     await env.repos.use(job, (repoDir) => {
@@ -214,8 +241,16 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         memory: env.sandbox.memory,
         cpus: env.sandbox.cpus,
         allowedNetworkHosts: job.project.allowedNetworkHosts,
+        ...(evidenceMount === null
+          ? {}
+          : { readOnlyMounts: [{ hostPath: evidenceMount, sandboxPath: SANDBOX_EVIDENCE_DIR }] }),
       });
     });
+    if (evidenceMount !== null) {
+      events.push('log', {
+        text: `evidencias: ${SANDBOX_EVIDENCE_DIR} (solo lectura, carpeta del proyecto ${job.project.name})`,
+      });
+    }
     if (stopped() !== null) return stoppedResult();
 
     // Skills y artefactos viven en la carpeta de usuario del sandbox, fuera del repo.
@@ -248,6 +283,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       ...(job.structuredOutput ? [SANDBOX_OUTPUT_DIR] : []),
       // Y la del bundle de JavaScript, si el paso lo genera.
       ...(bundles ? [SANDBOX_BUNDLE_DIR] : []),
+      // Sin montaje, una carpeta de evidencias vacía: lo que el prompt promete existe.
+      ...(job.evidence && evidenceMount === null ? [SANDBOX_EVIDENCE_DIR] : []),
     ]);
     if (prepared.exitCode !== 0 && stopped() === null) {
       throw new Error(`no se pudo preparar el sandbox (código ${prepared.exitCode})`);

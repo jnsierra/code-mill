@@ -17,6 +17,8 @@ export interface RunnerOptions {
   repos: RepoSource;
   workDir: string;
   sandbox: { memory: string; cpus: number };
+  /** Carpeta de evidencias del host (`RUNNER_EVIDENCE_DIR`), o `null`. */
+  evidenceDir?: string | null;
   /** Espera entre dos consultas a la cola cuando no hay trabajo. */
   pollMs: number;
   /** Cada cuánto late. Si falta, lo dice el plano de control al registrarse. */
@@ -162,6 +164,7 @@ export class Runner {
               repos: this.options.repos,
               workDir: this.options.workDir,
               sandbox: this.options.sandbox,
+              evidenceDir: this.options.evidenceDir ?? null,
               log: this.log,
             });
             this.track(job.runId, running, false);

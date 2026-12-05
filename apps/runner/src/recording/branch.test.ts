@@ -1,4 +1,13 @@
-import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import type { RunnerRecordingJob } from '@code-mill/core';
@@ -441,5 +450,24 @@ describe('grabación del branch: la carpeta que dice /status', () => {
     expect(t.host.bundleServers[0]?.projectRoots).toEqual([
       join(real, 'grabaciones', 'work', job.runId, 'repo', 'app'),
     ]);
+  });
+});
+
+describe('grabación del branch: carpeta de evidencias', () => {
+  it('guarda la evidencia con el commit del branch grabado y origen branch', async () => {
+    const t = setup({ branchFiles: JS_ONLY });
+    await t.installBase();
+    const evidence = join(root, 'evidencias');
+    await mkdir(evidence);
+    t.env.evidenceDir = evidence;
+    const { job, finished } = await t.record();
+    expect(finished?.status).toBe('succeeded');
+    const dir = join(evidence, 'demo', 'inicio.yaml', FAKE_BRANCH_COMMIT);
+    expect(JSON.parse(await readFile(join(dir, 'evidencia.json'), 'utf8'))).toMatchObject({
+      commit: FAKE_BRANCH_COMMIT,
+      origen: 'branch',
+      branch: BRANCH,
+      idEjecucion: job.runId,
+    });
   });
 });

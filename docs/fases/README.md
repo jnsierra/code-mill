@@ -30,6 +30,12 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | 23 | [23-vista-grafico.md](23-vista-grafico.md) | Vista de gráfico, también de una ejecución en curso | Terminada |
 | 24 | [24-flujos-reales.md](24-flujos-reales.md) | Los flujos de Ayuda y de Desarrollo, de punta a punta | Pendiente |
 
+### Trabajo añadido, fuera de la numeración
+
+| Trabajo | Archivo | Entrega | Estado |
+|---|---|---|---|
+| Evidencias del host | [evidencias.md](evidencias.md) | Carpeta de evidencias del host: la Grabación la alimenta, `pnpm evidencias:agregar` agrega videos a mano y un paso Agente la recibe de solo lectura | Construido, falta prueba manual |
+
 ### Pruebas manuales del 4 dic 2026
 
 Se probaron las fases 12 a 19 con el Slack real, `sbx` y un repo propio de GitHub, en tres pruebas: un flujo completo con el runner falso (Agente, Pregunta, Condición, Entrega de texto y de archivos); un flujo que escribe con motores reales (autor, Revisión con dos vueltas y Entrega de branch); y rechazos y cortes (push rechazado por prefijo de commit, cancelar mientras el sandbox se prepara y reiniciar `app` a mitad de un paso). Lo que se probó y lo que no está al final de las "Notas de cierre" de cada fase.

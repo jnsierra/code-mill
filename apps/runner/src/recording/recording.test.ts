@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { RunnerRecordingJob } from '@code-mill/core';
@@ -635,4 +635,80 @@ describe('HostRecordingHost, con procesos de verdad', () => {
     await expect.poll(() => host.processesWith(marker), wait).toEqual([]);
     expect(await host.probe(1)).toBeNull();
   }, 40_000);
+});
+
+describe('grabación: carpeta de evidencias del host', () => {
+  const walk = async (dir: string): Promise<string[]> => {
+    const out: string[] = [];
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) out.push(...(await walk(path)).map((p) => `${entry.name}/${p}`));
+      else out.push(entry.name);
+    }
+    return out;
+  };
+
+  it('al pasar la prueba copia el video subido y sus pantallazos, nunca el del ingreso', async () => {
+    const evidence = join(root, 'evidencias');
+    await mkdir(evidence);
+    const { controlPlane, record, texts } = setup(undefined, { evidenceDir: evidence });
+    const { job, finished } = await record(makeJob({ test: 'auth/ayuda.yaml' }));
+    expect(finished?.status).toBe('succeeded');
+
+    const commit = 'f'.repeat(40);
+    expect((await walk(evidence)).sort()).toEqual(
+      [
+        `demo/auth/ayuda.yaml/${commit}/evidencia.json`,
+        `demo/auth/ayuda.yaml/${commit}/grabacion.mp4`,
+        `demo/auth/ayuda.yaml/${commit}/pantalla-01.png`,
+        `demo/auth/ayuda.yaml/${commit}/pantalla-02.png`,
+        `demo/auth/ayuda.yaml/${commit}/pantalla-03.png`,
+      ].sort(),
+    );
+    const dir = join(evidence, 'demo', 'auth', 'ayuda.yaml', commit);
+    // El mismo video que se subió como artefacto.
+    const uploaded = controlPlane.artifacts.find((artifact) => artifact.name === 'grabacion.mp4');
+    expect(await readFile(join(dir, 'grabacion.mp4'))).toEqual(uploaded?.content);
+    expect(JSON.parse(await readFile(join(dir, 'evidencia.json'), 'utf8'))).toMatchObject({
+      prueba: 'auth/ayuda.yaml',
+      commit,
+      origen: 'base',
+      branch: 'main',
+      idEjecucion: job.runId,
+    });
+    // Ni el ingreso ni nada de las credenciales.
+    for (const file of await walk(evidence)) {
+      const text = await readFile(join(evidence, file), 'utf8').catch(() => '');
+      expect(text).not.toContain('ingreso con datos de la cuenta');
+      expect(text).not.toContain('clave-de-mentira-123');
+    }
+    expect(texts(job.runId).join('\n')).toContain('evidencia guardada en el host');
+  });
+
+  it('si la prueba falla no copia nada', async () => {
+    const evidence = join(root, 'evidencias');
+    await mkdir(evidence);
+    const { record } = setup(new FakeRecordingHost({ codes: { test: 1 } }), {
+      evidenceDir: evidence,
+    });
+    const { finished } = await record();
+    expect(finished?.status).toBe('failed');
+    expect(await readdir(evidence)).toEqual([]);
+  });
+
+  it('si copiar falla, la grabación vale igual y queda un aviso', async () => {
+    const { record, texts } = setup(undefined, { evidenceDir: join(root, 'no-existe') });
+    const { job, finished } = await record();
+    expect(finished?.status).toBe('succeeded');
+    const warning = (controlPlaneEvents: string[]) =>
+      controlPlaneEvents.find((text) => text.includes('no se pudo guardar la evidencia'));
+    expect(warning(texts(job.runId))).toMatch(/"level":"warn"/);
+  });
+
+  it('sin carpeta de evidencias no copia nada', async () => {
+    const { record, texts } = setup();
+    const { job, finished } = await record();
+    expect(finished?.status).toBe('succeeded');
+    expect(texts(job.runId).join('\n')).not.toContain('evidencia');
+  });
 });

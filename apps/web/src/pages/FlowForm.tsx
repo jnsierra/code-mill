@@ -863,6 +863,22 @@ function AgentBody({ draft, index, step, slots, agents, set }: BodyProps<'agent'
           <Problems list={slots.at('config.bundle')} />
         </div>
       )}
+      <div className="stack-tight">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={config.evidence === true}
+            onChange={(event) => {
+              // Sin marcar no se escribe: guardar sin tocar nada no crea una versión.
+              const rest = without(config, 'evidence');
+              set({ ...step, config: event.target.checked ? { ...rest, evidence: true } : rest });
+            }}
+          />
+          Recibe la carpeta de evidencias del proyecto, de solo lectura (videos ya grabados en el
+          host del runner)
+        </label>
+        <Problems list={slots.at('config.evidence')} />
+      </div>
       <OutputEditor
         output={config.output}
         slots={slots}

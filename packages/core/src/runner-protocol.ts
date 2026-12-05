@@ -171,6 +171,12 @@ export const runnerJobSchema = z.object({
    */
   bundle: z.boolean().default(false),
   /**
+   * `true`: el paso pide la carpeta de evidencias del proyecto. El runner monta, de solo
+   * lectura, `RUNNER_EVIDENCE_DIR/<proyecto>` en `SANDBOX_EVIDENCE_DIR`. Solo un booleano: la
+   * ruta la decide el host del runner, nunca el plano de control.
+   */
+  evidence: z.boolean().default(false),
+  /**
    * Archivos de pasos anteriores del mismo flujo que este paso recibe. El runner los descarga
    * (`GET /api/runner/runs/:id/input-files/:artifactId`) y los deja en
    * `SANDBOX_INPUTS_DIR/<step>/<name>`, fuera del repo.

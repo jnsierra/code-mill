@@ -100,11 +100,14 @@ export type UserListResponse = z.infer<typeof userListResponseSchema>;
 
 // ---------- Proyectos ----------
 
+/** Nombre de un proyecto. Acaba también como carpeta en el host (evidencias, recetas). */
+export const PROJECT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
 const projectName = z
   .string()
   .trim()
   .regex(
-    /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/,
+    PROJECT_NAME_PATTERN,
     'El nombre solo admite letras sin acento, números, punto, guion y guion bajo',
   );
 
