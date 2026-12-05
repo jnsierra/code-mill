@@ -20,7 +20,12 @@ import { storeEvidence } from '../evidence.js';
 import { finishWithRetry, type RunningJob } from '../job.js';
 import type { BundleServer } from './bundle-server.js';
 import { FingerprintStore, nativeChanges, nativeFingerprint } from './fingerprint.js';
-import type { BackgroundProcess, HostCommandOptions, RecordingHost } from './host.js';
+import {
+  RECORDER_BUSY,
+  type BackgroundProcess,
+  type HostCommandOptions,
+  type RecordingHost,
+} from './host.js';
 import {
   expandArgument,
   expandCommand,
@@ -465,6 +470,27 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
         };
       }
     }
+    // 4b. El grabador de video del simulador, libre. Si una corrida anterior lo cortó a
+    // destiempo, el simulador conserva su grabación abierta y toda grabación nueva falla con
+    // "already in progress": la prueba pasaría sin video. Se sabe antes de instalar, compilar o
+    // correr nada del repo.
+    const recorder = await host.checkRecorder(
+      recipe.device,
+      join(tmp, 'sonda-grabador.mp4'),
+      options('grabador', { timeoutMs: 30_000 }),
+    );
+    check();
+    if (recorder.state === 'busy') {
+      throw new RecordingFailure(
+        `El simulador tiene una grabación abierta de una corrida anterior; reinícialo (Device > Restart) y vuelve a lanzar${
+          recorder.detail ? ` (${recorder.detail})` : ''
+        }`,
+      );
+    }
+    if (recorder.state === 'unknown') {
+      info(`no se pudo comprobar el grabador del simulador (${recorder.detail}); se sigue`);
+    }
+
     const nativeBuild = branchDir !== null && changes.length > 0 && job.nativeBuild !== null;
     const key = FingerprintStore.key(job.project.name, recipe.device, recipe.appId);
     const installed = await store.get(key);
@@ -602,9 +628,18 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
 
     // 7. La prueba: el ingreso y la prueba, con su video. Corre siempre en la copia del base.
     info(`corriendo la prueba ${job.test}`);
+    /** La salida de la prueba dijo que el grabador del simulador estaba ocupado. */
+    let recorderBusySeen = false;
+    const testOptions = options('prueba', { timeoutMs: remainingMs() });
     const testCode = await host.run(
       program(expandCommand(recipe.test.command, { ...values, test: testPath })),
-      options('prueba', { timeoutMs: remainingMs() }),
+      {
+        ...testOptions,
+        onLine: (line, stream) => {
+          if (RECORDER_BUSY.test(line)) recorderBusySeen = true;
+          testOptions.onLine?.(line, stream);
+        },
+      },
     );
     check();
     await stopApp(recipe.device, recipe.appId, processEnv, appDir);
@@ -620,7 +655,7 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
         testCode === 0 ? null : `La prueba ${job.test} falló (código ${String(testCode)})`;
       const [video] = videos;
       if (video === undefined) {
-        throw new RecordingFailure(failure ?? `La prueba ${job.test} no dejó video`);
+        throw new RecordingFailure(failure ?? noVideoMessage(job.test, recorderBusySeen));
       }
       if (videos.length > 1)
         info(`la prueba dejó ${String(videos.length)} videos: se toma el último`);
@@ -945,6 +980,16 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
   };
 
   return { runId: job.runId, stop, done: run() };
+}
+
+/**
+ * La prueba pasó y no hay video. Casi siempre es el grabador del simulador ocupado por una
+ * grabación que quedó abierta: el script lo ignora y la prueba sigue sin grabar.
+ */
+export function noVideoMessage(test: string, recorderBusySeen: boolean): string {
+  return recorderBusySeen
+    ? `La prueba ${test} pasó pero no dejó video: el grabador del simulador está ocupado por una grabación abierta de una corrida anterior (la salida de la prueba dice "already in progress"); reinicia el simulador (Device > Restart) y vuelve a lanzar`
+    : `La prueba ${test} pasó pero no dejó video. Causa probable: el grabador del simulador está ocupado por una grabación que quedó abierta (busca "already in progress" en el log de la prueba); si es así, reinicia el simulador (Device > Restart) y vuelve a lanzar`;
 }
 
 /** Se detuvo a propósito: `run` lo convierte en `cancelled` o `timed_out`. */

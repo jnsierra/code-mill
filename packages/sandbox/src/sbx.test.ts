@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { SbxDriver, spawnProcess, type ProcessResult, type ProcessRunner } from './sbx.js';
 
@@ -321,5 +324,58 @@ describe('spawnProcess', () => {
       },
     );
     expect(result.exitCode).toBe(5);
+  });
+
+  it('con gracia y SIGINT, el grupo recibe SIGINT y un hijo de fondo cierra antes del SIGKILL', async () => {
+    // El hijo de fondo hace de `simctl io recordVideo`: solo cierra bien si le llega SIGINT, y
+    // tarda en cerrar después de que el script ya terminó. Es node y no `sh`: un `sh` no
+    // interactivo arranca sus trabajos de fondo con SIGINT ignorado y no puede atraparlo.
+    const dir = await mkdtemp(join(tmpdir(), 'code-mill-sigint-'));
+    try {
+      const marker = join(dir, 'cerrado');
+      const child = `process.on('SIGINT', () => { setTimeout(() => { require('node:fs').writeFileSync(${JSON.stringify(
+        marker,
+      )}, 'INT'); process.exit(0); }, 300); }); process.on('SIGTERM', () => process.exit(1)); console.log('listo'); setInterval(() => undefined, 1000);`;
+      const controller = new AbortController();
+      const result = await spawnProcess(
+        '/bin/sh',
+        ['-c', `"${process.execPath}" -e "$HIJO" & trap "exit 7" INT; wait`],
+        {
+          processGroup: true,
+          killGraceMs: 5000,
+          graceSignal: 'SIGINT',
+          env: { PATH: '/usr/bin:/bin', HIJO: child },
+          signal: controller.signal,
+          onStdout: (chunk) => {
+            if (chunk.includes('listo')) controller.abort();
+          },
+        },
+      );
+      // El script terminó por su `trap` de INT; el hijo tuvo tiempo de cerrar con orden.
+      expect(result.exitCode).toBe(7);
+      expect(await readFile(marker, 'utf8')).toBe('INT');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  it('con gracia, si el grupo no termina, SIGKILL al vencerla', async () => {
+    const controller = new AbortController();
+    const started = Date.now();
+    const result = await spawnProcess(
+      '/bin/sh',
+      ['-c', 'trap "" INT TERM; echo listo; while true; do sleep 0.05; done'],
+      {
+        processGroup: true,
+        killGraceMs: 300,
+        graceSignal: 'SIGINT',
+        signal: controller.signal,
+        onStdout: (chunk) => {
+          if (chunk.includes('listo')) controller.abort();
+        },
+      },
+    );
+    expect(result.exitCode).toBe(137);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(250);
   });
 });

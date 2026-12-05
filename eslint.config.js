@@ -5,7 +5,9 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['**/dist/', '**/coverage/', '**/node_modules/'] },
+  // `data/`: datos locales (como en .gitignore); con un runner arrancado desde apps/runner, sus
+  // clones de los repos de los proyectos, que traen su propia configuración de ESLint.
+  { ignores: ['**/dist/', '**/coverage/', '**/node_modules/', '**/data/'] },
   js.configs.recommended,
   {
     files: ['**/*.js'],

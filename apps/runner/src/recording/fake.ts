@@ -3,7 +3,12 @@ import { basename, dirname, join } from 'node:path';
 import type { RunnerRecordingJob } from '@code-mill/core';
 import type { UnpackedBundle } from '../bundle-archive.js';
 import type { BundleRequestKind, BundleServer } from './bundle-server.js';
-import type { BackgroundProcess, HostCommandOptions, RecordingHost } from './host.js';
+import type {
+  BackgroundProcess,
+  HostCommandOptions,
+  RecorderState,
+  RecordingHost,
+} from './host.js';
 import type { RecordingRecipe } from './recipe.js';
 
 /*
@@ -103,6 +108,12 @@ export interface FakeRecordingOptions {
   testOutput?: string[];
   /** La prueba no termina hasta que la corten. */
   hangTest?: boolean;
+  /** Al cortarla, la prueba tarda esto en terminar (su limpieza, durante la gracia). */
+  testStopDelayMs?: number;
+  /** La prueba no deja ningún video (con `testOutput`, lo que dijo). */
+  noVideo?: boolean;
+  /** Lo que responde la comprobación del grabador del simulador. Por defecto, libre. */
+  recorder?: RecorderState;
   /** Metro no llega a responder. */
   metroNeverReady?: boolean;
   /** Algo ya escucha en el puerto de Metro. */
@@ -125,6 +136,10 @@ export class FakeRecordingHost implements RecordingHost {
   /** Contenido de la prueba que recibió cada corrida del script. */
   readonly testContents: string[] = [];
   testSignal: AbortSignal | null = null;
+  /** Cada comprobación del grabador: simulador, archivo y lo que se había corrido antes. */
+  readonly recorderProbes: { device: string; file: string; stepsBefore: string[] }[] = [];
+  /** Orden de lo que pasa al detener: fin de la prueba, de Metro y el barrido de procesos. */
+  readonly timeline: string[] = [];
 
   constructor(readonly options: FakeRecordingOptions = {}) {}
 
@@ -238,7 +253,7 @@ export class FakeRecordingHost implements RecordingHost {
         line(text);
       }
       const results = options.env.E2E_RESULTADOS;
-      if (results !== undefined) {
+      if (results !== undefined && this.options.noVideo !== true) {
         await mkdir(results, { recursive: true });
         await writeFile(join(results, '00-ingreso.mp4'), 'ingreso con datos de la cuenta');
         await writeFile(
@@ -256,8 +271,13 @@ export class FakeRecordingHost implements RecordingHost {
             { once: true },
           );
         });
-        return 143;
+        if (this.options.testStopDelayMs !== undefined) {
+          await new Promise((resolve) => setTimeout(resolve, this.options.testStopDelayMs));
+        }
+        this.timeline.push('prueba terminada');
+        return 130;
       }
+      this.timeline.push('prueba terminada');
       return codes.test ?? 0;
     }
     return 0;
@@ -274,6 +294,7 @@ export class FakeRecordingHost implements RecordingHost {
       if (!this.metroRunning) return;
       this.metroRunning = false;
       this.metroStops += 1;
+      this.timeline.push('metro detenido');
       finish(143);
     };
     options.signal.addEventListener('abort', end, { once: true });
@@ -284,6 +305,13 @@ export class FakeRecordingHost implements RecordingHost {
         return done;
       },
     };
+  }
+
+  checkRecorder(device: string, file: string, options: HostCommandOptions): Promise<RecorderState> {
+    // Fuera de `calls`: las pruebas comparan la lista exacta de programas.
+    this.recorderProbes.push({ device, file, stepsBefore: this.steps() });
+    if (options.signal.aborted) return Promise.resolve({ state: 'unknown', detail: 'cancelada' });
+    return Promise.resolve(this.options.recorder ?? { state: 'free' });
   }
 
   probe(): Promise<string | null> {
@@ -298,6 +326,7 @@ export class FakeRecordingHost implements RecordingHost {
   }
 
   processesWith(needle: string): Promise<number[]> {
+    this.timeline.push('barrido');
     for (const [path, pids] of this.options.leftovers ?? new Map<string, number[]>()) {
       if (path.includes(needle) || needle.includes(path)) return Promise.resolve(pids);
     }

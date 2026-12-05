@@ -129,12 +129,12 @@ Ejemplo, con datos de mentira:
 
 1. Un flujo llega a un paso Grabación: el motor crea una ejecución `recording` en cola, sin agente. Mientras no la tome un runner con simulador, el flujo está en **«Esperando simulador»** (`waiting_emulator`).
 2. El runner con cupo libre la reclama, deja el branch base al día en su carpeta de trabajo y valida la prueba. Si no vale, el paso falla **sin ejecutar nada**.
-3. Comprueba que el simulador de la receta esté encendido, calcula la huella de lo nativo y la compara con la de la app que instaló la última vez (`<RUNNER_WORK_DIR>/recording/huellas.json`).
+3. Comprueba que el simulador de la receta esté encendido y que su grabador de video esté libre (arranca `simctl io … recordVideo` un segundo a un archivo temporal de la carpeta de trabajo y lo detiene con `SIGINT`), calcula la huella de lo nativo y la compara con la de la app que instaló la última vez (`<RUNNER_WORK_DIR>/recording/huellas.json`).
 4. Instala dependencias y arranca Metro. Si la huella cambió, la app no está instalada o no hay huella guardada, **compila**.
 5. Corre la prueba. El script hace el ingreso con el usuario de pruebas y graba el video de la prueba.
 6. Toma el video de la prueba (nunca los de `excludeVideos`). Si dura más de 5 minutos lo recorta; si pesa más de 50 MiB lo recomprime una vez con `ffmpeg`, y si aún no cabe el paso falla. Saca los pantallazos **del video de la prueba**, así que nunca hay un pantallazo del ingreso.
 7. Sube `grabacion.mp4` y `pantalla-NN.png` como archivos del paso. Una Entrega de archivos del paso los lleva al hilo.
-8. Pase lo que pase: detiene la prueba (primero `SIGTERM` al grupo, para que su limpieza corra; a los 10 s, `SIGKILL`) y Metro, cierra la app, mata todo proceso que siga usando la carpeta de trabajo y la borra. Solo entonces informa el final.
+8. Pase lo que pase: detiene la prueba y Metro (primero `SIGINT` a cada grupo, como un Ctrl-C, para que su limpieza corra y la grabación del simulador se cierre; a los 10 s, `SIGKILL`), cierra la app, mata todo proceso que siga usando la carpeta de trabajo y la borra. Solo entonces informa el final.
 
 **Tiempos máximos**, desde que el runner toma la grabación: 10 minutos si no recompila, 40 si recompila. El video, 5 minutos.
 
@@ -203,6 +203,9 @@ Valida proyecto, prueba (con las extensiones de la receta si la hay), commit (40
 
 - El log de la ejecución de la grabación (Ejecuciones → la del paso) trae cada etapa y la salida de cada comando, con las credenciales tachadas.
 - «no está encendido»: el UDID de la receta no figura en `xcrun simctl list devices booted`.
+- «El simulador tiene una grabación abierta de una corrida anterior»: una grabación del simulador quedó abierta, porque a un `simctl io … recordVideo` lo mataron sin `SIGINT` (un runner anterior a la corrección, un `kill` a mano o un runner muerto con `kill -9`). Desde entonces todo `recordVideo` falla con «A recording is already in progress» (código 16). Reinicia el simulador (Device > Restart) y vuelve a lanzar. El runner lo comprueba antes de instalar o compilar nada.
+- «pasó pero no dejó video»: el script de la prueba ignoró un fallo de su grabación. Casi siempre es el mismo grabador ocupado: busca «already in progress» en el log de la prueba y reinicia el simulador. Si no aparece, revisa que `test.videoDir` sea donde el script deja el video.
+- Tu script de prueba debe detener su grabación con `kill -INT` y esperarla (`wait`), también en su `trap`: el runner le manda `SIGINT` a todo el grupo y le da 10 s antes de `SIGKILL`.
 - «ya tiene un servidor»: hay algo escuchando en el puerto de Metro (`lsof -iTCP:8081 -sTCP:LISTEN`).
 - «no tiene receta de grabación»: el nombre del proyecto en la receta no coincide con el del panel, o el runner arrancó sin `RUNNER_RECORDING_RECIPES`.
 - Para forzar una recompilación, borra la entrada del proyecto en `<RUNNER_WORK_DIR>/recording/huellas.json`.

@@ -29,11 +29,15 @@ export interface ProcessOptions {
    */
   processGroup?: boolean;
   /**
-   * Al cortar (señal o tope), primero se pide terminar con SIGTERM y, si en este tiempo no
+   * Al cortar (señal o tope), primero se pide terminar con `graceSignal` y, si en este tiempo no
    * terminó, se mata con SIGKILL. Sin valor, SIGKILL directo. Le da a un script la ocasión de
-   * correr su limpieza (`trap`).
+   * correr su limpieza (`trap`). En grupo, durante la gracia lo que quede del grupo no se mata
+   * al terminar el principal: tiene el resto de la gracia para cerrar (lo que el script lanzó de
+   * fondo, como una grabación del simulador que solo se cierra bien con SIGINT).
    */
   killGraceMs?: number;
+  /** La señal con que se pide terminar durante la gracia. Por defecto, SIGTERM. */
+  graceSignal?: NodeJS.Signals;
 }
 
 /** Ejecuta un programa del host con sus argumentos en lista. Las pruebas lo sustituyen. */
@@ -81,13 +85,16 @@ export const spawnProcess: ProcessRunner = (command, args, options = {}) =>
       if (stderr.length < MAX_CAPTURE) stderr += chunk;
     });
     let grace: NodeJS.Timeout | null = null;
+    /** Corte con gracia en curso: desde la primera señal hasta el final. */
+    let graceful = false;
     const kill = () => {
       if (options.killGraceMs === undefined || options.killGraceMs <= 0) {
         send('SIGKILL');
         return;
       }
-      if (grace !== null) return;
-      send('SIGTERM');
+      if (graceful) return;
+      graceful = true;
+      send(options.graceSignal ?? 'SIGTERM');
       grace = setTimeout(() => {
         send('SIGKILL');
       }, options.killGraceMs);
@@ -101,22 +108,46 @@ export const spawnProcess: ProcessRunner = (command, args, options = {}) =>
       reject(error);
     });
     // Lo que el principal dejó corriendo en su grupo no sigue vivo: además, mientras viva
-    // tendría abierta la salida y `close` no llegaría nunca.
+    // tendría abierta la salida y `close` no llegaría nunca. Durante un corte con gracia no se
+    // mata en el acto: el resto del grupo tiene lo que quede de la gracia, y el SIGKILL llega
+    // al vencerla.
     child.on('exit', () => {
-      if (group) send('SIGKILL');
+      if (group && !graceful) send('SIGKILL');
     });
     child.on('close', (code, signal) => {
-      if (timer) clearTimeout(timer);
-      if (grace) clearTimeout(grace);
-      options.signal?.removeEventListener('abort', kill);
-      // Muerto por una señal: 128 + número, como hace un shell. SIGKILL es 137.
-      resolve({
-        exitCode: code ?? (signal === 'SIGKILL' ? 137 : signal === 'SIGINT' ? 130 : 143),
-        stdout,
-        stderr,
-      });
+      const finish = () => {
+        if (timer) clearTimeout(timer);
+        if (grace) clearTimeout(grace);
+        options.signal?.removeEventListener('abort', kill);
+        // Muerto por una señal: 128 + número, como hace un shell. SIGKILL es 137.
+        resolve({
+          exitCode: code ?? (signal === 'SIGKILL' ? 137 : signal === 'SIGINT' ? 130 : 143),
+          stdout,
+          stderr,
+        });
+      };
+      // En un corte con gracia, no se da por terminado hasta que el grupo entero terminó (o
+      // vence la gracia y se mata): quien espera puede limpiar después sin cortar a nadie.
+      if (group && graceful && child.pid !== undefined) {
+        void waitGroupGone(child.pid, (options.killGraceMs ?? 0) + 2000).then(finish);
+      } else {
+        finish();
+      }
     });
   });
+
+/** Espera a que no quede ningún proceso del grupo, hasta `maxMs`. */
+async function waitGroupGone(pgid: number, maxMs: number): Promise<void> {
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(-pgid, 0);
+    } catch {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
 
 export class SbxError extends Error {
   constructor(

@@ -296,6 +296,29 @@ describe('grabación: cancelar y vencer', () => {
     expect(controlPlane.artifacts).toEqual([]);
   });
 
+  it('al cancelar, el barrido de procesos llega después de que la prueba y Metro terminaron', async () => {
+    // La prueba tarda en cerrar (su `trap` detiene la grabación del simulador con SIGINT): el
+    // barrido, que mata con SIGKILL, no puede adelantarse a ese cierre.
+    const job = makeJob();
+    const workDir = join(root, 'grabaciones', 'work', job.runId);
+    const host = new FakeRecordingHost({
+      hangTest: true,
+      testStopDelayMs: 200,
+      leftovers: new Map([[workDir, [4243]]]),
+    });
+    const { controlPlane, env } = setup(host);
+    const running = runRecording(job, env);
+    await expect.poll(() => host.testStarted).toBe(true);
+    running.stop('cancel');
+    await running.done;
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'cancelled' });
+    // Prueba y Metro reciben la señal a la vez y cierran cada uno a su ritmo; el barrido, al
+    // final de los dos.
+    expect([...host.timeline].sort()).toEqual(['barrido', 'metro detenido', 'prueba terminada']);
+    expect(host.timeline.at(-1)).toBe('barrido');
+    expect(host.killed).toEqual([4243]);
+  });
+
   it('vence a los 10 minutos sin recompilar (aquí, unos milisegundos)', async () => {
     const host = new FakeRecordingHost();
     const { record, env } = setup(host, {});
@@ -343,6 +366,67 @@ describe('grabación: fallos', () => {
       null,
     );
     expect(host.steps()).not.toContain('correr.sh --app-id');
+  });
+
+  it('el grabador del simulador está ocupado: falla sin instalar, compilar ni correr la prueba', async () => {
+    const host = new FakeRecordingHost({
+      recorder: {
+        state: 'busy',
+        detail: 'Error starting video recorder: A recording is already in progress',
+      },
+    });
+    const { record, controlPlane, env } = setup(host);
+    const { job, finished } = await record();
+    expect(finished).toEqual({
+      status: 'failed',
+      error:
+        'El simulador tiene una grabación abierta de una corrida anterior; reinícialo (Device > Restart) y vuelve a lanzar (Error starting video recorder: A recording is already in progress)',
+    });
+    // Se comprobó tras ver que el simulador está encendido y antes de todo lo demás.
+    expect(host.recorderProbes).toEqual([
+      {
+        device: FAKE_DEVICE,
+        file: join(env.rootDir, 'work', job.runId, 'tmp', 'sonda-grabador.mp4'),
+        stepsBefore: ['xcrun simctl'],
+      },
+    ]);
+    expect(host.testStarted).toBe(false);
+    expect(host.steps()).not.toContain('yarn install');
+    expect(host.steps()).not.toContain('yarn start');
+    expect(host.steps()).not.toContain('yarn app:run');
+    expect(controlPlane.artifacts).toEqual([]);
+  });
+
+  it('si no se sabe si el grabador está libre, avisa y graba igual', async () => {
+    const { record, texts } = setup(
+      new FakeRecordingHost({ recorder: { state: 'unknown', detail: 'código 1: otra cosa' } }),
+    );
+    const { job, finished } = await record();
+    expect(finished?.status).toBe('succeeded');
+    expect(texts(job.runId).join('\n')).toContain('no se pudo comprobar el grabador');
+  });
+
+  it('la prueba pasa sin video: el error sugiere el grabador ocupado', async () => {
+    const quiet = setup(new FakeRecordingHost({ noVideo: true }));
+    expect((await quiet.record()).finished).toEqual({
+      status: 'failed',
+      error: expect.stringMatching(
+        /^La prueba inicio\.yaml pasó pero no dejó video\. Causa probable: el grabador del simulador está ocupado.*Device > Restart/,
+      ) as unknown,
+    });
+    // Si la salida de la prueba lo dijo, el mensaje lo afirma.
+    const busy = setup(
+      new FakeRecordingHost({
+        noVideo: true,
+        testOutput: [
+          'Error starting video recorder: Error Domain=NSPOSIXErrorDomain Code=16 "Resource busy" A recording is already in progress',
+          'RESULTADO: OK',
+        ],
+      }),
+    );
+    expect((await busy.record()).finished?.error).toMatch(
+      /pasó pero no dejó video: el grabador del simulador está ocupado por una grabación abierta.*Device > Restart/,
+    );
   });
 
   it('el simulador de la receta no está encendido', async () => {
@@ -616,6 +700,111 @@ describe('HostRecordingHost, con procesos de verdad', () => {
       spawnProcess('/bin/sh', ['-c', 'echo "123 marca"; exit 1'], options),
     );
     await expect(host.processesWith('marca')).rejects.toThrow(/ps falló/);
+  });
+
+  it('cortar un programa le pide terminar con SIGINT, no con SIGTERM', async () => {
+    const host = new HostRecordingHost(mirror);
+    const controller = new AbortController();
+    const lines: string[] = [];
+    const code = await host.run(
+      [
+        '/bin/sh',
+        '-c',
+        'trap "echo INT; exit 4" INT; trap "echo TERM; exit 5" TERM; echo listo; while true; do sleep 0.05; done',
+      ],
+      {
+        cwd: root,
+        env: { PATH: '/usr/bin:/bin' },
+        signal: controller.signal,
+        onLine: (line) => {
+          lines.push(line);
+          if (line === 'listo') controller.abort();
+        },
+      },
+    );
+    expect(code).toBe(4);
+    expect(lines).toEqual(['listo', 'INT']);
+  });
+
+  describe('comprobación del grabador del simulador', () => {
+    /** Un `spawn` que hace de `xcrun simctl io … recordVideo` y anota lo que recibe. */
+    const fakeSimctl = (script: string, seen: { args: readonly string[]; signal?: string }[]) =>
+      new HostRecordingHost(mirror, (command, args, options) => {
+        const call: { args: readonly string[]; signal?: string } = { args: [command, ...args] };
+        seen.push(call);
+        options?.signal?.addEventListener('abort', () => {
+          call.signal = options.graceSignal ?? 'SIGTERM';
+        });
+        return spawnProcess('/bin/sh', ['-c', script], options);
+      });
+    const probeOptions = () => ({
+      cwd: root,
+      env: { PATH: '/usr/bin:/bin' },
+      signal: new AbortController().signal,
+    });
+
+    it('libre: arranca a grabar, se detiene con SIGINT y borra el archivo', async () => {
+      const seen: { args: readonly string[]; signal?: string }[] = [];
+      const file = join(root, 'sonda.mp4');
+      await writeFile(file, 'restos');
+      const host = fakeSimctl(
+        'trap "exit 0" INT; echo "Recording started" >&2; while true; do sleep 0.05; done',
+        seen,
+      );
+      expect(await host.checkRecorder(FAKE_DEVICE, file, probeOptions())).toEqual({
+        state: 'free',
+      });
+      expect(seen).toEqual([
+        {
+          args: [
+            'xcrun',
+            'simctl',
+            'io',
+            FAKE_DEVICE,
+            'recordVideo',
+            '--codec',
+            'h264',
+            '--force',
+            file,
+          ],
+          signal: 'SIGINT',
+        },
+      ]);
+      await expect(readFile(file)).rejects.toThrow();
+    });
+
+    it('ocupado: "already in progress" con código 16', async () => {
+      const seen: { args: readonly string[]; signal?: string }[] = [];
+      const host = fakeSimctl(
+        'echo "Error starting video recorder: Code=16 \\"Resource busy\\" A recording is already in progress" >&2; exit 16',
+        seen,
+      );
+      const state = await host.checkRecorder(FAKE_DEVICE, join(root, 'sonda.mp4'), probeOptions());
+      expect(state.state).toBe('busy');
+      expect(state.state === 'busy' && state.detail).toMatch(/already in progress/);
+    });
+
+    it('si la sonda no cierra con SIGINT y hay que matarla, no se da por libre', async () => {
+      const host = new HostRecordingHost(mirror, (_command, _args, options) =>
+        spawnProcess(
+          '/bin/sh',
+          ['-c', 'trap "" INT; echo "Recording started" >&2; while true; do sleep 0.05; done'],
+          { ...options, killGraceMs: 200 },
+        ),
+      );
+      const state = await host.checkRecorder(FAKE_DEVICE, join(root, 'sonda.mp4'), probeOptions());
+      expect(state).toEqual({
+        state: 'busy',
+        detail: 'la comprobación no cerró con SIGINT y hubo que matarla',
+      });
+    });
+
+    it('otro fallo no se toma por ocupado', async () => {
+      const host = fakeSimctl('echo "Invalid device" >&2; exit 1', []);
+      expect(
+        await host.checkRecorder(FAKE_DEVICE, join(root, 'sonda.mp4'), probeOptions()),
+      ).toEqual({ state: 'unknown', detail: 'código 1: Invalid device' });
+    });
   });
 
   it('un proceso de fondo se encuentra por su carpeta y se detiene con sus hijos', async () => {
