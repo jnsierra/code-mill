@@ -34,7 +34,7 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 
 | Trabajo | Archivo | Entrega | Estado |
 |---|---|---|---|
-| Evidencias del host | [evidencias.md](evidencias.md) | Carpeta de evidencias del host: la Grabación la alimenta, `pnpm evidencias:agregar` agrega videos a mano y un paso Agente la recibe de solo lectura | Construido, falta prueba manual |
+| Evidencias del host | [evidencias.md](evidencias.md) | Carpeta de evidencias del host: la Grabación la alimenta, `pnpm evidencias:agregar` agrega videos a mano y un paso Agente la recibe de solo lectura | Terminado (prueba manual el 4 dic 2026) |
 
 ### Pruebas manuales del 4 dic 2026
 

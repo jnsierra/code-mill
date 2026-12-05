@@ -117,7 +117,7 @@ El agente `verificador` (de solo lectura) necesita en su prompt de rol: busca en
 
 ## Notas de cierre
 
-**Estado: construido, falta la prueba manual.** Sin migración: la opción vive en la definición del flujo. No cambió ninguna app de Slack.
+**Estado: terminado; prueba manual hecha el 4 dic 2026** (resultado al final; falta probar `pnpm evidencias:agregar` con un video real). Sin migración: la opción vive en la definición del flujo. No cambió ninguna app de Slack.
 
 Pruebas nuevas: `packages/core` (opción en la definición, nota del prompt, constante, ejemplo de flujo de este archivo), `apps/server/src/flow-runs.test.ts` (el booleano viaja en el trabajo y la vista previa), `packages/sandbox/src/sbx.test.ts` (argumento `:ro` y validación de rutas), `apps/runner/src/evidence.test.ts` (copia atómica, retención, comando manual), `runner.test.ts` (el montaje llega al driver; sin pedirlo no se monta; sin carpeta, vacía y aviso) y `recording/recording.test.ts` (copia tras una grabación que pasa, sin el ingreso; no copia si la prueba falla; aviso si la copia falla). En `sbx.integration.test.ts` hay una prueba sin motor (no gasta tokens) del montaje de solo lectura con `--clone`, **sin correr**: `pnpm test:sbx -t "evidencias"`.
 
@@ -149,3 +149,19 @@ Pruebas nuevas: `packages/core` (opción en la definición, nota del prompt, con
 5. **Un video a mano.** Con `pnpm evidencias:agregar` (sección de arriba, rutas absolutas), agrega un video del script del proyecto con el commit de `git rev-parse HEAD`. Comprueba que rechaza `00-ingreso.mp4`.
 6. **El flujo de ejemplo.** Crea el agente `verificador` (lectura, prompt de rol de arriba) y el flujo de este archivo. Pide algo con un video ya guardado del commit actual del base: entrega el video sin grabar (en el log del paso, `evidencias: /home/agent/evidencias (solo lectura…)`). Pide otra prueba sin evidencia: graba y entrega. Pide algo sin prueba: entrega el texto.
 7. **Sin `RUNNER_EVIDENCE_DIR`:** el mismo flujo responde `grabar` y en el log del verificador queda el aviso de carpeta vacía.
+
+### Resultado de la prueba manual (4 dic 2026)
+
+Con el usuario, en su Mac, sobre el proyecto `grabacion-prueba` (repo de referencia, base `feature/mvp-v1` en `2912dc2`), `RUNNER_EVIDENCE_DIR=~/code-mill-evidencias`, agente `verificador` (Claude Sonnet, lectura) y el flujo de ejemplo (`verificar-y-grabar`, con `maxCostUsd: 2`) asignado a `agente-question` en #agente-grabacion.
+
+| Paso | Resultado |
+|---|---|
+| Montaje de solo lectura | `pnpm test:sbx -t "evidencias"` pasa (se lee, `touch` y `rm` fallan, `HEAD` es el base actual); `sbx ls` sin sandboxes `cm-`. |
+| Grabación real que pasa | Deja `grabacion-prueba/movimientos/lista.yaml/<commit>/` con video, pantallazos y `evidencia.json`; ningún `00-ingreso`; `.tmp/` vacía. |
+| Rama «video existente» | «¿Cómo veo la lista de movimientos?»: encontró la funcionalidad en specs y código, la prueba y la evidencia del mismo commit, y entregó ese video sin grabar. 21 s de agente, US$ 0,22. |
+| Rama «grabar» | «¿Cómo filtro los movimientos?»: eligió `movimientos/filtros.yaml`, sin evidencia, y grabó; video y 3 pantallazos, 2 min 58 s, US$ 0,20, y quedó como evidencia. El primer intento falló en el ingreso del script del proyecto (`tabbar-inicio` no visible tras entrar): no es de code-mill y el reintento pasó. |
+| Rama «no existe» | «¿Cómo pago un servicio público?»: respondió que no existe; citó la pestaña «Pagos» y el botón «Pagar» que solo muestran «Próximamente», la spec que dice que no hay módulo de pagos, y descartó «Pago de servicios» de los datos de prueba. 26 s, US$ 0,19. |
+
+Gasto total de la prueba: US$ 0,83 (cuatro pasos de agente, uno repetido).
+
+Observaciones: cuando falla el ingreso del script, el error del paso dice «La prueba … falló (código 1)», aunque no se llegó a la prueba; el runner no distingue las etapas del script. No se probó `pnpm evidencias:agregar` con un video real.
