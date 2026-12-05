@@ -43,7 +43,7 @@ Pruebas del módulo con procesos simulados y de la validación del nombre. **Pru
 
 ## Notas de cierre
 
-**Estado: terminada, falta la prueba manual** en el Mac (pasos al final). `pnpm lint`, `pnpm typecheck` y `pnpm test` pasan. Se tocó el runner (`runner.ts`, `control-plane.ts`, `main.ts`, `repo-mirror.ts`) y `spawnProcess`, así que se corrió `pnpm test:sbx`: 10 de 10 (no graba: ver abajo), y `sbx ls` quedó sin sandboxes. **Hay migración**: `0010_grabacion`. No cambió nada de Slack.
+**Estado: terminada; prueba manual hecha el 4 dic 2026** (resultado al final). `pnpm lint`, `pnpm typecheck` y `pnpm test` pasan. Se tocó el runner (`runner.ts`, `control-plane.ts`, `main.ts`, `repo-mirror.ts`) y `spawnProcess`, así que se corrió `pnpm test:sbx`: 10 de 10 (no graba: ver abajo), y `sbx ls` quedó sin sandboxes. **Hay migración**: `0010_grabacion`. No cambió nada de Slack.
 
 **No se probó:** una grabación real. No se corrió el ingreso ni ninguna prueba de Maestro del proyecto de referencia (usan el archivo de credenciales real y algunas mueven dinero en `dev`), ni se compiló la app, ni se arrancó Metro. Sí se comprobó en este Mac, a mano y sin credenciales, que `xcrun simctl io … recordVideo` cortado con `SIGINT` deja un `.mp4` válido y que los tres comandos de `ffmpeg`/`ffprobe` 9.1 que usa el runner (duración, recorte, recompresión con `libx264` y pantallazos) funcionan; los archivos se borraron. No se aplicó la migración a la base del panel ni se reconstruyó `app`.
 
@@ -138,3 +138,23 @@ Si todo pasa, cambiar el estado de la fase a «Terminada» en `docs/fases/README
 **Pendiente a mano.** Hay que recompilar el runner (`pnpm build`) y reiniciarlo para que tome el cambio. Si el simulador sigue con la grabación abierta, se reinicia una vez (Device > Restart). Después, repetir el paso 6 (cancelar a mitad) y lanzar otra grabación: debe dejar video.
 
 **De paso.** `apps/runner/vitest.config.ts` y `eslint.config.js` ignoran `data/`, la carpeta de trabajo de un runner arrancado desde `apps/runner`. Con un runner vivo, sus clones (con pruebas y configuración de ESLint propias) hacían fallar `pnpm test` y `pnpm lint`.
+
+### Resultado de la prueba manual (4 dic 2026)
+
+Con el usuario, en su Mac: proyecto aparte `grabacion-prueba` (repo de referencia, base `feature/mvp-v1` en `2912dc2`), receta de Banco B dev en el iPhone 18 Pro, canal #agente-grabacion, flujo `grabacion-base` (Grabación de `movimientos/lista.yaml` y Entrega de archivos) asignado a `agente-question`. No gastó tokens.
+
+| Paso | Resultado |
+|---|---|
+| 3. Runner | `grabaciones: activas (1 recetas)` y «graba (simulador)» en Runners. |
+| 4. Grabación que recompila | Bien: 4 min 24 s (compilar e instalar, unos 2 min). Llegaron `grabacion.mp4` y 2 pantallazos; `00-ingreso.mp4` no se subió y el usuario confirmó que ni el video ni los pantallazos muestran el ingreso. |
+| 5. Grabación rápida | Bien: 2 min 10 s, «lo nativo no cambió: solo se carga el JavaScript». |
+| 6. Cancelar a mitad | Limpieza bien (sin procesos, carpeta vacía, 8081 libre, app cerrada), pero dejaba una grabación abierta dentro del simulador: ver «Defecto de la prueba manual». Con la corrección (`d0595a5`) y el simulador reiniciado una vez, se repitió: cancelado a los 31 s y el grabador quedó libre. |
+| 7. Dos a la vez | Antes de la corrección, la cola funcionó (`waiting_emulator`) pero las dos fallaron sin video por el defecto. Después: las dos dejaron video, 2 min 24 s y 4 min 31 s (la segunda esperó al simulador y arrancó sola). |
+| 8. Prueba inexistente | Bien: falla en 2 s con «La prueba no/existe.yaml no existe en la carpeta de pruebas (apps/mobile/e2e) del branch base», sin simulador ni Metro. |
+
+Observaciones que no se corrigieron:
+
+- La compilación llena el log con más de mil líneas «Building the app…» (la animación de React Native); el runner las corta con «se omiten las líneas siguientes», pero ensucian el log.
+- El script del proyecto imprime «RESULTADO: OK» cuando se lo interrumpe; no afecta (la ejecución queda `cancelled` y no sube nada). El repo de referencia es de solo lectura.
+- Una vez, tras reiniciar el runner, la grabación falló porque algo respondía en el puerto 8081; un momento después no había nada escuchando y el reintento fue bien. No se identificó qué era.
+- Con `RUNNER_EVIDENCE_DIR` activo, la grabación que pasó dejó su evidencia en la carpeta del host (`grabacion-prueba/movimientos/lista.yaml/<commit>/`), sin `00-ingreso`.
