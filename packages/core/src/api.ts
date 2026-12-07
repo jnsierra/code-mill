@@ -26,6 +26,7 @@ import {
   mcpTypeSchema,
   mcpUrlSchema,
 } from './mcp.js';
+import { agentParametersSchema, externalApisSchema } from './external-apis.js';
 import { FLOW_STEP_KEY_PATTERN, flowDefinitionSchema, flowProblemSchema } from './flows.js';
 
 /*
@@ -424,6 +425,13 @@ export const agentVersionInputSchema = z.object({
   disallowedTools: disallowedToolsSchema.default([]),
   /** Servidores MCP remotos. Solo con Claude. Vacía (lo que se asume si no viene): ninguno. */
   mcpServers: mcpServersSchema.default([]),
+  /**
+   * APIs externas: host, encabezado, secreto, variable y la skill que la usa (que debe estar
+   * asignada en esta versión). Vacía (lo que se asume si no viene): ninguna.
+   */
+  externalApis: externalApisSchema.default([]),
+  /** Parámetros no secretos que van al prompt. Vacía (lo que se asume si no viene): ninguno. */
+  parameters: agentParametersSchema.default([]),
   skills: z
     .array(
       z.object({
@@ -476,6 +484,8 @@ export const agentVersionContentSchema = z.object({
   maxTurns: z.number().int(),
   disallowedTools: z.array(z.string()),
   mcpServers: mcpServersSchema,
+  externalApis: externalApisSchema,
+  parameters: agentParametersSchema,
   skills: z.array(
     z.object({
       skillId: z.uuid(),
@@ -556,6 +566,17 @@ export const agentPreviewResponseSchema = z.object({
       blockedTools: z.array(z.string()),
     }),
   ),
+  /** APIs externas que tendría el motor: sin secreto, y con la skill por su nombre. */
+  externalApis: z.array(
+    z.object({
+      name: z.string(),
+      host: z.string(),
+      header: z.string(),
+      env: z.string(),
+      skillName: z.string(),
+    }),
+  ),
+  parameters: agentParametersSchema,
   prompt: z.string(),
   skills: z.array(
     z.object({

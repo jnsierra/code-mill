@@ -95,6 +95,18 @@ export class Runner {
       this.log(`eliminando sandbox huérfano ${name}`);
       await this.options.driver.remove(name);
     }
+    // Y los secretos de APIs externas que dejó un runner muerto, tenga o no sandbox.
+    try {
+      const scopes = (await this.options.driver.secretScopes()).filter((name) =>
+        name.startsWith(SANDBOX_NAME_PREFIX),
+      );
+      for (const name of scopes) {
+        this.log(`borrando secretos huérfanos de ${name}`);
+        await this.options.driver.clearSecrets(name);
+      }
+    } catch (error) {
+      this.log(`no se pudieron revisar los secretos huérfanos: ${(error as Error).message}`);
+    }
     return orphans;
   }
 

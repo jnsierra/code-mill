@@ -92,6 +92,7 @@ export async function previewFlowStep(
     model: version.model,
     repoAccess,
     prompt: buildRunPrompt({
+      parameters: version.parameters,
       rolePrompt: version.rolePrompt,
       instruction,
       writeBranch: repoAccess === 'write' ? PREVIEW_BRANCH : null,

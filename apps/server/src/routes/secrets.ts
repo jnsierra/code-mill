@@ -14,7 +14,7 @@ import { requireAuth } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { encryptSecret, secretHint } from '../secrets/crypto.js';
-import { mcpSecretUsage } from '../agents/service.js';
+import { versionSecretUsage } from '../agents/service.js';
 import { idParamsSchema } from './params.js';
 
 const { agents, secrets } = schema;
@@ -48,7 +48,7 @@ export function registerSecretRoutes(
         .from(agents)
         .orderBy(asc(agents.name)),
     ]);
-    const mcp = await mcpSecretUsage(db);
+    const mcp = await versionSecretUsage(db);
     const list: SecretSummary[] = rows.map((row) => ({
       ...row,
       usedBy: [
@@ -146,7 +146,7 @@ export function registerSecretRoutes(
         .select({ name: agents.name })
         .from(agents)
         .where(or(eq(agents.slackBotTokenSecretId, id), eq(agents.slackAppTokenSecretId, id)));
-      const mcpUsers = (await mcpSecretUsage(tx)).filter((use) => use.secretId === id);
+      const mcpUsers = (await versionSecretUsage(tx)).filter((use) => use.secretId === id);
       const names = [
         ...new Set([...users.map((agent) => agent.name), ...mcpUsers.map((use) => use.agentName)]),
       ];

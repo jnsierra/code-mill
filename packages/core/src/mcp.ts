@@ -71,7 +71,7 @@ export const mcpBlockedToolArg = (server: string, tool: string): string =>
 
 /** Encabezados que el cliente HTTP fija por su cuenta: cambiarlos rompe la petición. */
 const RESERVED_HEADERS = new Set(['host', 'content-length', 'transfer-encoding', 'connection']);
-const mcpHeaderName = z
+export const mcpHeaderName = z
   .string()
   .trim()
   .regex(/^[A-Za-z][A-Za-z0-9-]{0,63}$/, 'Nombre de encabezado inválido')

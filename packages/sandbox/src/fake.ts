@@ -1,11 +1,20 @@
 import { cp, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { ExecOptions, ExecResult, SandboxDriver, SandboxInfo, SandboxSpec } from './driver.js';
+import type {
+  ExecOptions,
+  ExecResult,
+  SandboxDriver,
+  SandboxInfo,
+  SandboxSecret,
+  SandboxSpec,
+} from './driver.js';
 
 /** Lo que un guion de ejecución falsa tiene a mano. */
 export interface FakeExecContext {
   sandbox: string;
   argv: readonly string[];
+  /** Variables de entorno que se pasaron a este comando. */
+  env: Readonly<Record<string, string>>;
   /** Escribe en la salida estándar del comando. */
   stdout: (text: string) => void;
   stderr: (text: string) => void;
@@ -65,6 +74,8 @@ export class FakeSandboxDriver implements SandboxDriver {
   /** Lo que se pidió al crear cada sandbox, en orden (también los que ya se eliminaron). */
   readonly created: SandboxSpec[] = [];
   private readonly sandboxes = new Map<string, FakeSandbox>();
+  /** Secretos registrados por sandbox. Sobreviven a `remove`, como en `sbx`, hasta `clearSecrets`. */
+  readonly secrets = new Map<string, SandboxSecret[]>();
 
   constructor(private readonly options: FakeDriverOptions = {}) {}
 
@@ -76,6 +87,24 @@ export class FakeSandboxDriver implements SandboxDriver {
   /** Lo que se copió a un sandbox que sigue existiendo. */
   copiesOf(name: string): { hostPath: string; sandboxPath: string }[] {
     return this.sandboxes.get(name)?.copies ?? [];
+  }
+
+  setSecret(name: string, secret: SandboxSecret): Promise<void> {
+    // El valor no se anota en el historial.
+    this.calls.push(`setSecret ${name} ${secret.host} ${secret.header}`);
+    this.requireSandbox(name);
+    this.secrets.set(name, [...(this.secrets.get(name) ?? []), secret]);
+    return Promise.resolve();
+  }
+
+  clearSecrets(name: string): Promise<void> {
+    this.calls.push(`clearSecrets ${name}`);
+    this.secrets.delete(name);
+    return Promise.resolve();
+  }
+
+  secretScopes(): Promise<string[]> {
+    return Promise.resolve([...this.secrets.keys()]);
   }
 
   /** Simula un sandbox que quedó de una corrida anterior del runner. */
@@ -128,6 +157,7 @@ export class FakeSandboxDriver implements SandboxDriver {
     const context: FakeExecContext = {
       sandbox: name,
       argv,
+      env: options.env ?? {},
       stdout: (text) => options.onStdout?.(text),
       stderr: (text) => options.onStderr?.(text),
       sleep: (ms) =>

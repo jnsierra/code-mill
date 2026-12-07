@@ -7,6 +7,7 @@ import {
   runnerDriverSchema,
   type RunnerDriver,
 } from './enums.js';
+import { runnerExternalApiSchema } from './external-apis.js';
 import { runnerMcpServerSchema } from './mcp.js';
 import { MAX_STEP_OUTPUT_BYTES } from './prompt.js';
 import { runStatusSchema } from './run-status.js';
@@ -166,6 +167,12 @@ export const runnerJobSchema = z.object({
    * argumento ni en un evento. Solo con Claude; vacío: el motor no carga ninguno.
    */
   mcpServers: z.array(runnerMcpServerSchema).default([]),
+  /**
+   * APIs externas del agente, con el valor del secreto. Solo viaja al runner autenticado, que lo
+   * registra en el proxy de `sbx` para este sandbox por la entrada estándar: el valor no entra al
+   * sandbox ni va en un argumento, evento o registro. El motor recibe un marcador en `env`.
+   */
+  externalApis: z.array(runnerExternalApiSchema).default([]),
   /**
    * `true`: es un paso de un flujo que declara una salida estructurada. Al terminar bien el
    * motor, el runner recoge `SANDBOX_OUTPUT_DIR/SANDBOX_OUTPUT_FILE` y lo envía al cerrar.

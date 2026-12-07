@@ -25,6 +25,134 @@ const spec = {
   allowedNetworkHosts: ['registry.npmjs.org', '*.example.com:443'],
 };
 
+describe('SbxDriver: secretos de APIs externas', () => {
+  const name = spec.name;
+  const secret = {
+    host: 'api.figma.com',
+    header: 'X-Figma-Token',
+    placeholder: 'cm-api-0123456789abcdef0123456789abcdef',
+    value: 'figd_valor-secreto',
+  };
+  const listing = JSON.stringify({
+    secrets: [],
+    custom_secrets: [
+      { scope: 'global', placeholder: 'sbx-cs-global', secret: 'figd_M****' },
+      { scope: name, placeholder: 'cm-api-aaaa', secret: 'figd_v****' },
+      { scope: name, placeholder: 'cm-api-bbbb', secret: 'otro-****' },
+      { scope: 'cm-otro', placeholder: 'cm-api-cccc', secret: 'x****' },
+    ],
+  });
+
+  it('registra el secreto para el sandbox con el valor por la entrada estándar, nunca en un argumento', async () => {
+    const calls: string[][] = [];
+    const inputs: (string | undefined)[] = [];
+    const driver = new SbxDriver({
+      run: (command, args, options) => {
+        calls.push([command, ...args]);
+        inputs.push(options?.input);
+        return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      },
+    });
+    await driver.setSecret(name, secret);
+    expect(calls).toEqual([
+      [
+        'sbx',
+        '--no-input',
+        'secret',
+        'set-custom',
+        '--sandbox',
+        name,
+        '--host',
+        'api.figma.com',
+        '--header',
+        'X-Figma-Token',
+        '--placeholder',
+        secret.placeholder,
+        '--value-stdin',
+      ],
+    ]);
+    expect(inputs).toEqual([secret.value]);
+    expect(calls.flat().join(' ')).not.toContain(secret.value);
+  });
+
+  it('si sbx falla, el error no copia su salida (puede traer parte del valor)', async () => {
+    const { driver } = recorder(() => ({
+      exitCode: 1,
+      stderr: 'valor figd_valor-secreto rechazado',
+    }));
+    const error = await driver.setSecret(name, secret).catch((e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain('figd_');
+    expect((error as Error).message).toContain('api.figma.com');
+  });
+
+  it('rechaza host, encabezado, marcador y valor que no sirven como argumento', async () => {
+    const { calls, driver } = recorder();
+    await expect(driver.setSecret(name, { ...secret, host: '--all' })).rejects.toThrow(/host/);
+    await expect(driver.setSecret(name, { ...secret, header: 'X Y' })).rejects.toThrow(
+      /encabezado/,
+    );
+    await expect(driver.setSecret(name, { ...secret, placeholder: '-f' })).rejects.toThrow(
+      /marcador/,
+    );
+    await expect(driver.setSecret(name, { ...secret, value: 'a\nb' })).rejects.toThrow(/saltos/);
+    expect(calls).toEqual([]);
+  });
+
+  it('borra solo los secretos de ese sandbox, cada uno por su marcador', async () => {
+    const { calls, driver } = recorder((args) => (args.includes('ls') ? { stdout: listing } : {}));
+    await driver.clearSecrets(name);
+    expect(calls).toEqual([
+      ['sbx', '--no-input', 'secret', 'ls', '--json'],
+      [
+        'sbx',
+        '--no-input',
+        'secret',
+        'rm',
+        '--force',
+        '--sandbox',
+        name,
+        '--placeholder',
+        'cm-api-aaaa',
+      ],
+      [
+        'sbx',
+        '--no-input',
+        'secret',
+        'rm',
+        '--force',
+        '--sandbox',
+        name,
+        '--placeholder',
+        'cm-api-bbbb',
+      ],
+    ]);
+  });
+
+  it('lista los sandboxes con secretos, sin los globales', async () => {
+    const { driver } = recorder(() => ({ stdout: listing }));
+    expect(await driver.secretScopes()).toEqual([name, 'cm-otro']);
+  });
+
+  it('pasa las variables de un comando con -e y rechaza las que no sirven', async () => {
+    const { calls, driver } = recorder();
+    await driver.exec(name, ['claude', '-p', 'hola'], { env: { FIGMA_TOKEN: secret.placeholder } });
+    expect(calls[0]).toEqual([
+      'sbx',
+      'exec',
+      '-e',
+      `FIGMA_TOKEN=${secret.placeholder}`,
+      name,
+      '--',
+      'claude',
+      '-p',
+      'hola',
+    ]);
+    await expect(driver.exec(name, ['true'], { env: { 'A=B': 'x' } })).rejects.toThrow(/variable/);
+    await expect(driver.exec(name, ['true'], { env: { A: 'x\ny' } })).rejects.toThrow(/valor/);
+  });
+});
+
 describe('SbxDriver: comandos', () => {
   it('crea con clon, sin skills de sbx, con memoria y CPU fijas, y permite solo los hosts del proyecto', async () => {
     const { calls, driver } = recorder();
@@ -277,6 +405,11 @@ describe('spawnProcess', () => {
   it('mata el proceso al vencer el tiempo y devuelve 137', async () => {
     const result = await spawnProcess('/bin/sleep', ['30'], { timeoutMs: 50 });
     expect(result.exitCode).toBe(137);
+  });
+
+  it('con input, el texto llega por la entrada estándar', async () => {
+    const result = await spawnProcess('/bin/cat', [], { input: 'valor-por-stdin' });
+    expect(result).toMatchObject({ exitCode: 0, stdout: 'valor-por-stdin' });
   });
 
   it('rechaza si el programa no existe', async () => {

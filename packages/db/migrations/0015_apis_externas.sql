@@ -1,0 +1,2 @@
+ALTER TABLE "agent_versions" ADD COLUMN "external_apis" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
+ALTER TABLE "agent_versions" ADD COLUMN "parameters" jsonb DEFAULT '[]'::jsonb NOT NULL;

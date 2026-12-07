@@ -8,7 +8,7 @@ Esta guía dice cómo escribir un agente padre y qué se puede invocar. Todo lo 
 
 Los agentes, skills, hooks y scripts del repo se ejecutan dentro del sandbox con permisos omitidos, y pueden usar la red que el proyecto permita. Un hook del repo corre sin que nadie lo pida, con cada herramienta que use el motor. Por eso solo un `admin` registra proyectos (regla 12), y solo debe registrar repos cuyo contenido controla. La pantalla Proyectos lo recuerda.
 
-Lo que protege al resto: el sandbox no tiene credenciales de git, solo tiene los secretos que un MCP del agente necesite y esos servidores MCP (ninguno por defecto), solo alcanza los hosts de la lista de red, y lo único que sale de él es el branch `code-mill/…`, que pasa las dos barreras del push.
+Lo que protege al resto: el sandbox no tiene credenciales de git, solo tiene los secretos que un MCP del agente necesite (el token de una API externa del agente no entra: el motor ve un marcador) y esos servidores MCP (ninguno por defecto), solo alcanza los hosts de la lista de red, y lo único que sale de él es el branch `code-mill/…`, que pasa las dos barreras del push.
 
 ## Qué se puede invocar
 

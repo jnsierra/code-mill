@@ -1,6 +1,13 @@
 import { spawn } from 'node:child_process';
 import { posix } from 'node:path';
-import type { ExecOptions, ExecResult, SandboxDriver, SandboxInfo, SandboxSpec } from './driver.js';
+import type {
+  ExecOptions,
+  ExecResult,
+  SandboxDriver,
+  SandboxInfo,
+  SandboxSecret,
+  SandboxSpec,
+} from './driver.js';
 
 /** Resultado de un proceso del host. */
 export interface ProcessResult {
@@ -38,6 +45,11 @@ export interface ProcessOptions {
   killGraceMs?: number;
   /** La señal con que se pide terminar durante la gracia. Por defecto, SIGTERM. */
   graceSignal?: NodeJS.Signals;
+  /**
+   * Texto para la entrada estándar del proceso, que después se cierra. Es por donde viaja un
+   * secreto: no queda en la lista de procesos. Sin valor, la entrada queda cerrada.
+   */
+  input?: string;
 }
 
 /** Ejecuta un programa del host con sus argumentos en lista. Las pruebas lo sustituyen. */
@@ -51,14 +63,14 @@ const MAX_CAPTURE = 256 * 1024;
 
 /**
  * `spawn` sin shell: cada argumento llega al programa tal cual, sin que nada lo interprete.
- * La entrada estándar queda cerrada (equivale a `</dev/null`).
+ * La entrada estándar queda cerrada (equivale a `</dev/null`), salvo que se pase `input`.
  */
 export const spawnProcess: ProcessRunner = (command, args, options = {}) =>
   new Promise((resolve, reject) => {
     const group = options.processGroup === true;
     const child = spawn(command, [...args], {
       shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
       ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       ...(options.env === undefined ? {} : { env: { ...options.env } }),
       detached: group,
@@ -72,15 +84,25 @@ export const spawnProcess: ProcessRunner = (command, args, options = {}) =>
         // Ya terminó.
       }
     };
+    const { stdout: out, stderr: err } = child;
+    if (out === null || err === null) {
+      reject(new Error(`no se pudo abrir la salida de ${command}`));
+      return;
+    }
+    if (options.input !== undefined && child.stdin) {
+      // Si el programa cierra antes de leer, el error de escritura no debe tumbar al runner.
+      child.stdin.on('error', () => undefined);
+      child.stdin.end(options.input);
+    }
     let stdout = '';
     let stderr = '';
-    child.stdout.setEncoding('utf8');
-    child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk: string) => {
+    out.setEncoding('utf8');
+    err.setEncoding('utf8');
+    out.on('data', (chunk: string) => {
       if (options.onStdout) options.onStdout(chunk);
       else if (stdout.length < MAX_CAPTURE) stdout += chunk;
     });
-    child.stderr.on('data', (chunk: string) => {
+    err.on('data', (chunk: string) => {
       options.onStderr?.(chunk);
       if (stderr.length < MAX_CAPTURE) stderr += chunk;
     });
@@ -164,9 +186,24 @@ export class SbxError extends Error {
 const SANDBOX_NAME = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const NETWORK_HOST = /^(\*\.)?[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/;
 const MEMORY = /^\d{1,4}[mg]$/;
+/** Lo que acaba en `-e NOMBRE=valor`, `--host`, `--header` y `--placeholder`. */
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const ENV_VALUE = /^[^\0\r\n]{0,1024}$/;
+const SECRET_HOST = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
+const SECRET_HEADER = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
+const SECRET_PLACEHOLDER = /^[a-z0-9][a-z0-9-]{7,63}$/;
 
 function assertName(name: string): void {
   if (!SANDBOX_NAME.test(name)) throw new Error(`nombre de sandbox inválido: ${name}`);
+}
+
+/** `-e NOMBRE=valor` por cada variable, con nombre y valor revisados. */
+function envArgs(env: Readonly<Record<string, string>> | undefined): string[] {
+  return Object.entries(env ?? {}).flatMap(([name, value]) => {
+    if (!ENV_NAME.test(name)) throw new Error(`variable de entorno inválida: ${name}`);
+    if (!ENV_VALUE.test(value)) throw new Error(`valor inválido para la variable ${name}`);
+    return ['-e', `${name}=${value}`];
+  });
 }
 
 function assertSandboxPath(path: string): void {
@@ -291,6 +328,7 @@ export class SbxDriver implements SandboxDriver {
         this.binary,
         [
           'exec',
+          ...envArgs(options.env),
           ...(options.cwd === undefined ? [] : ['--workdir', options.cwd]),
           name,
           // Tras `--` todo es el comando del sandbox, aunque algún argumento empiece con guion.
@@ -372,6 +410,98 @@ export class SbxDriver implements SandboxDriver {
       const entry = item as { name?: unknown; status?: unknown };
       if (typeof entry.name !== 'string') return [];
       return [{ name: entry.name, status: entry.status === 'running' ? 'running' : 'stopped' }];
+    });
+  }
+
+  async setSecret(name: string, secret: SandboxSecret): Promise<void> {
+    assertName(name);
+    if (!SECRET_HOST.test(secret.host)) throw new Error(`host de secreto inválido: ${secret.host}`);
+    if (!SECRET_HEADER.test(secret.header)) {
+      throw new Error(`encabezado de secreto inválido: ${secret.header}`);
+    }
+    if (!SECRET_PLACEHOLDER.test(secret.placeholder))
+      throw new Error('marcador de secreto inválido');
+    if (/[\0\r\n]/.test(secret.value))
+      throw new Error('el valor del secreto tiene saltos de línea');
+    const result = await this.run(
+      this.binary,
+      [
+        '--no-input',
+        'secret',
+        'set-custom',
+        '--sandbox',
+        name,
+        '--host',
+        secret.host,
+        '--header',
+        secret.header,
+        '--placeholder',
+        secret.placeholder,
+        // El valor va por la entrada estándar: nunca en un argumento.
+        '--value-stdin',
+      ],
+      { timeoutMs: SHORT_TIMEOUT_MS, input: secret.value },
+    );
+    // La salida de `sbx secret` puede traer parte del valor: no se copia a ningún error.
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `sbx secret set-custom falló (código ${String(result.exitCode)}) para ${secret.host}`,
+      );
+    }
+  }
+
+  async clearSecrets(name: string): Promise<void> {
+    assertName(name);
+    for (const secret of await this.customSecrets()) {
+      if (secret.scope !== name || !SECRET_PLACEHOLDER.test(secret.placeholder)) continue;
+      const result = await this.run(
+        this.binary,
+        [
+          '--no-input',
+          'secret',
+          'rm',
+          '--force',
+          '--sandbox',
+          name,
+          '--placeholder',
+          secret.placeholder,
+        ],
+        { timeoutMs: SHORT_TIMEOUT_MS },
+      );
+      if (result.exitCode !== 0) {
+        throw new Error(`sbx secret rm falló (código ${String(result.exitCode)}) en ${name}`);
+      }
+    }
+  }
+
+  async secretScopes(): Promise<string[]> {
+    return [...new Set((await this.customSecrets()).map((secret) => secret.scope))];
+  }
+
+  /** Secretos a medida con alcance de sandbox: de cada uno, solo el sandbox y el marcador. */
+  private async customSecrets(): Promise<{ scope: string; placeholder: string }[]> {
+    const result = await this.run(this.binary, ['--no-input', 'secret', 'ls', '--json'], {
+      timeoutMs: SHORT_TIMEOUT_MS,
+    });
+    // La lista trae los valores a medio tapar: ni ella ni un error suyo salen de aquí.
+    if (result.exitCode !== 0) {
+      throw new Error(`sbx secret ls falló (código ${String(result.exitCode)})`);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(result.stdout.trim() === '' ? '{}' : result.stdout);
+    } catch {
+      throw new Error('sbx secret ls --json no devolvió JSON');
+    }
+    const list = (parsed as { custom_secrets?: unknown }).custom_secrets;
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((item): { scope: string; placeholder: string }[] => {
+      const entry = item as { scope?: unknown; placeholder?: unknown };
+      if (typeof entry.scope !== 'string' || typeof entry.placeholder !== 'string') return [];
+      // Los globales (`sbx` los lista con el alcance `global`) no son de ningún sandbox y no se
+      // tocan.
+      if (entry.scope === 'global' || !SANDBOX_NAME.test(entry.scope)) return [];
+      return [{ scope: entry.scope, placeholder: entry.placeholder }];
     });
   }
 

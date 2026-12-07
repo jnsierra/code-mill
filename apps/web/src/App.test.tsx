@@ -419,6 +419,8 @@ describe('App', () => {
         maxTurns: 40,
         disallowedTools: [],
         mcpServers: [],
+        externalApis: [],
+        parameters: [],
         skills: [],
       };
       const agentSeed: [readonly unknown[], unknown][] = [
@@ -465,6 +467,8 @@ describe('App', () => {
         maxTurns: 40,
         disallowedTools: ['Bash', 'WebSearch'],
         mcpServers: [],
+        externalApis: [],
+        parameters: [],
         skills: [],
       });
       const page = (engine: string) =>

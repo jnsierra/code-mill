@@ -72,6 +72,7 @@ function job(engine: Engine, model: string): RunnerJob {
     maxTurns: 15,
     disallowedTools: [],
     mcpServers: [],
+    externalApis: [],
     structuredOutput: false,
     bundle: false,
     evidence: false,
@@ -178,6 +179,59 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
     expect(String(stat?.payload.content)).toContain('600 agent');
     expect(JSON.stringify([events, controlPlane.artifacts])).not.toContain(token);
     expect(await ours()).toEqual([]);
+  }, 300_000);
+
+  // Un servicio público de eco: `/basic-auth` responde 200 solo con la credencial de demostración
+  // `postman:password`, que es pública. Dentro del sandbox solo existe el marcador.
+  const ECHO_HOST = 'postman-echo.com';
+  const ECHO_VALUE = 'Basic cG9zdG1hbjpwYXNzd29yZA==';
+  const apiJob = (engine: Engine, model: string): RunnerJob => {
+    const base = job(engine, model);
+    return {
+      ...base,
+      project: { ...base.project, allowedNetworkHosts: [ECHO_HOST] },
+      skills: [],
+      externalApis: [
+        {
+          name: 'eco',
+          host: ECHO_HOST,
+          header: 'Authorization',
+          env: 'ECO_TOKEN',
+          value: ECHO_VALUE,
+        },
+      ],
+      prompt: buildRunPrompt({
+        rolePrompt:
+          'Pruebas una API de eco pública (postman-echo.com). La variable ECO_TOKEN trae un ' +
+          'marcador de prueba, no un secreto: la red lo cambia por una credencial de demostración. ' +
+          'Ejecutas los comandos que se te piden, sin modificar nada.',
+        instruction:
+          'Ejecuta estos dos comandos en el shell y responde solo con sus salidas: ' +
+          '`curl -sS -m 30 -o /dev/null -w "codigo=%{http_code}" https://postman-echo.com/basic-auth -H "Authorization: $ECO_TOKEN"` ' +
+          'y `echo "prefijo=${ECO_TOKEN:0:7} largo=${#ECO_TOKEN}"`',
+      }),
+    };
+  };
+  const expectApiUsed = async (target: RunnerJob) => {
+    const { controlPlane, events } = await run(target);
+    expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+    const all = JSON.stringify([events, controlPlane.artifacts]);
+    // El proxy puso el valor real (200) y el motor solo vio el marcador.
+    expect(all).toContain('codigo=200');
+    expect(all).toContain('prefijo=cm-api- largo=39');
+    expect(all).not.toContain('cG9zdG1hbjpwYXNzd29yZA');
+    expect(await ours()).toEqual([]);
+    expect(
+      (await driver.secretScopes()).filter((name) => name.startsWith(SANDBOX_NAME_PREFIX)),
+    ).toEqual([]);
+  };
+
+  it('Claude usa una API externa con el marcador: autentica y el valor no entra al sandbox', async () => {
+    await expectApiUsed(apiJob('claude', 'sonnet'));
+  }, 300_000);
+
+  it('Codex usa una API externa con el marcador, aunque la variable se llame TOKEN', async () => {
+    await expectApiUsed(apiJob('codex', 'default'));
   }, 300_000);
 
   it('Codex responde una pregunta sobre el repo leyendo la skill, y no queda sandbox', async () => {
@@ -595,8 +649,32 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
     expect(await ours()).toEqual([]);
   }, 300_000);
 
-  it('cancelar mientras el sandbox se prepara no deja ningún sandbox', async () => {
-    const target = job('claude', 'sonnet');
+  it('sin motor: un secreto de un sandbox que no llegó a existir se lista y se borra, sin tocar los demás', async () => {
+    // `sbx rm` borra los secretos de un sandbox que existe; este es el caso que no cubre.
+    const name = `${SANDBOX_NAME_PREFIX}${crypto.randomUUID()}`;
+    const before = await driver.secretScopes();
+    // El secreto global del host (si lo hay) no cuenta como de un sandbox.
+    expect(before).not.toContain('global');
+    await driver.setSecret(name, {
+      host: ECHO_HOST,
+      header: 'Authorization',
+      placeholder: `cm-api-${crypto.randomUUID().replaceAll('-', '')}`,
+      value: ECHO_VALUE,
+    });
+    try {
+      expect(await driver.secretScopes()).toContain(name);
+      // Eliminar un sandbox que no existe no lo borra.
+      await driver.remove(name);
+      expect(await driver.secretScopes()).toContain(name);
+    } finally {
+      await driver.clearSecrets(name);
+    }
+    expect(await driver.secretScopes()).not.toContain(name);
+    expect(await driver.secretScopes()).toEqual(before);
+  }, 60_000);
+
+  it('cancelar mientras el sandbox se prepara no deja ningún sandbox ni secreto', async () => {
+    const target = apiJob('claude', 'sonnet');
     const controlPlane = new FakeControlPlane();
     const running = runJob(target, {
       controlPlane,
@@ -616,6 +694,7 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
     expect(controlPlane.finished.get(target.runId)).toEqual({ status: 'cancelled' });
     expect(controlPlane.kinds(target.runId)).not.toContain('result');
     expect(await ours()).toEqual([]);
+    expect(await driver.secretScopes()).not.toContain(target.sandboxName);
   }, 120_000);
 
   it('al superar el tiempo máximo elimina el sandbox y lo informa', async () => {

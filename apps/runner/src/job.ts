@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import {
@@ -11,6 +12,7 @@ import {
   SANDBOX_BUNDLE_DIR,
   SANDBOX_EVIDENCE_DIR,
   SANDBOX_INPUTS_DIR,
+  EXTERNAL_API_PLACEHOLDER_PREFIX,
   SANDBOX_MCP_CONFIG_DIR,
   SANDBOX_MCP_CONFIG_PATH,
   SANDBOX_OUTPUT_DIR,
@@ -186,6 +188,14 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       .then(() => driver.remove(job.sandboxName))
       .catch((error: unknown) => {
         log(`no se pudo eliminar el sandbox ${job.sandboxName}: ${(error as Error).message}`);
+      })
+      // Los secretos de las APIs externas se borran aparte: eliminar el sandbox no alcanza si el
+      // sandbox no llegó a existir.
+      .then(() => (job.externalApis.length > 0 ? driver.clearSecrets(job.sandboxName) : undefined))
+      .catch((error: unknown) => {
+        log(
+          `no se pudieron borrar los secretos de ${job.sandboxName}: ${(error as Error).message}`,
+        );
       });
     return removal;
   };
@@ -282,6 +292,27 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         text: `mcp: ${job.mcpServers.map((server) => `${server.name} (${server.type})`).join(', ')}`,
       });
     }
+    // APIs externas: el valor se registra en el proxy de `sbx` para este sandbox y no entra en
+    // él. El motor recibe, en la variable de cada API, un marcador nuevo en cada ejecución.
+    const apiEnv: Record<string, string> = {};
+    for (const api of job.externalApis) {
+      if (stopped() !== null) return stoppedResult();
+      const placeholder = `${EXTERNAL_API_PLACEHOLDER_PREFIX}${randomBytes(16).toString('hex')}`;
+      await driver.setSecret(job.sandboxName, {
+        host: api.host,
+        header: api.header,
+        placeholder,
+        value: api.value,
+      });
+      apiEnv[api.env] = placeholder;
+    }
+    if (job.externalApis.length > 0) {
+      events.push('log', {
+        text: `apis externas: ${job.externalApis
+          .map((api) => `${api.name} (${api.host}, variable ${api.env})`)
+          .join(', ')}`,
+      });
+    }
     // Archivos de pasos anteriores del flujo: a una carpeta fija, también fuera del repo.
     if (job.inputFiles.length > 0) {
       await writeInputFiles(job, controlPlane, join(jobDir, 'inputs'));
@@ -335,6 +366,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
           : { configPath: SANDBOX_MCP_CONFIG_PATH, servers: job.mcpServers },
     });
     const result = await driver.exec(job.sandboxName, command, {
+      ...(job.externalApis.length === 0 ? {} : { env: apiEnv }),
       onStdout: (chunk) => {
         stdout.write(chunk);
       },

@@ -8,9 +8,11 @@ import {
   assertRunTransition,
   buildRunPrompt,
   isTerminalRunStatus,
+  externalApiNetworkProblems,
   mcpNetworkProblems,
   parseFlowOutput,
   recordingStepInputSchema,
+  runnerExternalApiSchema,
   runnerMcpServerSchema,
   sandboxNameForRun,
   settingsSchema,
@@ -29,6 +31,7 @@ import {
   type RunnerFinishRequest,
   type RunnerJob,
   type RunnerRecordingJob,
+  type RunnerExternalApi,
   type RunnerMcpServer,
   type RunnerRegistration,
   type Settings,
@@ -258,6 +261,21 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
         409,
         'conflict',
         `El agente ${agent.name} usa MCP y falta en la lista de red del proyecto ${project.name}: ${missingHosts
+          .map((problem) => `${problem.host} (${problem.name})`)
+          .join(', ')}`,
+      );
+    }
+
+    // Lo mismo con una API externa: sin su host en la red, el agente no llegaría a ella.
+    const missingApiHosts = externalApiNetworkProblems(
+      version.externalApis,
+      project.allowedNetworkHosts,
+    );
+    if (missingApiHosts.length > 0) {
+      throw new HttpError(
+        409,
+        'conflict',
+        `El agente ${agent.name} usa APIs externas y falta en la lista de red del proyecto ${project.name}: ${missingApiHosts
           .map((problem) => `${problem.host} (${problem.name})`)
           .join(', ')}`,
       );
@@ -514,6 +532,46 @@ async function resolveMcpServers(
   return resolved;
 }
 
+/** Una API externa de la versión no se puede entregar. El mensaje nunca lleva el valor. */
+class ExternalApiConfigError extends Error {}
+
+/**
+ * Las APIs externas de la versión con el valor de su secreto, para el runner. Como en MCP, el
+ * valor solo viaja en la respuesta del claim, al runner autenticado; el runner lo registra en el
+ * proxy de `sbx` y no entra al sandbox.
+ */
+async function resolveExternalApis(
+  tx: DbOrTx,
+  version: typeof agentVersions.$inferSelect,
+  secretsKey: Buffer | undefined,
+): Promise<RunnerExternalApi[]> {
+  const resolved: RunnerExternalApi[] = [];
+  for (const api of version.externalApis) {
+    if (secretsKey === undefined) {
+      throw new ExternalApiConfigError('el servidor no tiene la clave para abrir los secretos');
+    }
+    const value = await readSecretValue(tx, secretsKey, api.secretId);
+    if (value === null) {
+      throw new ExternalApiConfigError(`el secreto de la API ${api.name} ya no existe`);
+    }
+    // Un valor que el runner o `sbx` rechazarían dejaría la ejecución colgada en `preparing`.
+    const checked = runnerExternalApiSchema.safeParse({
+      name: api.name,
+      host: api.host,
+      header: api.header,
+      env: api.env,
+      value,
+    });
+    if (!checked.success) {
+      throw new ExternalApiConfigError(
+        `el valor del secreto de la API ${api.name} no sirve (menos de 8 caracteres, un salto de línea o demasiado largo)`,
+      );
+    }
+    resolved.push(checked.data);
+  }
+  return resolved;
+}
+
 async function buildJob(
   tx: DbOrTx,
   run: Run,
@@ -608,6 +666,7 @@ async function buildAgentJob(
     model: row.version.model,
     // El pedido del usuario solo viaja dentro del prompt, marcado como dato.
     prompt: buildRunPrompt({
+      parameters: row.version.parameters,
       rolePrompt: row.version.rolePrompt,
       instruction: run.instruction,
       writeBranch: run.repoAccess === 'write' ? run.workBranch : null,
@@ -619,6 +678,7 @@ async function buildAgentJob(
     maxTurns: row.version.maxTurns,
     disallowedTools: row.version.disallowedTools,
     mcpServers: await resolveMcpServers(tx, row.version, secretsKey),
+    externalApis: await resolveExternalApis(tx, row.version, secretsKey),
     structuredOutput: outputSchema !== null,
     bundle,
     evidence,
@@ -696,13 +756,16 @@ export async function claimRun(
     } catch (error) {
       // Un secreto MCP que falta no debe dejar la cola atascada con esta ejecución al frente:
       // se cierra con el motivo y el runner no recibe nada.
-      if (!(error instanceof McpConfigError)) throw error;
+      const api = error instanceof ExternalApiConfigError;
+      if (!(error instanceof McpConfigError) && !api) throw error;
       await transition(
         tx,
         { ...next, ...claimed, status: 'preparing' },
         'failed',
-        { error: `No se pudo preparar el MCP: ${error.message}` },
-        'configuración MCP',
+        {
+          error: `No se pudo preparar ${api ? 'la API externa' : 'el MCP'}: ${error.message}`,
+        },
+        api ? 'configuración de APIs externas' : 'configuración MCP',
       );
       return null;
     }

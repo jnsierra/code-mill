@@ -1,9 +1,14 @@
 import {
+  agentParametersSchema,
+  externalApiSkillProblems,
+  externalApisSchema,
   mcpEngineProblem,
   mcpServersSchema,
   type AgentInfo,
   type AgentVersionContent,
+  type AgentParameter,
   type AgentVersionInput,
+  type ExternalApi,
   type McpServer,
 } from '@code-mill/core';
 import { schema } from '@code-mill/db';
@@ -133,6 +138,8 @@ export async function describeAgentVersion(
     disallowedTools: row.disallowedTools,
     // Una versión guardada antes de existir `kind` no lo trae: el esquema lo completa.
     mcpServers: mcpServersSchema.parse(row.mcpServers),
+    externalApis: externalApisSchema.parse(row.externalApis),
+    parameters: agentParametersSchema.parse(row.parameters),
     skills: assigned,
   };
 }
@@ -145,6 +152,8 @@ function fingerprint(
   > & {
     disallowedTools: string[];
     mcpServers: McpServer[];
+    externalApis: ExternalApi[];
+    parameters: AgentParameter[];
     skills: { skillId: string; version: number | null }[];
   },
 ): string {
@@ -158,6 +167,8 @@ function fingerprint(
     // Postgres reordena las claves de un `jsonb`: se vuelven a pasar por el esquema, que fija el
     // orden de las claves y de las listas, para que lo guardado y lo recibido se comparen igual.
     mcpServersSchema.parse(data.mcpServers),
+    externalApisSchema.parse(data.externalApis),
+    agentParametersSchema.parse(data.parameters),
     data.skills
       .map((skill) => [skill.skillId, skill.version])
       .sort(([a = ''], [b = '']) => String(a).localeCompare(String(b))),
@@ -188,17 +199,17 @@ async function assertSecretsExist(tx: DbOrTx, ids: readonly string[]): Promise<v
     throw new HttpError(
       400,
       'invalid_request',
-      'Uno de los secretos de los encabezados MCP no existe',
+      'Uno de los secretos de los encabezados MCP o de las APIs externas no existe',
     );
   }
 }
 
 /**
- * Agentes que usan cada secreto en los encabezados de un servidor MCP de su versión vigente. Una
- * versión vieja que lo conserve no lo retiene: si una ejecución de esa versión llega a
- * reclamarse sin el secreto, falla con un mensaje claro (`McpSecretMissingError`).
+ * Agentes que usan cada secreto en los encabezados de un servidor MCP o en una API externa de su
+ * versión vigente. Una versión vieja que lo conserve no lo retiene: si una ejecución de esa
+ * versión llega a reclamarse sin el secreto, falla con un mensaje claro.
  */
-export async function mcpSecretUsage(
+export async function versionSecretUsage(
   db: DbOrTx,
 ): Promise<{ secretId: string; agentId: string; agentName: string }[]> {
   const rows = await db
@@ -206,24 +217,28 @@ export async function mcpSecretUsage(
       agentId: agents.id,
       agentName: agents.name,
       mcpServers: agentVersions.mcpServers,
+      externalApis: agentVersions.externalApis,
     })
     .from(agentVersions)
     .innerJoin(agents, eq(agents.id, agentVersions.agentId))
     .where(
-      sql`jsonb_array_length(${agentVersions.mcpServers}) > 0
+      sql`(jsonb_array_length(${agentVersions.mcpServers}) > 0
+          or jsonb_array_length(${agentVersions.externalApis}) > 0)
         and "agent_versions"."version" = (
           select max(v.version) from agent_versions v where v.agent_id = "agent_versions"."agent_id")`,
     );
   const seen = new Set<string>();
   const usage: { secretId: string; agentId: string; agentName: string }[] = [];
   for (const row of rows) {
-    for (const server of row.mcpServers) {
-      for (const header of server.headers) {
-        const key = `${header.secretId}:${row.agentId}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        usage.push({ secretId: header.secretId, agentId: row.agentId, agentName: row.agentName });
-      }
+    const secretIds = [
+      ...row.mcpServers.flatMap((server) => server.headers.map((header) => header.secretId)),
+      ...row.externalApis.map((api) => api.secretId),
+    ];
+    for (const secretId of secretIds) {
+      const key = `${secretId}:${row.agentId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      usage.push({ secretId, agentId: row.agentId, agentName: row.agentName });
     }
   }
   return usage;
@@ -239,10 +254,21 @@ export async function insertAgentVersion(
 ): Promise<void> {
   const engineProblem = mcpEngineProblem(data.engine, data.mcpServers);
   if (engineProblem !== null) throw new HttpError(400, 'invalid_request', engineProblem);
-  await assertSecretsExist(
-    tx,
-    data.mcpServers.flatMap((server) => server.headers.map((header) => header.secretId)),
+  await assertSecretsExist(tx, [
+    ...data.mcpServers.flatMap((server) => server.headers.map((header) => header.secretId)),
+    ...data.externalApis.map((api) => api.secretId),
+  ]);
+  const withoutSkill = externalApiSkillProblems(
+    data.externalApis,
+    data.skills.map((skill) => skill.skillId),
   );
+  if (withoutSkill.length > 0) {
+    throw new HttpError(
+      400,
+      'invalid_request',
+      `La skill que usa la API ${withoutSkill.join(', ')} no está asignada en esta versión`,
+    );
+  }
 
   const seen = new Set<string>();
   const assignments: { skillId: string; skillVersionId: string | null }[] = [];
@@ -289,6 +315,8 @@ export async function insertAgentVersion(
       maxTurns: data.maxTurns,
       disallowedTools: data.disallowedTools,
       mcpServers: data.mcpServers,
+      externalApis: data.externalApis,
+      parameters: data.parameters,
       createdByUserId: userId,
     })
     .returning({ id: agentVersions.id });

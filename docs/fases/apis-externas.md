@@ -2,7 +2,7 @@
 
 Trabajo añadido, fuera de la numeración.
 
-**Estado: pendiente.** Plan aprobado el 7 dic 2026; no se ha programado nada.
+**Estado: programado y probado con `sbx` y los dos motores (7 dic 2026). Falta la tarea 8** (migrar el refinador), que necesita a la persona dueña del token de Figma. Ver Notas de cierre.
 
 ## Objetivo
 
@@ -82,6 +82,10 @@ del refinador (sigue su propio pendiente).
 - El agente no ve el token, pero puede **usarlo** contra ese host con cualquier método: el
   límite son los alcances del token.
 - El valor queda en el almacén de `sbx` del host mientras dura la ejecución.
+- Una API cuyo host sea el del repositorio del proyecto (GitHub, por ejemplo) daría al agente un
+  token con el que subir cambios sin pasar por las dos barreras del push (regla 11). El panel no
+  lo impide: no declares como API externa el host de git del proyecto.
+- `pnpm test:sbx` depende ahora de que `postman-echo.com` responda.
 
 ## Criterio de terminado
 
@@ -100,4 +104,51 @@ manual con `sbx`: el hilo de DA-62 leyendo Figma, cancelar mientras se prepara e
 
 ## Notas de cierre
 
-Pendiente.
+**Tarea 0 (viabilidad), con `sbx` 0.55 y valores de prueba contra un servicio de eco:**
+
+- Un secreto se puede registrar para un sandbox antes o después de crearlo, y el proxy sustituye
+  un marcador pasado con `sbx exec -e`. Otro sandbox no lo tiene: su petición sale con el
+  marcador.
+- Un secreto global para el mismo host no estorba: cada marcador se sustituye por su valor. Y si
+  el global ya pone la misma variable, gana la de `exec -e`.
+- `sbx rm` borra los secretos de un sandbox **que existe**. Uno registrado para un sandbox que no
+  llegó a crearse se queda: por eso el runner registra después de crear y borra explícitamente.
+- `sbx secret rm --placeholder` necesita `--sandbox` para uno con alcance, y sale 0 aunque no
+  exista. `sbx secret ls --json` da `custom_secrets[].scope` y `.placeholder`; los globales
+  salen con el alcance `global`.
+- El valor debe tener 8 caracteres o más. El proxy quita el valor de una respuesta que lo repita.
+- `sbx secret ls` muestra el principio y el final del valor: su salida no se copia a ningún lado.
+
+**Desvíos del plan:**
+
+- `external_apis` no lleva prefijo: el proxy cambia el marcador dentro del encabezado, así que un
+  `Bearer ` lo escribe la skill delante de la variable.
+- `parameters` es una lista `{ name, value }` ordenada por nombre, no un objeto: se compara igual
+  aunque Postgres reordene un `jsonb`.
+- No se usa `--env` de `sbx secret set-custom` (pondría la variable en todo el sandbox): la
+  variable va solo al comando del motor.
+- El marcador lleva el prefijo `cm-api-`. El barrido al arrancar no depende de él: borra todo
+  secreto con alcance de un sandbox `cm-…`.
+- `mcpSecretUsage` pasó a llamarse `versionSecretUsage` (cuenta MCP y APIs).
+- La skill que usa una API no se puede borrar: ya lo impedía estar asignada al agente.
+
+**Probado:** `pnpm typecheck`, `pnpm lint`, `pnpm test`; y con `sbx` real (`pnpm test:sbx`, 16
+pruebas), Claude y Codex llaman a un servicio de eco que solo responde 200 con la credencial:
+responde 200, el motor solo ve el marcador (`cm-api-…`), el valor no sale en eventos ni artefactos
+y no queda secreto ni sandbox. Codex no filtra una variable que se llame `…_TOKEN`. También con
+`sbx` real: cancelar mientras el sandbox se prepara no deja secreto, y el de un sandbox que no
+llegó a existir se lista y se borra sin tocar el global.
+
+**Sin probar:** el recorrido en el panel (crear la API, guardar, vista previa y diff, en los dos
+temas); cancelar desde el panel con el runner y el plano de control reales; reiniciar `app` a
+mitad de una ejecución con API; y la tarea 8.
+
+**Tarea 8, pendiente (la hace la persona):**
+
+1. Crear en Secretos uno con el token de Figma.
+2. En `agente-refinador`, pestaña APIs: `figma`, `api.figma.com`, encabezado `X-Figma-Token`,
+   variable `FIGMA_TOKEN`, ese secreto y la skill `leer-figma`. Guardar.
+3. En Configuración, parámetro `sitio_jira` y quitar el sitio del rol y de las skills.
+4. Reiniciar el runner (corre desde el código fuente con `pnpm runner`).
+5. Probar el hilo de DA-62 y, cuando lea Figma, borrar el secreto global:
+   `sbx secret rm --placeholder <el de api.figma.com> -f`. Mientras existan los dos no chocan.

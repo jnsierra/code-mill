@@ -9,6 +9,7 @@ import {
 } from './enums.js';
 import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
 import { flowDefinitionSchema } from './flows.js';
+import { agentParametersSchema, externalApisSchema } from './external-apis.js';
 import { mcpServersSchema } from './mcp.js';
 import { runStatusSchema } from './run-status.js';
 import { skillImprovementStatusSchema } from './skill-improvements.js';
@@ -150,6 +151,10 @@ export const agentVersionSchema = z.object({
   disallowedTools: z.array(z.string().min(1)),
   /** Servidores MCP remotos, con referencias a secretos (nunca valores). */
   mcpServers: mcpServersSchema,
+  /** APIs externas, con referencias a secretos (nunca valores). */
+  externalApis: externalApisSchema,
+  /** Parámetros no secretos que van al prompt. */
+  parameters: agentParametersSchema,
   createdByUserId: id.nullable(),
   createdAt: date,
 });

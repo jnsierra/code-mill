@@ -71,6 +71,11 @@ export interface PromptParts {
    * del proyecto, con el que se compara el commit de cada video. Lo decide el flujo.
    */
   evidence?: { baseBranch: string } | null;
+  /**
+   * Parámetros de la versión del agente (el sitio de Jira, por ejemplo). Los escribe un
+   * administrador: son de confianza y van después del rol. Sin ninguno, el prompt no cambia.
+   */
+  parameters?: readonly { name: string; value: string }[];
 }
 
 /**
@@ -84,6 +89,7 @@ export function buildRunPrompt({
   outputSchema,
   bundle,
   evidence,
+  parameters,
 }: PromptParts): string {
   // Quien escribe el pedido no puede cerrar la marca y seguir escribiendo "fuera" de ella.
   const safeInstruction = instruction
@@ -92,6 +98,13 @@ export function buildRunPrompt({
 
   return [
     rolePrompt.trim(),
+    ...(parameters === undefined || parameters.length === 0
+      ? []
+      : [
+          '',
+          'Parámetros del agente (valores fijos de su configuración; las skills los citan por nombre):',
+          ...parameters.map((parameter) => `- ${parameter.name}: ${parameter.value}`),
+        ]),
     '',
     '---',
     '',

@@ -1,7 +1,9 @@
 import {
+  agentParametersSchema,
   agentVersionInputSchema,
   buildRunPrompt,
   createAgentRequestSchema,
+  externalApisSchema,
   restoreAgentRequestSchema,
   updateAgentRequestSchema,
   type AgentDetailResponse,
@@ -71,6 +73,9 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
           disallowedTools: data.disallowedTools,
           // Solo los nombres de los servidores: nunca URL con datos ni referencias a secretos.
           mcpServers: data.mcpServers.map((server) => server.name),
+          // De las APIs y los parámetros, también solo los nombres.
+          externalApis: data.externalApis.map((api) => api.name),
+          parameters: data.parameters.map((parameter) => parameter.name),
           ...details,
         },
       });
@@ -147,6 +152,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
       if (!current) throw new HttpError(404, 'not_found', 'El agente no existe');
 
       const resolved = await resolveAgentSkills(db, current.id);
+      const parameters = agentParametersSchema.parse(current.parameters);
       return {
         agentVersion: current.version,
         engine: current.engine,
@@ -162,7 +168,16 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
           headers: server.headers.map((header) => header.name),
           blockedTools: server.blockedTools,
         })),
+        externalApis: externalApisSchema.parse(current.externalApis).map((api) => ({
+          name: api.name,
+          host: api.host,
+          header: api.header,
+          env: api.env,
+          skillName: resolved.find((skill) => skill.skillId === api.skillId)?.name ?? '',
+        })),
+        parameters,
         prompt: buildRunPrompt({
+          parameters,
           rolePrompt: current.rolePrompt,
           instruction:
             instruction === undefined || instruction.trim() === ''
@@ -204,6 +219,8 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
             skills: data.skills.length,
             disallowedTools: data.disallowedTools,
             mcpServers: data.mcpServers.map((server) => server.name),
+            externalApis: data.externalApis.map((api) => api.name),
+            parameters: data.parameters.map((parameter) => parameter.name),
           },
         });
         return { agentId: agent.id, version: 1 };
@@ -237,6 +254,8 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
       maxTurns: old.maxTurns,
       disallowedTools: old.disallowedTools,
       mcpServers: old.mcpServers,
+      externalApis: old.externalApis,
+      parameters: old.parameters,
       skills: old.skills.map((skill) => ({ skillId: skill.skillId, version: skill.pinnedVersion })),
     };
     return reply

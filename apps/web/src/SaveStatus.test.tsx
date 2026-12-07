@@ -203,6 +203,8 @@ describe('el resultado de guardar sale junto a su botón', () => {
       maxTurns: 40,
       disallowedTools: [],
       mcpServers: [],
+      externalApis: [],
+      parameters: [],
       skills: [],
     };
     const html = withClient(
@@ -221,6 +223,10 @@ describe('el resultado de guardar sale junto a su botón', () => {
     const panel = (id: string) => element(html, `<div role="tabpanel" id="panel-${id}"`, 'div');
     expect(panel('mcp')).toContain('Servidores MCP');
     expect(panel('configuracion')).not.toContain('Servidores MCP');
+    // Las APIs externas, en la suya; los parámetros, en la configuración.
+    expect(panel('apis')).toContain('APIs externas');
+    expect(panel('configuracion')).not.toContain('APIs externas');
+    expect(panel('configuracion')).toContain('Parámetros');
   });
 
   it('ajustes de la fábrica: junto a «Guardar» y a la pausa', () => {

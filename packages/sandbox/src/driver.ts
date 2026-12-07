@@ -32,6 +32,22 @@ export interface ExecOptions {
   onStderr?: (chunk: string) => void;
   /** Directorio de trabajo dentro del sandbox. */
   cwd?: string;
+  /**
+   * Variables de entorno solo para este comando. Nunca un secreto: van como argumentos del
+   * programa del host. De una API externa llevan el marcador, no el token.
+   */
+  env?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Secreto de una API externa para un sandbox. El valor se queda en el proxy del host: dentro del
+ * sandbox solo existe `placeholder`, que el proxy sustituye en `header` al salir hacia `host`.
+ */
+export interface SandboxSecret {
+  host: string;
+  header: string;
+  placeholder: string;
+  value: string;
 }
 
 export interface ExecResult {
@@ -71,4 +87,16 @@ export interface SandboxDriver {
    */
   remove(name: string): Promise<void>;
   list(): Promise<SandboxInfo[]>;
+  /**
+   * Registra un secreto para un sandbox que ya existe. El valor no entra al sandbox ni sale en
+   * un argumento, un error o un registro.
+   */
+  setSecret(name: string, secret: SandboxSecret): Promise<void>;
+  /**
+   * Borra todos los secretos registrados para ese sandbox, exista o no el sandbox. Eliminar el
+   * sandbox no basta: uno registrado para un sandbox que no llegó a crearse se queda en el host.
+   */
+  clearSecrets(name: string): Promise<void>;
+  /** Nombres de sandbox que tienen algún secreto registrado. */
+  secretScopes(): Promise<string[]>;
 }

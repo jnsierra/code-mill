@@ -2534,3 +2534,10 @@ button.flow-node:hover .flow-node-key {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Resumen de una API externa: de un vistazo, qué secreto usa y qué skill la usa. */
+.api-summary {
+  margin: 0;
+  padding-bottom: var(--s-3);
+  border-bottom: 1px solid var(--border);
+}

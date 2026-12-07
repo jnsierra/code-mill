@@ -57,6 +57,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     maxTurns: 10,
     disallowedTools: [],
     mcpServers: [],
+    externalApis: [],
     structuredOutput: false,
     bundle: false,
     evidence: false,
@@ -478,6 +479,131 @@ describe('un trabajo', () => {
     });
   });
 
+  describe('APIs externas', () => {
+    const externalApis = [
+      {
+        name: 'figma',
+        host: 'api.figma.com',
+        header: 'X-Figma-Token',
+        env: 'FIGMA_TOKEN',
+        value: 'figd_valor-secreto',
+      },
+    ];
+
+    it('registra el secreto fuera del sandbox, pasa solo un marcador al motor y lo borra al terminar', async () => {
+      let seenEnv: Readonly<Record<string, string>> = {};
+      let seenArgv: readonly string[] = [];
+      const driver = new FakeSandboxDriver({
+        rootDir: sandboxRoot,
+        script: (context) => {
+          seenArgv = context.argv;
+          seenEnv = context.env;
+          return quickScript(context);
+        },
+      });
+      let secretsAtFinish = -1;
+      const finish = controlPlane.finish.bind(controlPlane);
+      controlPlane.finish = async (...args) => {
+        secretsAtFinish = (await driver.secretScopes()).length;
+        return finish(...args);
+      };
+      const job = makeJob({ externalApis });
+      await runJob(job, env(driver)).done;
+
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+      expect(seenEnv.FIGMA_TOKEN).toMatch(/^cm-api-[0-9a-f]{32}$/);
+      // Se registra con el sandbox ya creado y antes del motor.
+      const created = driver.calls.indexOf(`create ${job.sandboxName}`);
+      const registered = driver.calls.indexOf(
+        `setSecret ${job.sandboxName} api.figma.com X-Figma-Token`,
+      );
+      const engine = driver.calls.indexOf(`exec ${job.sandboxName} claude`);
+      expect(created).toBeGreaterThanOrEqual(0);
+      expect(registered).toBeGreaterThan(created);
+      expect(engine).toBeGreaterThan(registered);
+      // El valor no va al motor, a un evento ni a nada que se copie al sandbox.
+      expect(seenArgv.join(' ')).not.toContain('figd_valor-secreto');
+      expect(JSON.stringify(seenEnv)).not.toContain('figd_valor-secreto');
+      expect(driver.calls.join(' ')).not.toContain('figd_valor-secreto');
+      const events = JSON.stringify(controlPlane.events.get(job.runId) ?? []);
+      expect(events).not.toContain('figd_valor-secreto');
+      expect(events).not.toContain(seenEnv.FIGMA_TOKEN);
+      expect(events).toContain('apis externas: figma (api.figma.com, variable FIGMA_TOKEN)');
+      // Borrado antes de informar el final, y después de eliminar el sandbox.
+      expect(secretsAtFinish).toBe(0);
+      expect(driver.calls.indexOf(`clearSecrets ${job.sandboxName}`)).toBeGreaterThan(
+        driver.calls.indexOf(`remove ${job.sandboxName}`),
+      );
+      expect(await readdir(workDir)).toEqual([]);
+    });
+
+    it('cada ejecución usa un marcador distinto', async () => {
+      const seen: string[] = [];
+      const driver = new FakeSandboxDriver({
+        script: ({ env: commandEnv }) => {
+          seen.push(commandEnv.FIGMA_TOKEN ?? '');
+          return Promise.resolve(0);
+        },
+      });
+      await runJob(makeJob({ externalApis }), env(driver)).done;
+      await runJob(makeJob({ externalApis }), env(driver)).done;
+      expect(new Set(seen).size).toBe(2);
+    });
+
+    it('sin APIs no registra ni borra nada y el motor no recibe variables', async () => {
+      let seenEnv: Readonly<Record<string, string>> = { x: 'y' };
+      const driver = new FakeSandboxDriver({
+        script: ({ env: commandEnv }) => {
+          seenEnv = commandEnv;
+          return Promise.resolve(0);
+        },
+      });
+      await runJob(makeJob(), env(driver)).done;
+      expect(seenEnv).toEqual({});
+      expect(driver.calls.some((call) => call.includes('Secret'))).toBe(false);
+    });
+
+    it('si el motor falla, o se cancela a mitad, no queda ningún secreto', async () => {
+      const failing = new FakeSandboxDriver({ script: () => Promise.resolve(1) });
+      const failed = makeJob({ externalApis });
+      await runJob(failed, env(failing)).done;
+      expect(controlPlane.finished.get(failed.runId)?.status).toBe('failed');
+      expect(await failing.secretScopes()).toEqual([]);
+
+      const slow = new FakeSandboxDriver({
+        script: async ({ sleep }) => {
+          await sleep(5_000);
+          return 0;
+        },
+      });
+      const cancelled = makeJob({ externalApis });
+      const running = runJob(cancelled, env(slow));
+      while ((await slow.secretScopes()).length === 0) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      running.stop('cancel');
+      await running.done;
+      expect(controlPlane.finished.get(cancelled.runId)?.status).toBe('cancelled');
+      expect(await slow.secretScopes()).toEqual([]);
+      expect(await slow.list()).toEqual([]);
+    });
+
+    it('si no se puede registrar, la ejecución falla sin arrancar el motor y sin el valor en el error', async () => {
+      const driver = new FakeSandboxDriver({ script: quickScript });
+      driver.setSecret = () =>
+        Promise.reject(new Error('sbx secret set-custom falló (código 1) para api.figma.com'));
+      const job = makeJob({ externalApis });
+      await runJob(job, env(driver)).done;
+      const finished = controlPlane.finished.get(job.runId);
+      expect(finished?.status).toBe('failed');
+      expect(JSON.stringify(finished)).not.toContain('figd_');
+      expect(driver.calls.some((call) => call.startsWith(`exec ${job.sandboxName} claude`))).toBe(
+        false,
+      );
+      expect(await driver.list()).toEqual([]);
+    });
+  });
+
   it('fija el autor de los commits del proyecto antes de arrancar el motor', async () => {
     const driver = new FakeSandboxDriver({ script: quickScript });
     const job = makeJob({
@@ -731,6 +857,20 @@ describe('el runner', () => {
     await runner.start();
     expect(controlPlane.registrations).toBe(1);
     expect((await driver.list()).map((sandbox) => sandbox.name)).toEqual(['otro-proyecto']);
+    await runner.stop();
+  });
+
+  it('al arrancar borra los secretos de APIs que dejó un runner muerto, solo los suyos', async () => {
+    const driver = new FakeSandboxDriver();
+    const secret = { host: 'api.figma.com', header: 'X-Figma-Token', placeholder: 'p', value: 'v' };
+    // Uno con sandbox, otro de un sandbox que no llegó a crearse y otro ajeno.
+    driver.addOrphan('cm-viejo-1');
+    driver.secrets.set('cm-viejo-1', [secret]);
+    driver.secrets.set('cm-nunca-creado', [secret]);
+    driver.secrets.set('otro-proyecto', [secret]);
+    const runner = makeRunner(driver);
+    await runner.start();
+    expect(await driver.secretScopes()).toEqual(['otro-proyecto']);
     await runner.stop();
   });
 

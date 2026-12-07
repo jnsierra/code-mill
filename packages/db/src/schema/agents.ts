@@ -1,4 +1,4 @@
-import type { McpServer } from '@code-mill/core';
+import type { AgentParameter, ExternalApi, McpServer } from '@code-mill/core';
 import { sql } from 'drizzle-orm';
 import {
   boolean,
@@ -64,6 +64,19 @@ export const agentVersions = pgTable(
      */
     mcpServers: jsonb('mcp_servers')
       .$type<McpServer[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /**
+     * APIs externas, con referencias a secretos (nunca valores). Vacía: ninguna, como antes de
+     * existir la columna.
+     */
+    externalApis: jsonb('external_apis')
+      .$type<ExternalApi[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
+    /** Parámetros no secretos que van al prompt. Vacía: ninguno. */
+    parameters: jsonb('parameters')
+      .$type<AgentParameter[]>()
       .notNull()
       .default(sql`'[]'::jsonb`),
     createdByUserId: uuid('created_by_user_id').references(() => users.id, {

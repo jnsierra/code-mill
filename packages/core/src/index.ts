@@ -4,6 +4,7 @@ export * from './branches.js';
 export * from './entities.js';
 export * from './enums.js';
 export * from './evidence.js';
+export * from './external-apis.js';
 export * from './flow-run-status.js';
 export * from './flow-runs-api.js';
 export * from './flows.js';

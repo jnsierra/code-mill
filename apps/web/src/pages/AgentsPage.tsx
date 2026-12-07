@@ -22,7 +22,20 @@ import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 're
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
 import { Icon } from '../icons.js';
+import { ExternalApisField, ParametersField } from '../ExternalApisField.js';
 import { McpServersField } from '../McpServersField.js';
+import {
+  apiDraftFrom,
+  apiDraftProblems,
+  apiDraftToInput,
+  canonicalApis,
+  canonicalParameters,
+  parameterDraftsFrom,
+  parameterProblems,
+  parametersToInput,
+  type ApiDraft,
+  type ParameterDraft,
+} from '../lib/api-draft.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
 import {
   canonicalDrafts,
@@ -136,6 +149,10 @@ interface VersionForm {
   disallowedTools: string[];
   /** Servidores MCP remotos (borrador: se interpreta al guardar). */
   mcpServers: McpDraft[];
+  /** APIs externas (borrador). */
+  externalApis: ApiDraft[];
+  /** Parámetros no secretos (borrador: una fila vacía no se envía). */
+  parameters: ParameterDraft[];
   /** skillId → versión fijada, o `null` para "la última". Ausente: no asignada. */
   skills: Record<string, number | null>;
 }
@@ -148,6 +165,8 @@ const EMPTY_VERSION: VersionForm = {
   maxTurns: 40,
   disallowedTools: [],
   mcpServers: [],
+  externalApis: [],
+  parameters: [],
   skills: {},
 };
 
@@ -160,6 +179,8 @@ function fromContent(content: AgentVersionContent): VersionForm {
     maxTurns: content.maxTurns,
     disallowedTools: content.disallowedTools,
     mcpServers: content.mcpServers.map(draftFromServer),
+    externalApis: content.externalApis.map(apiDraftFrom),
+    parameters: parameterDraftsFrom(content.parameters),
     skills: Object.fromEntries(content.skills.map((skill) => [skill.skillId, skill.pinnedVersion])),
   };
 }
@@ -173,6 +194,8 @@ function toInput(form: VersionForm): AgentVersionInput {
     maxTurns: form.maxTurns,
     disallowedTools: form.disallowedTools,
     mcpServers: form.mcpServers.map(draftToInput),
+    externalApis: form.externalApis.map(apiDraftToInput),
+    parameters: parametersToInput(form.parameters),
     skills: Object.entries(form.skills).map(([skillId, version]) => ({ skillId, version })),
   };
 }
@@ -183,6 +206,8 @@ function fingerprint(form: VersionForm): string {
     ...form,
     disallowedTools: [...new Set(form.disallowedTools)].sort(),
     mcpServers: canonicalDrafts(form.mcpServers),
+    externalApis: canonicalApis(form.externalApis),
+    parameters: canonicalParameters(form.parameters),
     skills: Object.entries(form.skills).sort(([a], [b]) => a.localeCompare(b)),
   });
 }
@@ -287,10 +312,38 @@ function McpField(props: {
   );
 }
 
+function ApisField(props: {
+  form: VersionForm;
+  disabled: boolean;
+  onChange: (form: VersionForm) => void;
+}) {
+  return (
+    <ExternalApisField
+      canEdit={!props.disabled}
+      apis={props.form.externalApis}
+      assignedSkillIds={Object.keys(props.form.skills)}
+      onChange={(externalApis) => {
+        props.onChange({ ...props.form, externalApis });
+      }}
+    />
+  );
+}
+
+/** Lo que impide guardar el borrador, por la pestaña en la que se explica. */
+function versionProblems(form: VersionForm): { mcp: boolean; apis: boolean; parameters: boolean } {
+  return {
+    mcp: draftProblems(form.mcpServers).length > 0,
+    apis: apiDraftProblems(form.externalApis, Object.keys(form.skills)).length > 0,
+    parameters: parameterProblems(form.parameters).length > 0,
+  };
+}
+const hasProblems = (form: VersionForm): boolean =>
+  Object.values(versionProblems(form)).some(Boolean);
+
 function VersionFields(props: {
   form: VersionForm;
   disabled: boolean;
-  /** Solo «Nuevo agente», que va en una página; en el detalle MCP tiene su pestaña. */
+  /** Solo «Nuevo agente», que va en una página; en el detalle MCP y APIs tienen su pestaña. */
   withMcp?: boolean;
   onChange: (form: VersionForm) => void;
 }) {
@@ -387,6 +440,12 @@ function VersionFields(props: {
           set('disallowedTools', tools);
         }}
       />
+      <ParametersField
+        parameters={form.parameters}
+        onChange={(parameters) => {
+          set('parameters', parameters);
+        }}
+      />
       {props.withMcp && <McpField form={form} disabled={props.disabled} onChange={onChange} />}
       <div className="stack">
         <div className="section-head">
@@ -447,6 +506,7 @@ function VersionFields(props: {
           })}
         </ul>
       </div>
+      {props.withMcp && <ApisField form={form} disabled={props.disabled} onChange={onChange} />}
     </fieldset>
   );
 }
@@ -514,7 +574,7 @@ function NewAgent() {
           <button
             type="submit"
             className="button primary"
-            disabled={create.isPending || draftProblems(form.mcpServers).length > 0}
+            disabled={create.isPending || hasProblems(form)}
           >
             {create.isPending ? 'Creando…' : 'Crear agente'}
           </button>
@@ -682,7 +742,7 @@ function AgentDetail() {
 const VERSION_FORM_ID = 'version-del-agente';
 
 /**
- * Las pestañas del agente. Configuración y MCP editan un mismo borrador, que se guarda como una
+ * Las pestañas del agente. Configuración, MCP y APIs editan un mismo borrador, que se guarda como una
  * sola versión; `tabs` son las demás. El `<form>` queda en Configuración porque Ajustes tiene el
  * suyo, y el botón «Guardar», fuera de los paneles, lo apunta con `form`.
  */
@@ -707,21 +767,23 @@ export function VersionEditor(props: {
     setDraft({ versionId: props.current.id, form: next });
   };
   const dirty = fingerprint(form) !== fingerprint(fromContent(props.current));
-  const mcpProblems = draftProblems(form.mcpServers).length > 0;
+  const problems = versionProblems(form);
 
   const formRef = useRef<HTMLFormElement>(null);
   const [params, setParams] = useSearchParams();
   const requested = params.get('tab');
   const otherTabs = props.tabs ?? [];
-  const onMcp = requested === 'mcp';
+  // Las pestañas del borrador: Configuración (la primera, y la que sale sin `?tab=`), MCP y APIs.
+  const current = requested === 'mcp' || requested === 'apis' ? requested : 'configuracion';
+  const onConfig = current === 'configuracion';
   const onVersionTab = !otherTabs.some((tab) => tab.id === requested);
   // Pedido de mostrar el campo inválido en cuanto Configuración deje de estar oculta.
   const reportPending = useRef(false);
   useEffect(() => {
-    if (!reportPending.current || onMcp) return;
+    if (!reportPending.current || !onConfig) return;
     reportPending.current = false;
     formRef.current?.reportValidity();
-  }, [onMcp]);
+  }, [onConfig]);
   const codexWithMcp = form.engine === 'codex' && form.mcpServers.length > 0;
   const goTo = (tab: string) => {
     const next = new URLSearchParams(params);
@@ -765,6 +827,15 @@ export function VersionEditor(props: {
               </fieldset>
             ),
           },
+          {
+            id: 'apis',
+            label: 'APIs',
+            content: (
+              <fieldset key={props.current.id} disabled={!props.canEdit} className="card stack">
+                <ApisField form={form} disabled={!props.canEdit} onChange={setForm} />
+              </fieldset>
+            ),
+          },
           ...otherTabs,
         ]}
       />
@@ -776,7 +847,7 @@ export function VersionEditor(props: {
             <span className="mono">v{props.current.version + 1}</span>; las ejecuciones en curso
             siguen con v{props.current.version}.
           </span>
-          {(mcpProblems || codexWithMcp) && !onMcp && (
+          {(problems.mcp || codexWithMcp) && current !== 'mcp' && (
             <button
               type="button"
               className="button small"
@@ -785,6 +856,28 @@ export function VersionEditor(props: {
               }}
             >
               Revisa los avisos de MCP
+            </button>
+          )}
+          {problems.apis && current !== 'apis' && (
+            <button
+              type="button"
+              className="button small"
+              onClick={() => {
+                goTo('apis');
+              }}
+            >
+              Revisa los avisos de APIs
+            </button>
+          )}
+          {problems.parameters && !onConfig && (
+            <button
+              type="button"
+              className="button small"
+              onClick={() => {
+                goTo('configuracion');
+              }}
+            >
+              Revisa los parámetros
             </button>
           )}
           {/* Con cambios nuevos, «guardada» ya no vale; un error sí, hasta volver a guardar. */}
@@ -806,10 +899,10 @@ export function VersionEditor(props: {
             type="submit"
             form={VERSION_FORM_ID}
             className="button primary"
-            disabled={props.pending || mcpProblems}
+            disabled={props.pending || hasProblems(form)}
             onClick={(event) => {
-              // Desde MCP, un campo obligatorio vacío está oculto y el navegador no lo diría.
-              if (!onMcp || formRef.current?.checkValidity() !== false) return;
+              // Desde otra pestaña, un campo obligatorio vacío está oculto y el navegador no lo diría.
+              if (onConfig || formRef.current?.checkValidity() !== false) return;
               event.preventDefault();
               reportPending.current = true;
               goTo('configuracion');
@@ -1025,6 +1118,27 @@ function AgentPreview({ agentId, version }: { agentId: string; version: number }
               ))}
             </ul>
           )}
+          <h3>APIs externas</h3>
+          {preview.data.externalApis.length === 0 ? (
+            <p className="muted">Ninguna.</p>
+          ) : (
+            <ul className="plain-list">
+              {preview.data.externalApis.map((api) => (
+                <li key={api.name}>
+                  <span>
+                    <span className="mono">{api.name}</span>{' '}
+                    <span className="mono">{api.host}</span>
+                    <span className="muted">
+                      {' '}
+                      · encabezado {api.header} · variable {api.env} (con un marcador, no el token)
+                      · la usa la skill{' '}
+                    </span>
+                    <span className="mono">{api.skillName}</span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
           <h3>Prompt final</h3>
           <pre className="diff" aria-label="Prompt final">
             {preview.data.prompt}
@@ -1112,6 +1226,22 @@ function mcpLabel(servers: AgentVersionContent['mcpServers']): string {
     .join('; ');
 }
 
+/** Una línea por comparar: nombre, host, encabezado, variable y skill. Nunca un secreto. */
+function apisLabel(version: AgentVersionContent): string {
+  if (version.externalApis.length === 0) return 'ninguna';
+  return version.externalApis
+    .map((api) => {
+      const skill = version.skills.find((item) => item.skillId === api.skillId);
+      return `${api.name} ${api.host} [${api.header}] ${api.env}, skill ${skill?.skillName ?? '?'}`;
+    })
+    .join('; ');
+}
+
+function parametersLabel(version: AgentVersionContent): string {
+  if (version.parameters.length === 0) return 'ninguno';
+  return version.parameters.map((parameter) => `${parameter.name}=${parameter.value}`).join('; ');
+}
+
 function skillLabel(skill: AgentVersionContent['skills'][number]): string {
   return `${skill.skillName} (${skill.pinnedVersion === null ? 'la última' : `v${skill.pinnedVersion}`})`;
 }
@@ -1128,6 +1258,8 @@ function AgentDiff({ before, after }: { before: AgentVersionContent; after: Agen
       after.disallowedTools.join(', ') || 'ninguna',
     ],
     ['Servidores MCP', mcpLabel(before.mcpServers), mcpLabel(after.mcpServers)],
+    ['APIs externas', apisLabel(before), apisLabel(after)],
+    ['Parámetros', parametersLabel(before), parametersLabel(after)],
     [
       'Skills',
       before.skills.map(skillLabel).join(', ') || 'ninguna',
