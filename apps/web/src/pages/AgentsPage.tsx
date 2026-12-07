@@ -17,8 +17,8 @@ import {
   type Engine,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
-import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
+import { useEffect, useRef, useState } from 'react';
+import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router';
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
 import { Icon } from '../icons.js';
@@ -34,7 +34,7 @@ import {
 import { formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
 import { SlackAssistant, SlackPill, SlackStatus } from './AgentSlack.js';
-import { Tabs } from '../Tabs.js';
+import { Tabs, type TabItem } from '../Tabs.js';
 import { Loading } from '../Loading.js';
 import { FLOWS_KEY } from './FlowsPage.js';
 import { Message } from './Message.js';
@@ -270,9 +270,28 @@ function DisallowedToolsField(props: {
   );
 }
 
+function McpField(props: {
+  form: VersionForm;
+  disabled: boolean;
+  onChange: (form: VersionForm) => void;
+}) {
+  return (
+    <McpServersField
+      engine={props.form.engine}
+      canEdit={!props.disabled}
+      servers={props.form.mcpServers}
+      onChange={(mcpServers) => {
+        props.onChange({ ...props.form, mcpServers });
+      }}
+    />
+  );
+}
+
 function VersionFields(props: {
   form: VersionForm;
   disabled: boolean;
+  /** Solo «Nuevo agente», que va en una página; en el detalle MCP tiene su pestaña. */
+  withMcp?: boolean;
   onChange: (form: VersionForm) => void;
 }) {
   const { form, onChange } = props;
@@ -368,14 +387,7 @@ function VersionFields(props: {
           set('disallowedTools', tools);
         }}
       />
-      <McpServersField
-        engine={form.engine}
-        canEdit={!props.disabled}
-        servers={form.mcpServers}
-        onChange={(servers) => {
-          set('mcpServers', servers);
-        }}
-      />
+      {props.withMcp && <McpField form={form} disabled={props.disabled} onChange={onChange} />}
       <div className="stack">
         <div className="section-head">
           <h2>Skills</h2>
@@ -497,7 +509,7 @@ function NewAgent() {
             />
           </label>
         </div>
-        <VersionFields form={form} disabled={false} onChange={setForm} />
+        <VersionFields form={form} disabled={false} withMcp onChange={setForm} />
         <div>
           <button
             type="submit"
@@ -578,28 +590,16 @@ function AgentDetail() {
         {agent.description !== '' && <p className="muted">{agent.description}</p>}
       </div>
 
-      <Tabs
-        label="Secciones del agente"
+      <VersionEditor
+        current={current}
+        canEdit={canEdit}
+        pending={saveVersion.isPending}
+        result={saveResultOf(
+          saveVersion,
+          `Guardada la versión v${String(saveVersion.data?.version ?? '')}.`,
+        )}
+        onSave={saveVersion.mutate}
         tabs={[
-          {
-            id: 'configuracion',
-            label: 'Configuración',
-            content: (
-              <>
-                <VersionEditor
-                  key={current.id}
-                  current={current}
-                  canEdit={canEdit}
-                  pending={saveVersion.isPending}
-                  result={saveResultOf(
-                    saveVersion,
-                    `Guardada la versión v${String(saveVersion.data?.version ?? '')}.`,
-                  )}
-                  onSave={saveVersion.mutate}
-                />
-              </>
-            ),
-          },
           {
             id: 'slack',
             label: 'Ajustes y Slack',
@@ -679,30 +679,96 @@ function AgentDetail() {
   );
 }
 
+const VERSION_FORM_ID = 'version-del-agente';
+
+/**
+ * Las pestañas del agente. Configuración y MCP editan un mismo borrador, que se guarda como una
+ * sola versión; `tabs` son las demás. El `<form>` queda en Configuración porque Ajustes tiene el
+ * suyo, y el botón «Guardar», fuera de los paneles, lo apunta con `form`.
+ */
 export function VersionEditor(props: {
   current: AgentVersionContent;
   canEdit: boolean;
   pending: boolean;
   result: SaveResult;
   onSave: (input: AgentVersionInput) => void;
+  tabs?: TabItem[];
 }) {
-  const [form, setForm] = useState(() => fromContent(props.current));
+  const [draft, setDraft] = useState(() => ({
+    versionId: props.current.id,
+    form: fromContent(props.current),
+  }));
+  // Otra versión (guardada o restaurada) reinicia el borrador sin volver a montar las pestañas.
+  if (draft.versionId !== props.current.id) {
+    setDraft({ versionId: props.current.id, form: fromContent(props.current) });
+  }
+  const { form } = draft;
+  const setForm = (next: VersionForm) => {
+    setDraft({ versionId: props.current.id, form: next });
+  };
   const dirty = fingerprint(form) !== fingerprint(fromContent(props.current));
+  const mcpProblems = draftProblems(form.mcpServers).length > 0;
+
+  const formRef = useRef<HTMLFormElement>(null);
+  const [params, setParams] = useSearchParams();
+  const requested = params.get('tab');
+  const otherTabs = props.tabs ?? [];
+  const onMcp = requested === 'mcp';
+  const onVersionTab = !otherTabs.some((tab) => tab.id === requested);
+  // Pedido de mostrar el campo inválido en cuanto Configuración deje de estar oculta.
+  const reportPending = useRef(false);
+  useEffect(() => {
+    if (!reportPending.current || onMcp) return;
+    reportPending.current = false;
+    formRef.current?.reportValidity();
+  }, [onMcp]);
+  const codexWithMcp = form.engine === 'codex' && form.mcpServers.length > 0;
+  const goTo = (tab: string) => {
+    const next = new URLSearchParams(params);
+    next.set('tab', tab);
+    setParams(next, { replace: true });
+  };
 
   return (
-    <form
-      className="stack"
-      aria-label="Configuración del agente"
-      onSubmit={(event) => {
-        event.preventDefault();
-        props.onSave(toInput(form));
-      }}
-    >
-      <div className="card stack">
-        <h2>Configuración (versionada)</h2>
-        <VersionFields form={form} disabled={!props.canEdit} onChange={setForm} />
-      </div>
-      {props.canEdit && dirty && (
+    <div className="stack">
+      <Tabs
+        label="Secciones del agente"
+        tabs={[
+          {
+            id: 'configuracion',
+            label: 'Configuración',
+            content: (
+              <form
+                key={props.current.id}
+                ref={formRef}
+                id={VERSION_FORM_ID}
+                className="stack"
+                aria-label="Configuración del agente"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  props.onSave(toInput(form));
+                }}
+              >
+                <div className="card stack">
+                  <h2>Configuración (versionada)</h2>
+                  <VersionFields form={form} disabled={!props.canEdit} onChange={setForm} />
+                </div>
+              </form>
+            ),
+          },
+          {
+            id: 'mcp',
+            label: 'MCP',
+            content: (
+              <fieldset key={props.current.id} disabled={!props.canEdit} className="card stack">
+                <McpField form={form} disabled={!props.canEdit} onChange={setForm} />
+              </fieldset>
+            ),
+          },
+          ...otherTabs,
+        ]}
+      />
+      {props.canEdit && onVersionTab && dirty && (
         <div className="savebar">
           <span className="dot" />
           <span>
@@ -710,6 +776,17 @@ export function VersionEditor(props: {
             <span className="mono">v{props.current.version + 1}</span>; las ejecuciones en curso
             siguen con v{props.current.version}.
           </span>
+          {(mcpProblems || codexWithMcp) && !onMcp && (
+            <button
+              type="button"
+              className="button small"
+              onClick={() => {
+                goTo('mcp');
+              }}
+            >
+              Revisa los avisos de MCP
+            </button>
+          )}
           {/* Con cambios nuevos, «guardada» ya no vale; un error sí, hasta volver a guardar. */}
           <SaveStatus
             pending={props.pending}
@@ -727,19 +804,27 @@ export function VersionEditor(props: {
           </button>
           <button
             type="submit"
+            form={VERSION_FORM_ID}
             className="button primary"
-            disabled={props.pending || draftProblems(form.mcpServers).length > 0}
+            disabled={props.pending || mcpProblems}
+            onClick={(event) => {
+              // Desde MCP, un campo obligatorio vacío está oculto y el navegador no lo diría.
+              if (!onMcp || formRef.current?.checkValidity() !== false) return;
+              event.preventDefault();
+              reportPending.current = true;
+              goTo('configuracion');
+            }}
           >
             {props.pending ? 'Guardando…' : 'Guardar'}
           </button>
         </div>
       )}
-      {props.canEdit && !dirty && props.result !== null && (
+      {props.canEdit && onVersionTab && !dirty && props.result !== null && (
         <div className="savebar">
           <SaveStatus pending={false} result={props.result} />
         </div>
       )}
-    </form>
+    </div>
   );
 }
 

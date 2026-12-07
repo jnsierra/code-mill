@@ -217,6 +217,10 @@ describe('el resultado de guardar sale junto a su botón', () => {
     expect(element(html, '<div class="savebar">', 'div')).toMatch(
       /save-status saved.*Guardada la versión v2\./s,
     );
+    // MCP tiene su pestaña, aparte de la configuración.
+    const panel = (id: string) => element(html, `<div role="tabpanel" id="panel-${id}"`, 'div');
+    expect(panel('mcp')).toContain('Servidores MCP');
+    expect(panel('configuracion')).not.toContain('Servidores MCP');
   });
 
   it('ajustes de la fábrica: junto a «Guardar» y a la pausa', () => {

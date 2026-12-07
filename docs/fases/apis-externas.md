@@ -25,6 +25,12 @@ Dos campos nuevos en la versión de un agente (`agent_versions`, migración `001
 - **`parameters`**: pares `{ clave: valor }` no secretos (`sitio_jira`…). Topes de cantidad y
   largo, una línea cada uno.
 
+**Skill que la usa (decidido el 7 dic 2026).** Cada API lleva además `skillId`, una skill asignada
+en la misma versión (si se quita, no deja guardar). Se repite en comparación, restaurar, vista
+previa y diff; no viaja al runner. Es informativa: no restringe quién usa la API durante la
+ejecución, y el panel lo dice. En el panel las APIs van en su pestaña **APIs**, junto a la de
+**MCP** (ya hecha), sobre el mismo borrador (`VersionEditor`); los parámetros, en Configuración.
+
 **El token nunca entra al sandbox.** En cada ejecución el runner:
 1. Genera un marcador aleatorio.
 2. `sbx secret set-custom --sandbox <cm-…> --host --header --placeholder <marcador>

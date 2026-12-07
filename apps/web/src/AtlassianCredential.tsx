@@ -8,8 +8,8 @@ import { SECRETS_KEY } from './pages/SecretsPage.js';
 /**
  * Crea (o reemplaza) el secreto de un servidor Atlassian a partir del correo y el API token tal
  * como los da Atlassian, para no codificar nada a mano. Usa las rutas de secretos de siempre: el
- * valor se guarda cifrado y no se vuelve a mostrar. Está dentro del formulario del agente, así
- * que no es un `<form>` y Enter no debe guardar el agente.
+ * valor se guarda cifrado y no se vuelve a mostrar. En «Nuevo agente» está dentro del formulario
+ * del agente, así que no es un `<form>` y Enter no debe guardar el agente.
  */
 export function AtlassianCredential(props: {
   secrets: readonly SecretSummary[];
