@@ -2,7 +2,7 @@
 
 Trabajo añadido, fuera de la numeración.
 
-**Estado: programado y probado con `sbx` y los dos motores (7 dic 2026). Falta la tarea 8** (migrar el refinador), que necesita a la persona dueña del token de Figma. Ver Notas de cierre.
+**Estado: terminado (7 dic 2026).** Programado, probado con `sbx` y los dos motores, y el refinador migrado. Ver Notas de cierre.
 
 ## Objetivo
 
@@ -139,16 +139,15 @@ y no queda secreto ni sandbox. Codex no filtra una variable que se llame `…_TO
 `sbx` real: cancelar mientras el sandbox se prepara no deja secreto, y el de un sandbox que no
 llegó a existir se lista y se borra sin tocar el global.
 
-**Sin probar:** el recorrido en el panel (crear la API, guardar, vista previa y diff, en los dos
-temas); cancelar desde el panel con el runner y el plano de control reales; reiniciar `app` a
-mitad de una ejecución con API; y la tarea 8.
+**Tarea 8, hecha el 7 dic 2026.** `agente-refinador` v4: API `figma` (`api.figma.com`,
+`X-Figma-Token`, `FIGMA_TOKEN`, secreto `figma-token` del panel, skill `leer-figma`) y parámetro
+`sitio_jira`; el rol cita el parámetro en vez de llevar el sitio escrito (las skills no lo
+mencionaban). Dos ejecuciones reales sobre DA-62 desde el panel, con runner `sbx` y Claude: la
+segunda, ya borrado el secreto global de `sbx`, llamó a Jira con el sitio del parámetro, leyó las
+dos pantallas de Figma y terminó sin dejar sandbox ni secreto; ni el marcador ni el token salen en
+los eventos. Las versiones v1 a v3 del agente ya no leen Figma (dependían del secreto global).
 
-**Tarea 8, pendiente (la hace la persona):**
-
-1. Crear en Secretos uno con el token de Figma.
-2. En `agente-refinador`, pestaña APIs: `figma`, `api.figma.com`, encabezado `X-Figma-Token`,
-   variable `FIGMA_TOKEN`, ese secreto y la skill `leer-figma`. Guardar.
-3. En Configuración, parámetro `sitio_jira` y quitar el sitio del rol y de las skills.
-4. Reiniciar el runner (corre desde el código fuente con `pnpm runner`).
-5. Probar el hilo de DA-62 y, cuando lea Figma, borrar el secreto global:
-   `sbx secret rm --placeholder <el de api.figma.com> -f`. Mientras existan los dos no chocan.
+**Sin probar:** el recorrido en el panel en un navegador (crear la API, guardar, vista previa y
+diff, en los dos temas; la v4 se guardó por la API); cancelar desde el panel con el runner y el
+plano de control reales; reiniciar `app` a mitad de una ejecución con API; y una mención desde
+Slack con la v4 (las pruebas se lanzaron desde el panel).
