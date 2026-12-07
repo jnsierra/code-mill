@@ -92,6 +92,20 @@
       "when": 1796427723159,
       "tag": "0012_cuenta_git",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796565352171,
+      "tag": "0013_mejora_skills",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1796569159777,
+      "tag": "0014_mcp_agentes",
+      "breakpoints": true
     }
   ]
 }

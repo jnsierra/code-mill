@@ -69,6 +69,8 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
           model: data.model,
           skills: data.skills.length,
           disallowedTools: data.disallowedTools,
+          // Solo los nombres de los servidores: nunca URL con datos ni referencias a secretos.
+          mcpServers: data.mcpServers.map((server) => server.name),
           ...details,
         },
       });
@@ -152,6 +154,14 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         maxDurationSeconds: current.maxDurationSeconds,
         maxTurns: current.maxTurns,
         disallowedTools: current.disallowedTools,
+        mcpServers: current.mcpServers.map((server) => ({
+          name: server.name,
+          type: server.type,
+          kind: server.kind,
+          url: server.url,
+          headers: server.headers.map((header) => header.name),
+          blockedTools: server.blockedTools,
+        })),
         prompt: buildRunPrompt({
           rolePrompt: current.rolePrompt,
           instruction:
@@ -193,6 +203,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
             model: data.model,
             skills: data.skills.length,
             disallowedTools: data.disallowedTools,
+            mcpServers: data.mcpServers.map((server) => server.name),
           },
         });
         return { agentId: agent.id, version: 1 };
@@ -225,6 +236,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
       maxDurationSeconds: old.maxDurationSeconds,
       maxTurns: old.maxTurns,
       disallowedTools: old.disallowedTools,
+      mcpServers: old.mcpServers,
       skills: old.skills.map((skill) => ({ skillId: skill.skillId, version: skill.pinnedVersion })),
     };
     return reply

@@ -7,6 +7,7 @@ import {
   runnerDriverSchema,
   type RunnerDriver,
 } from './enums.js';
+import { runnerMcpServerSchema } from './mcp.js';
 import { MAX_STEP_OUTPUT_BYTES } from './prompt.js';
 import { runStatusSchema } from './run-status.js';
 
@@ -159,6 +160,12 @@ export const runnerJobSchema = z.object({
   maxTurns: z.number().int(),
   /** Herramientas que el motor no puede usar (`--disallowedTools` en Claude). Codex la ignora. */
   disallowedTools: z.array(z.string()).default([]),
+  /**
+   * Servidores MCP del agente, con los encabezados ya resueltos (el valor del secreto). Solo
+   * viaja al runner autenticado; el runner lo escribe en un archivo del sandbox, nunca en un
+   * argumento ni en un evento. Solo con Claude; vacío: el motor no carga ninguno.
+   */
+  mcpServers: z.array(runnerMcpServerSchema).default([]),
   /**
    * `true`: es un paso de un flujo que declara una salida estructurada. Al terminar bien el
    * motor, el runner recoge `SANDBOX_OUTPUT_DIR/SANDBOX_OUTPUT_FILE` y lo envía al cerrar.
@@ -382,7 +389,7 @@ export const runDetailResponseSchema = z.object({
   run: runSummarySchema,
   /** Salida estructurada, si es un paso de un flujo que la declara y ya la dejó. */
   output: z.record(z.string(), z.unknown()).nullable(),
-  skills: z.array(z.object({ name: z.string(), version: z.number().int() })),
+  skills: z.array(z.object({ id: z.uuid(), name: z.string(), version: z.number().int() })),
   artifacts: z.array(runArtifactViewSchema),
 });
 export type RunDetailResponse = z.infer<typeof runDetailResponseSchema>;

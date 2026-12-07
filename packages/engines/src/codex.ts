@@ -159,5 +159,8 @@ export const codexAdapter: EngineAdapter = {
     '--',
     prompt,
   ],
+  // Sin MCP en esta versión: la sintaxis de encabezados de `-c mcp_servers.*` no está verificada
+  // y el plano de control rechaza un agente Codex con servidores MCP.
+  mcpConfig: () => null,
   createParser: () => new CodexParser(),
 };

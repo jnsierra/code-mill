@@ -22,7 +22,15 @@ import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
 import { Icon } from '../icons.js';
+import { McpServersField } from '../McpServersField.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
+import {
+  canonicalDrafts,
+  draftFromServer,
+  draftProblems,
+  draftToInput,
+  type McpDraft,
+} from '../lib/mcp-draft.js';
 import { formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
 import { SlackAssistant, SlackPill, SlackStatus } from './AgentSlack.js';
@@ -126,6 +134,8 @@ interface VersionForm {
   maxTurns: number;
   /** Herramientas del motor bloqueadas. */
   disallowedTools: string[];
+  /** Servidores MCP remotos (borrador: se interpreta al guardar). */
+  mcpServers: McpDraft[];
   /** skillId → versión fijada, o `null` para "la última". Ausente: no asignada. */
   skills: Record<string, number | null>;
 }
@@ -137,6 +147,7 @@ const EMPTY_VERSION: VersionForm = {
   maxDurationSeconds: 900,
   maxTurns: 40,
   disallowedTools: [],
+  mcpServers: [],
   skills: {},
 };
 
@@ -148,6 +159,7 @@ function fromContent(content: AgentVersionContent): VersionForm {
     maxDurationSeconds: content.maxDurationSeconds,
     maxTurns: content.maxTurns,
     disallowedTools: content.disallowedTools,
+    mcpServers: content.mcpServers.map(draftFromServer),
     skills: Object.fromEntries(content.skills.map((skill) => [skill.skillId, skill.pinnedVersion])),
   };
 }
@@ -160,6 +172,7 @@ function toInput(form: VersionForm): AgentVersionInput {
     maxDurationSeconds: form.maxDurationSeconds,
     maxTurns: form.maxTurns,
     disallowedTools: form.disallowedTools,
+    mcpServers: form.mcpServers.map(draftToInput),
     skills: Object.entries(form.skills).map(([skillId, version]) => ({ skillId, version })),
   };
 }
@@ -169,6 +182,7 @@ function fingerprint(form: VersionForm): string {
   return JSON.stringify({
     ...form,
     disallowedTools: [...new Set(form.disallowedTools)].sort(),
+    mcpServers: canonicalDrafts(form.mcpServers),
     skills: Object.entries(form.skills).sort(([a], [b]) => a.localeCompare(b)),
   });
 }
@@ -354,6 +368,14 @@ function VersionFields(props: {
           set('disallowedTools', tools);
         }}
       />
+      <McpServersField
+        engine={form.engine}
+        canEdit={!props.disabled}
+        servers={form.mcpServers}
+        onChange={(servers) => {
+          set('mcpServers', servers);
+        }}
+      />
       <div className="stack">
         <div className="section-head">
           <h2>Skills</h2>
@@ -477,7 +499,11 @@ function NewAgent() {
         </div>
         <VersionFields form={form} disabled={false} onChange={setForm} />
         <div>
-          <button type="submit" className="button primary" disabled={create.isPending}>
+          <button
+            type="submit"
+            className="button primary"
+            disabled={create.isPending || draftProblems(form.mcpServers).length > 0}
+          >
             {create.isPending ? 'Creando…' : 'Crear agente'}
           </button>
         </div>
@@ -699,7 +725,11 @@ export function VersionEditor(props: {
           >
             Descartar
           </button>
-          <button type="submit" className="button primary" disabled={props.pending}>
+          <button
+            type="submit"
+            className="button primary"
+            disabled={props.pending || draftProblems(form.mcpServers).length > 0}
+          >
             {props.pending ? 'Guardando…' : 'Guardar'}
           </button>
         </div>
@@ -889,6 +919,27 @@ function AgentPreview({ agentId, version }: { agentId: string; version: number }
               <span className="muted"> (no se aplican: el motor es Codex)</span>
             )}
           </p>
+          <h3>Servidores MCP</h3>
+          {preview.data.mcpServers.length === 0 ? (
+            <p className="muted">Ninguno: el motor arranca sin servidores MCP.</p>
+          ) : (
+            <ul className="plain-list">
+              {preview.data.mcpServers.map((server) => (
+                <li key={server.name}>
+                  <span>
+                    <span className="mono">{server.name}</span> ({server.type}
+                    {server.kind === 'atlassian' ? ', Atlassian' : ''}){' '}
+                    <span className="mono">{server.url}</span>
+                    <span className="muted">
+                      {' '}
+                      · encabezados: {server.headers.join(', ') || 'ninguno'} · bloqueadas:{' '}
+                      {server.blockedTools.join(', ') || 'ninguna'}
+                    </span>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
           <h3>Prompt final</h3>
           <pre className="diff" aria-label="Prompt final">
             {preview.data.prompt}
@@ -963,6 +1014,19 @@ function AgentCompare(props: { agentId: string; versions: AgentDetailResponse['v
   );
 }
 
+/** Una línea por comparar: nombre, URL, encabezados y herramientas bloqueadas. Nunca un secreto. */
+function mcpLabel(servers: AgentVersionContent['mcpServers']): string {
+  if (servers.length === 0) return 'ninguno';
+  return servers
+    .map(
+      (server) =>
+        `${server.name}${server.kind === 'atlassian' ? ' (Atlassian)' : ''} ${server.url} [${server.headers.map((header) => header.name).join(', ')}]${
+          server.blockedTools.length === 0 ? '' : ` sin ${server.blockedTools.join(', ')}`
+        }`,
+    )
+    .join('; ');
+}
+
 function skillLabel(skill: AgentVersionContent['skills'][number]): string {
   return `${skill.skillName} (${skill.pinnedVersion === null ? 'la última' : `v${skill.pinnedVersion}`})`;
 }
@@ -978,6 +1042,7 @@ function AgentDiff({ before, after }: { before: AgentVersionContent; after: Agen
       before.disallowedTools.join(', ') || 'ninguna',
       after.disallowedTools.join(', ') || 'ninguna',
     ],
+    ['Servidores MCP', mcpLabel(before.mcpServers), mcpLabel(after.mcpServers)],
     [
       'Skills',
       before.skills.map(skillLabel).join(', ') || 'ninguna',

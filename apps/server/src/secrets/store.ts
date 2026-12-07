@@ -9,7 +9,7 @@ const { secrets } = schema;
  * de Slack). Ninguna ruta de la API devuelve lo que sale de aquí.
  */
 export async function readSecretValue(
-  db: Db,
+  db: Pick<Db, 'select'>,
   key: Buffer,
   secretId: string,
 ): Promise<string | null> {

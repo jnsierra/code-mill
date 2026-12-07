@@ -20,6 +20,7 @@ export type CoreSync = AllTrue<
     Same<Row<typeof schema.skills>, core.Skill>,
     Same<Row<typeof schema.skillVersions>, core.SkillVersion>,
     Same<Omit<Row<typeof schema.skillFiles>, 'content'>, core.SkillFile>,
+    Same<Row<typeof schema.skillImprovements>, core.SkillImprovement>,
     Same<Row<typeof schema.agents>, core.Agent>,
     Same<Row<typeof schema.agentVersions>, core.AgentVersion>,
     Same<Row<typeof schema.agentVersionSkills>, core.AgentVersionSkill>,

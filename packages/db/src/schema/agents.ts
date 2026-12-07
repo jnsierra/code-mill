@@ -1,9 +1,11 @@
+import type { McpServer } from '@code-mill/core';
 import { sql } from 'drizzle-orm';
 import {
   boolean,
   check,
   foreignKey,
   integer,
+  jsonb,
   pgTable,
   primaryKey,
   text,
@@ -56,6 +58,14 @@ export const agentVersions = pgTable(
       .array()
       .notNull()
       .default(sql`'{}'::text[]`),
+    /**
+     * Servidores MCP remotos, con referencias a secretos (nunca valores). Vacía: ninguno, como
+     * antes de existir la columna.
+     */
+    mcpServers: jsonb('mcp_servers')
+      .$type<McpServer[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     createdByUserId: uuid('created_by_user_id').references(() => users.id, {
       onDelete: 'set null',
     }),

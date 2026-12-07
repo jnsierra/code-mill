@@ -9,7 +9,9 @@ import {
 } from './enums.js';
 import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
 import { flowDefinitionSchema } from './flows.js';
+import { mcpServersSchema } from './mcp.js';
 import { runStatusSchema } from './run-status.js';
+import { skillImprovementStatusSchema } from './skill-improvements.js';
 
 /*
  * Un esquema por entidad del modelo de datos, con la forma en que la entidad sale de la base.
@@ -103,6 +105,22 @@ export const skillFileSchema = z.object({
 });
 export type SkillFile = z.infer<typeof skillFileSchema>;
 
+export const skillImprovementSchema = z.object({
+  id,
+  runId: id,
+  improvementRunId: id,
+  skillId: id,
+  baseSkillVersionId: id,
+  feedback: z.string(),
+  status: skillImprovementStatusSchema,
+  appliedVersion: z.number().int().min(1).nullable(),
+  createdByUserId: id.nullable(),
+  decidedByUserId: id.nullable(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type SkillImprovement = z.infer<typeof skillImprovementSchema>;
+
 // ---------- Agentes ----------
 
 export const agentSchema = z.object({
@@ -130,6 +148,8 @@ export const agentVersionSchema = z.object({
   maxTurns: z.number().int().min(1),
   /** Herramientas del motor bloqueadas en esta versión. Vacía: ninguna. Solo aplica a Claude. */
   disallowedTools: z.array(z.string().min(1)),
+  /** Servidores MCP remotos, con referencias a secretos (nunca valores). */
+  mcpServers: mcpServersSchema,
   createdByUserId: id.nullable(),
   createdAt: date,
 });

@@ -8,7 +8,7 @@ Esta guía dice cómo escribir un agente padre y qué se puede invocar. Todo lo 
 
 Los agentes, skills, hooks y scripts del repo se ejecutan dentro del sandbox con permisos omitidos, y pueden usar la red que el proyecto permita. Un hook del repo corre sin que nadie lo pida, con cada herramienta que use el motor. Por eso solo un `admin` registra proyectos (regla 12), y solo debe registrar repos cuyo contenido controla. La pantalla Proyectos lo recuerda.
 
-Lo que protege al resto: el sandbox no tiene credenciales de git ni secretos, no tiene servidores MCP, solo alcanza los hosts de la lista de red, y lo único que sale de él es el branch `code-mill/…`, que pasa las dos barreras del push.
+Lo que protege al resto: el sandbox no tiene credenciales de git, solo tiene los secretos que un MCP del agente necesite y esos servidores MCP (ninguno por defecto), solo alcanza los hosts de la lista de red, y lo único que sale de él es el branch `code-mill/…`, que pasa las dos barreras del push.
 
 ## Qué se puede invocar
 
@@ -19,7 +19,7 @@ Lo que protege al resto: el sandbox no tiene credenciales de git ni secretos, no
 | Skill con `disable-model-invocation: true` | Con `Skill`, **no**: da error. **Sí** con la barra, si `/nombre-de-la-skill` es lo primero del prompt de rol | No tiene ese candado: la lee y la sigue como cualquier archivo |
 | Hooks de `.claude/settings.json` | **Corren**, también dentro de los subagentes | No los ejecuta |
 | Preguntar a la persona | No existe `AskUserQuestion` en modo headless | No pregunta |
-| Servidores MCP (Jira, Figma) | Ninguno | Ninguno |
+| Servidores MCP (Jira, Figma) | Ninguno | Solo los que declare el agente del panel |
 
 Con Codex los agentes y skills del proyecto son solo documentos: funciona para tareas sencillas, pero no hay nombres, herramientas restringidas por agente, hooks ni candados. **Un agente padre que dependa de los agentes del proyecto debe usar Claude.**
 
@@ -66,7 +66,7 @@ Los agentes y skills de un proyecto están escritos para una persona sentada del
 
 **Hay que hacer commit.** Los proyectos suelen decir «no hagas commits salvo que el usuario lo pida». El padre debe decir que este encargo lo pide, y que lo que quede sin commit se pierde.
 
-**No hay Jira ni Figma.** Un agente del proyecto que declara herramientas MCP arranca sin ellas y lo dice («no tengo ninguna herramienta de Jira»); no falla ni inventa. El padre debe decir que no lance agentes para eso, que trabaje con lo que dicen el pedido y el repo, y que anote lo que quedó sin hacer fuera del repositorio.
+**No hay Jira ni Figma en el proyecto.** (Un agente del panel puede declarar sus propios servidores MCP remotos; los agentes y skills que trae el proyecto no.) Un agente del proyecto que declara herramientas MCP arranca sin ellas y lo dice («no tengo ninguna herramienta de Jira»); no falla ni inventa. El padre debe decir que no lance agentes para eso, que trabaje con lo que dicen el pedido y el repo, y que anote lo que quedó sin hacer fuera del repositorio.
 
 Además:
 
@@ -93,7 +93,7 @@ Un host que falta responde 403. `sbx policy log <sandbox>` muestra qué se bloqu
 
 **Hooks del proyecto.** Corren con las herramientas de la lista de arriba. Un hook que llame a un programa que no está (por ejemplo `node`, antes de instalarlo) falla sin bloquear y sin avisar: la herramienta se ejecuta igual y nadie ve el error. Si un proyecto usa un hook como barrera, comprueba que sus programas existan en el sandbox. Un hook cuyo `matcher` apunta a herramientas MCP no se dispara nunca, porque en el sandbox no hay MCP.
 
-**Sin MCP.** Los motores arrancan sin ningún servidor MCP: ni los conectores de la cuenta de Claude del host, ni la pasarela MCP de Docker, ni un `.mcp.json` del repo. Ver «Motores sin MCP» en `arquitectura.md`.
+**MCP.** Los motores solo cargan los servidores MCP que declara el agente del panel (remotos, con Claude): ni los conectores de la cuenta de Claude del host, ni la pasarela MCP de Docker, ni un `.mcp.json` del repo. Ver «Motores sin MCP» en `arquitectura.md`.
 
 ## Medidas con el proyecto de referencia
 

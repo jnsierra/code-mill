@@ -1,11 +1,8 @@
 import {
   restoreSkillRequestSchema,
   saveSkillRequestSchema,
-  type Skill,
   type SkillDetailResponse,
-  type SkillSaveResponse,
   type SkillSummary,
-  type User,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
@@ -14,17 +11,10 @@ import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { requireAuth } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
-import { isForeignKeyViolation, isUniqueViolation } from '../pg-errors.js';
-import { readSkillArchive, writeSkillArchive, type SkillContent } from '../skills/archive.js';
-import {
-  describeVersion,
-  insertVersion,
-  latestVersion,
-  loadContent,
-  resolveFiles,
-  sameContent,
-  validateSkillContent,
-} from '../skills/service.js';
+import { isForeignKeyViolation } from '../pg-errors.js';
+import { readSkillArchive, writeSkillArchive } from '../skills/archive.js';
+import { createSkillSaver } from '../skills/save.js';
+import { describeVersion, latestVersion, loadContent, resolveFiles } from '../skills/service.js';
 import { idParamsSchema } from './params.js';
 
 const { agentVersionSkills, agentVersions, agents, skillVersions, skills, users } = schema;
@@ -46,101 +36,9 @@ const isCurrentAgentVersion = sql`
     select max(v.version) from agent_versions v where v.agent_id = "agent_versions"."agent_id"
   )`;
 
-interface SaveOptions {
-  /** Skill que se está editando. Sin ella, se busca por el nombre del frontmatter. */
-  skillId?: string;
-  /** Qué hacer si no se da `skillId` y ya existe una con ese nombre. */
-  ifNameExists: 'reject' | 'add-version';
-  action: 'skill.create' | 'skill.update' | 'skill.import' | 'skill.restore';
-  details?: Record<string, unknown>;
-}
-
 /** Skills: cualquier sesión las consulta y exporta; solo `admin` las cambia. */
 export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
-  /** Único camino por el que nace una versión: crear, editar, importar y restaurar pasan por aquí. */
-  async function saveSkill(
-    actor: User,
-    build: (current: SkillContent | null) => SkillContent,
-    options: SaveOptions,
-  ): Promise<SkillSaveResponse> {
-    try {
-      return await db.transaction(async (tx) => {
-        let skill: Skill | undefined;
-
-        if (options.skillId !== undefined) {
-          [skill] = await tx
-            .select()
-            .from(skills)
-            .where(eq(skills.id, options.skillId))
-            .for('update');
-          if (!skill) throw new HttpError(404, 'not_found', 'La skill no existe');
-        }
-        // Para resolver por nombre hace falta leer el frontmatter antes de saber si hay versión previa.
-        if (skill === undefined) {
-          const { name } = validateSkillContent(build(null));
-          [skill] = await tx.select().from(skills).where(eq(skills.name, name)).for('update');
-          if (skill && options.ifNameExists === 'reject') {
-            throw new HttpError(409, 'conflict', `Ya existe una skill llamada "${name}"`);
-          }
-        }
-
-        const previousRow = skill ? await latestVersion(tx, skill.id) : undefined;
-        const previous = previousRow
-          ? await loadContent(tx, previousRow.id, previousRow.skillMd)
-          : null;
-        const content = build(previous);
-        const meta = validateSkillContent(content);
-
-        if (skill && meta.name !== skill.name) {
-          throw new HttpError(
-            400,
-            'invalid_request',
-            `El "name" del frontmatter debe seguir siendo "${skill.name}": una skill no se renombra`,
-          );
-        }
-        if (previous && sameContent(previous, content)) {
-          throw new HttpError(409, 'conflict', 'No hay cambios respecto a la versión vigente');
-        }
-
-        const created = skill === undefined;
-        if (skill === undefined) {
-          [skill] = await tx
-            .insert(skills)
-            .values({ name: meta.name, description: meta.description })
-            .returning();
-          if (!skill) throw new Error('no se pudo crear la skill');
-        } else {
-          [skill] = await tx
-            .update(skills)
-            .set({ description: meta.description })
-            .where(eq(skills.id, skill.id))
-            .returning();
-          if (!skill) throw new Error('no se pudo actualizar la skill');
-        }
-
-        const version = (previousRow?.version ?? 0) + 1;
-        await insertVersion(tx, skill.id, version, content, actor.id);
-        await recordAudit(tx, {
-          actorUserId: actor.id,
-          action: options.action,
-          entityType: 'skill',
-          entityId: skill.id,
-          details: {
-            name: skill.name,
-            version,
-            files: content.files.map((file) => file.path),
-            ...options.details,
-          },
-        });
-        return { skill, version, created };
-      });
-    } catch (error) {
-      if (isUniqueViolation(error)) {
-        throw new HttpError(409, 'conflict', 'Otra persona guardó esta skill a la vez; recarga');
-      }
-      throw error;
-    }
-  }
+  const saveSkill = createSkillSaver(db);
 
   async function findVersion(skillId: string, version: number) {
     const [row] = await db

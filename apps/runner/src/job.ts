@@ -11,6 +11,8 @@ import {
   SANDBOX_BUNDLE_DIR,
   SANDBOX_EVIDENCE_DIR,
   SANDBOX_INPUTS_DIR,
+  SANDBOX_MCP_CONFIG_DIR,
+  SANDBOX_MCP_CONFIG_PATH,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
   gitAuthorEmailSchema,
@@ -262,6 +264,24 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         `${adapter.skillsDir}/${name}`,
       );
     }
+    // Servidores MCP del agente: un archivo con los encabezados ya resueltos (el valor de los
+    // secretos). Solo en un archivo 0600 que se copia al sandbox, fuera del repo y de los
+    // artefactos: nunca en la línea de comandos, en un evento ni en el registro del runner.
+    if (job.mcpServers.length > 0) {
+      const config = adapter.mcpConfig(job.mcpServers);
+      if (config === null) {
+        throw new Error(`el motor ${job.engine} no admite servidores MCP en esta versión`);
+      }
+      const hostDir = join(jobDir, 'mcp');
+      await mkdir(hostDir, { recursive: true, mode: 0o700 });
+      await writeFile(join(hostDir, 'mcp.json'), config, { mode: 0o600 });
+      await driver.copyIn(job.sandboxName, hostDir, SANDBOX_MCP_CONFIG_DIR);
+      // La copia conserva el dueño del host: sin esto el motor no puede leer su archivo 0600.
+      await driver.giveToAgent(job.sandboxName, SANDBOX_MCP_CONFIG_DIR);
+      events.push('log', {
+        text: `mcp: ${job.mcpServers.map((server) => `${server.name} (${server.type})`).join(', ')}`,
+      });
+    }
     // Archivos de pasos anteriores del flujo: a una carpeta fija, también fuera del repo.
     if (job.inputFiles.length > 0) {
       await writeInputFiles(job, controlPlane, join(jobDir, 'inputs'));
@@ -309,6 +329,10 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       model: job.model,
       maxTurns: job.maxTurns,
       disallowedTools: job.disallowedTools,
+      mcp:
+        job.mcpServers.length === 0
+          ? null
+          : { configPath: SANDBOX_MCP_CONFIG_PATH, servers: job.mcpServers },
     });
     const result = await driver.exec(job.sandboxName, command, {
       onStdout: (chunk) => {

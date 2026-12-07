@@ -245,7 +245,7 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
     const [stored] = await db.select({ output: runs.output }).from(runs).where(eq(runs.id, id));
     const [usedSkills, files] = await Promise.all([
       db
-        .select({ name: skills.name, version: skillVersions.version })
+        .select({ id: skills.id, name: skills.name, version: skillVersions.version })
         .from(runSkills)
         .innerJoin(skillVersions, eq(skillVersions.id, runSkills.skillVersionId))
         .innerJoin(skills, eq(skills.id, skillVersions.skillId))

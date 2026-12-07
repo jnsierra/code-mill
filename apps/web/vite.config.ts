@@ -13,9 +13,12 @@ export default defineConfig(({ command, mode }) => {
     server: {
       port: 5173,
       strictPort: true,
+      // Con la forma corta (`'/api': url`) Vite activa `changeOrigin` y el servidor ve
+      // `Host: localhost:3100` frente al `Origin: localhost:5173` del navegador: su comprobación
+      // de origen rechaza el inicio de sesión. Se deja el `Host` original.
       proxy: {
-        '/api': serverUrl,
-        '/health': serverUrl,
+        '/api': { target: serverUrl, changeOrigin: false },
+        '/health': { target: serverUrl, changeOrigin: false },
       },
     },
   };

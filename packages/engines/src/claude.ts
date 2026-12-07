@@ -1,12 +1,14 @@
-import type { RunnerEvent } from '@code-mill/core';
+import type { RunnerEvent, RunnerMcpServer } from '@code-mill/core';
 import {
   asNumber,
   asRecord,
+  checkedMcpBlockedArgs,
   checkedToolNames,
   modelArgs,
   parseJsonLine,
   toText,
   type EngineAdapter,
+  type EngineCommandInput,
   type EngineOutcome,
   type EngineOutputParser,
 } from './adapter.js';
@@ -153,30 +155,61 @@ function describeFailure(event: Record<string, unknown>): string {
 }
 
 /**
- * Herramientas que esta versión del agente no puede usar. La opción admite varios valores
- * seguidos, así que va en un solo argumento con `=` y los nombres separados por comas: nunca se
- * come el argumento siguiente. Sin herramientas no se pasa.
+ * Herramientas que esta versión del agente no puede usar, y las de sus servidores MCP que se
+ * bloquean. La opción admite varios valores seguidos, así que va en un solo argumento con `=` y
+ * los nombres separados por comas: nunca se come el argumento siguiente. Sin ninguna no se pasa.
  */
-function disallowedToolsArgs(tools: readonly string[]): string[] {
-  const names = checkedToolNames(tools);
+function disallowedToolsArgs(
+  tools: readonly string[],
+  servers: readonly RunnerMcpServer[],
+): string[] {
+  const names = [...checkedToolNames(tools), ...checkedMcpBlockedArgs(servers)];
   return names.length === 0 ? [] : [`--disallowedTools=${names.join(',')}`];
+}
+
+/** Archivo de configuración que lee `--mcp-config`: la forma `{ mcpServers: { <nombre>: {...} } }`. */
+function claudeMcpConfig(servers: readonly RunnerMcpServer[]): string {
+  const config: Record<string, unknown> = {};
+  for (const server of servers) {
+    config[server.name] = {
+      type: server.type,
+      url: server.url,
+      ...(server.headers.length === 0
+        ? {}
+        : { headers: Object.fromEntries(server.headers.map((h) => [h.name, h.value])) }),
+    };
+  }
+  return JSON.stringify({ mcpServers: config }, null, 2);
+}
+
+/** La ruta del archivo va en un solo argumento con `=`: solo caracteres de una ruta simple. */
+const MCP_CONFIG_PATH = /^\/[A-Za-z0-9._/-]{1,200}$/;
+
+function mcpConfigArgs(mcp: EngineCommandInput['mcp']): string[] {
+  if (!mcp || mcp.servers.length === 0) return [];
+  if (!MCP_CONFIG_PATH.test(mcp.configPath) || mcp.configPath.includes('..')) {
+    throw new Error(`ruta de configuración MCP inválida: ${JSON.stringify(mcp.configPath)}`);
+  }
+  return [`--mcp-config=${mcp.configPath}`];
 }
 
 export const claudeAdapter: EngineAdapter = {
   engine: 'claude',
   skillsDir: '/home/agent/.claude/skills',
-  buildCommand: ({ prompt, model, maxTurns, disallowedTools }) => [
+  buildCommand: ({ prompt, model, maxTurns, disallowedTools, mcp }) => [
     'claude',
     '--print',
     '--output-format',
     'stream-json',
     '--verbose', // obligatorio con stream-json
     '--dangerously-skip-permissions', // solo dentro del sandbox
-    // Sin servidores MCP: el login de Claude del host trae al sandbox los conectores de esa
-    // cuenta (correo, documentos, Figma) y el motor los usaría con permisos omitidos. Con esta
-    // opción y sin `--mcp-config` no se carga ninguno, tampoco los de un `.mcp.json` del repo.
+    // Solo los servidores MCP del agente: el login de Claude del host trae al sandbox los
+    // conectores de esa cuenta (correo, documentos, Figma) y el motor los usaría con permisos
+    // omitidos. Con esta opción solo se cargan los de `--mcp-config` (ninguno si el agente no
+    // tiene), tampoco los de un `.mcp.json` del repo. No la quites nunca.
     '--strict-mcp-config',
-    ...disallowedToolsArgs(disallowedTools),
+    ...mcpConfigArgs(mcp),
+    ...disallowedToolsArgs(disallowedTools, mcp?.servers ?? []),
     ...modelArgs(model),
     '--max-turns',
     String(maxTurns),
@@ -184,5 +217,6 @@ export const claudeAdapter: EngineAdapter = {
     '--',
     prompt,
   ],
+  mcpConfig: claudeMcpConfig,
   createParser: () => new ClaudeParser(),
 };

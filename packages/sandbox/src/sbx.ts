@@ -322,6 +322,23 @@ export class SbxDriver implements SandboxDriver {
     await this.sbx('cp', ['cp', hostPath, `${name}:${sandboxPath}`]);
   }
 
+  async giveToAgent(name: string, sandboxPath: string): Promise<void> {
+    assertName(name);
+    assertSandboxPath(sandboxPath);
+    // `-R` no sigue enlaces simbólicos; `agent:` usa el grupo principal del usuario.
+    await this.sbx('chown', [
+      'exec',
+      '-u',
+      'root',
+      name,
+      '--',
+      'chown',
+      '-R',
+      'agent:',
+      sandboxPath,
+    ]);
+  }
+
   async copyOut(name: string, sandboxPath: string, hostPath: string): Promise<void> {
     assertName(name);
     assertHostPath(hostPath);

@@ -71,6 +71,7 @@ function job(engine: Engine, model: string): RunnerJob {
     maxDurationSeconds: 240,
     maxTurns: 15,
     disallowedTools: [],
+    mcpServers: [],
     structuredOutput: false,
     bundle: false,
     evidence: false,
@@ -141,6 +142,41 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
     const result = events.find((event) => event.type === 'result');
     expect(String(result?.payload.text)).toMatch(/hello world/i);
     expect(controlPlane.artifacts.map((artifact) => artifact.name)).toContain('respuesta.md');
+    expect(await ours()).toEqual([]);
+  }, 300_000);
+
+  it('Claude arranca con el servidor MCP del agente, con su archivo 0600 y sin filtrar el token', async () => {
+    // El host es reservado y no responde: no depende de terceros. Lo que se comprueba es que el
+    // motor puede leer su configuración (`sbx cp` conserva el dueño del host) y qué sale de ella.
+    const token = `tok-sbx-${crypto.randomUUID()}`;
+    const base = job('claude', 'sonnet');
+    const target: RunnerJob = {
+      ...base,
+      project: { ...base.project, allowedNetworkHosts: ['mcp.example.com'] },
+      skills: [],
+      mcpServers: [
+        {
+          name: 'prueba',
+          type: 'http',
+          url: 'https://mcp.example.com/mcp',
+          headers: [{ name: 'Authorization', value: `Bearer ${token}` }],
+          blockedTools: ['borrar-todo'],
+        },
+      ],
+      prompt: buildRunPrompt({
+        rolePrompt: 'Ejecutas el comando que se te pide, sin modificar nada.',
+        instruction:
+          'Ejecuta en Bash `stat -c "%a %U" /home/agent/.code-mill/mcp/mcp.json` y responde con su salida. No leas el contenido del archivo.',
+      }),
+    };
+    const { controlPlane, events } = await run(target);
+
+    expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+    const init = events.find((event) => event.type === 'log' && 'mcpServers' in event.payload);
+    expect(init?.payload.mcpServers).toEqual(['prueba']);
+    const stat = events.find((event) => event.type === 'tool_result');
+    expect(String(stat?.payload.content)).toContain('600 agent');
+    expect(JSON.stringify([events, controlPlane.artifacts])).not.toContain(token);
     expect(await ours()).toEqual([]);
   }, 300_000);
 

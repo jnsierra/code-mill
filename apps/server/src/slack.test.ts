@@ -365,6 +365,34 @@ describe('mención en un canal', () => {
     expect(slack.posts[0]?.text).toContain('Dime qué necesitas');
   });
 
+  it('con un agente cuyo MCP no está en la lista de red del proyecto lo dice en el hilo y no crea nada', async () => {
+    const withMcp = [
+      {
+        name: 'figma',
+        type: 'http' as const,
+        kind: 'generic' as const,
+        url: 'https://mcp.sin-permiso.example.com/mcp',
+        headers: [{ name: 'Authorization', secretId: crypto.randomUUID(), prefix: 'Bearer ' }],
+        blockedTools: [],
+      },
+    ];
+    await ctx.database.db
+      .update(schema.agentVersions)
+      .set({ mcpServers: withMcp })
+      .where(eq(schema.agentVersions.agentId, agentId));
+    try {
+      const outcome = await handleSlackEvent(handler(), envelope(mention));
+      expect(outcome.result).toBe('rejected');
+      expect(slack.posts[0]?.text).toContain('mcp.sin-permiso.example.com (figma)');
+      expect(await threadRuns()).toHaveLength(0);
+    } finally {
+      await ctx.database.db
+        .update(schema.agentVersions)
+        .set({ mcpServers: [] })
+        .where(eq(schema.agentVersions.agentId, agentId));
+    }
+  });
+
   it('con el agente desactivado responde por qué no puede', async () => {
     await ctx.database.db
       .update(schema.agents)

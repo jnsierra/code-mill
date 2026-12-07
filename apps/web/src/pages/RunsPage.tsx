@@ -36,6 +36,7 @@ import { useCanOperate } from '../session.js';
 import { StatusBadge } from '../StatusBadge.js';
 import { FLOW_RUNS_KEY, FlowRunDetailRoute, FlowRunList } from './FlowRunsPage.js';
 import { Message } from './Message.js';
+import { SkillImprovements } from '../SkillImprovements.js';
 
 export const RUNS_KEY = ['runs'] as const;
 
@@ -774,6 +775,7 @@ function RunDetail({ id }: { id: string }) {
           </section>
         </aside>
       </div>
+      {run.kind === 'agent' && <SkillImprovements runId={id} finished={finished} skills={skills} />}
     </section>
   );
 }

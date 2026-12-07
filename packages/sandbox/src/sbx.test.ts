@@ -213,6 +213,29 @@ describe('SbxDriver: valores que no llegan a sbx', () => {
     expect(calls).toEqual([]);
   });
 
+  it('entrega al usuario del agente lo que copió, como root y sin cambiar permisos', async () => {
+    const { calls, driver } = recorder();
+    await driver.giveToAgent(spec.name, '/home/agent/.code-mill/mcp');
+    expect(calls).toEqual([
+      [
+        'sbx',
+        'exec',
+        '-u',
+        'root',
+        spec.name,
+        '--',
+        'chown',
+        '-R',
+        'agent:',
+        '/home/agent/.code-mill/mcp',
+      ],
+    ]);
+    await expect(driver.giveToAgent('--all', '/home/agent/x')).rejects.toThrow(/inválido/);
+    await expect(driver.giveToAgent(spec.name, '/home/agent/../../etc')).rejects.toThrow(
+      /inválida/,
+    );
+  });
+
   it('rechaza rutas de copia que sbx leería como otra cosa', async () => {
     const { calls, driver } = recorder();
     await expect(driver.copyIn(spec.name, '/tmp/a', 'relativa')).rejects.toThrow(/inválida/);

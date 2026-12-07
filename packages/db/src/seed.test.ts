@@ -48,8 +48,13 @@ describe('datos iniciales del repo', () => {
 
     expect(result?.created).toEqual({
       projects: ['ejemplo'],
-      skills: ['explorar-repo', 'preparar-node'],
-      agents: ['agente-question', 'padre-desarrollo', 'padre-orquestador-web'],
+      skills: ['explorar-repo', 'mejorar-skill', 'preparar-node'],
+      agents: [
+        'agente-question',
+        'mejorador-de-skills',
+        'padre-desarrollo',
+        'padre-orquestador-web',
+      ],
     });
   });
 
@@ -112,7 +117,7 @@ describe('datos iniciales del repo', () => {
       gitAuthorEmail: 'code-mill@localhost',
     });
     const versions = await db.select().from(agentVersions);
-    expect(versions.map((version) => version.disallowedTools)).toEqual([[], [], []]);
+    expect(versions.map((version) => version.disallowedTools)).toEqual([[], [], [], []]);
   });
 
   it('cada proyecto cumple las reglas de un proyecto creado desde el panel', async () => {
@@ -131,7 +136,7 @@ describe('datos iniciales del repo', () => {
 
     expect(again.created).toEqual({ projects: [], skills: [], agents: [] });
     expect(await database.db.select().from(projects)).toHaveLength(1);
-    expect(await database.db.select().from(agentVersions)).toHaveLength(3);
+    expect(await database.db.select().from(agentVersions)).toHaveLength(4);
   });
 
   it('al arrancar no recrea lo que un administrador borró', async () => {

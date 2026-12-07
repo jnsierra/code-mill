@@ -35,6 +35,8 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | Trabajo | Archivo | Entrega | Estado |
 |---|---|---|---|
 | Evidencias del host | [evidencias.md](evidencias.md) | Carpeta de evidencias del host: la Grabación la alimenta, `pnpm evidencias:agregar` agrega videos a mano y un paso Agente la recibe de solo lectura | Terminado (prueba manual el 4 dic 2026) |
+| Mejora de skills con IA | [mejora-skills.md](mejora-skills.md) | Desde una ejecución, feedback del operador y un agente mejorador propone una versión nueva de la skill; un admin la acepta | Probada con runner `sbx` y Claude; falta revisar el diff de una propuesta pendiente en los dos temas |
+| MCP por agente | [mcp-agentes.md](mcp-agentes.md) | Cada versión de un agente declara servidores MCP remotos (http/sse), con tokens como secretos, solo con Claude | Probada con `sbx`, Claude y el MCP de Atlassian (`http`); `pnpm test:sbx` 13/13; falta `sse` |
 
 ### Pruebas manuales del 4 dic 2026
 
@@ -60,4 +62,4 @@ Las fases 17, 20, 21 y 24 necesitan a la persona dueña del Slack y del Mac: no 
 
 ## Después de la 0.1
 
-Arrastrar y conectar en el lienzo del diseñador, MCP (Figma, Jira) dentro del sandbox, pull requests y la fase 11.
+Arrastrar y conectar en el lienzo del diseñador, MCP `stdio`, MCP con Codex y un proxy en el host que inyecte los tokens (el MCP remoto ya existe: [mcp-agentes.md](mcp-agentes.md)), pull requests y la fase 11.

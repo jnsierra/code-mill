@@ -556,12 +556,13 @@ describe('ciclo completo', () => {
     const detail = await lector.request({ method: 'GET', url: `/api/runs/${id}` });
     const body = detail.json<{
       run: { status: string; runnerName: string; agentVersion: number };
-      skills: unknown[];
+      skills: { id: string }[];
       artifacts: { id: string; name: string; sizeBytes: number }[];
     }>();
     expect(body.run).toMatchObject({ status: 'succeeded', agentVersion: 1 });
     // Una prueba anterior dejó la skill en v2: esta ejecución se creó después.
-    expect(body.skills).toEqual([{ name: 'explorar', version: 2 }]);
+    expect(body.skills).toMatchObject([{ name: 'explorar', version: 2 }]);
+    expect(body.skills[0]?.id).toMatch(/^[0-9a-f-]{36}$/);
     expect(body.artifacts).toMatchObject([{ name: 'resumen.md', sizeBytes: 10 }]);
     const download = await lector.request({
       method: 'GET',

@@ -1,0 +1,9 @@
+{
+  "name": "mejorador-de-skills",
+  "description": "Propone una versión mejorada de una skill a partir de lo que una persona dijo que hizo mal un agente. Solo lee: deja la propuesta como artefacto y un admin decide.",
+  "engine": "claude",
+  "model": "sonnet",
+  "maxDurationSeconds": 600,
+  "maxTurns": 20,
+  "skills": ["mejorar-skill"]
+}

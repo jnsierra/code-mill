@@ -14,6 +14,7 @@ import { requireAuth } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { encryptSecret, secretHint } from '../secrets/crypto.js';
+import { mcpSecretUsage } from '../agents/service.js';
 import { idParamsSchema } from './params.js';
 
 const { agents, secrets } = schema;
@@ -47,11 +48,19 @@ export function registerSecretRoutes(
         .from(agents)
         .orderBy(asc(agents.name)),
     ]);
+    const mcp = await mcpSecretUsage(db);
     const list: SecretSummary[] = rows.map((row) => ({
       ...row,
-      usedBy: users
-        .filter((agent) => agent.bot === row.id || agent.app === row.id)
-        .map(({ agentId, agentName }) => ({ agentId, agentName })),
+      usedBy: [
+        ...users
+          .filter((agent) => agent.bot === row.id || agent.app === row.id)
+          .map(({ agentId, agentName }) => ({ agentId, agentName })),
+        ...mcp
+          .filter((use) => use.secretId === row.id)
+          .map(({ agentId, agentName }) => ({ agentId, agentName })),
+      ].filter(
+        (agent, index, all) => all.findIndex((other) => other.agentId === agent.agentId) === index,
+      ),
     }));
     return { secrets: list };
   });
@@ -137,11 +146,15 @@ export function registerSecretRoutes(
         .select({ name: agents.name })
         .from(agents)
         .where(or(eq(agents.slackBotTokenSecretId, id), eq(agents.slackAppTokenSecretId, id)));
-      if (users.length > 0) {
+      const mcpUsers = (await mcpSecretUsage(tx)).filter((use) => use.secretId === id);
+      const names = [
+        ...new Set([...users.map((agent) => agent.name), ...mcpUsers.map((use) => use.agentName)]),
+      ];
+      if (names.length > 0) {
         throw new HttpError(
           409,
           'conflict',
-          `Lo usa ${users.map((agent) => agent.name).join(', ')}: quítalo de ese agente antes de borrarlo`,
+          `Lo usa ${names.join(', ')}: quítalo de ese agente antes de borrarlo`,
         );
       }
       await tx.delete(secrets).where(eq(secrets.id, id));

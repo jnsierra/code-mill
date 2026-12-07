@@ -24,6 +24,7 @@ const EXPECTED_TABLES = [
   'sessions',
   'settings',
   'skill_files',
+  'skill_improvements',
   'skill_versions',
   'skills',
   'slack_events',

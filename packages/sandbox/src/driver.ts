@@ -57,6 +57,12 @@ export interface SandboxDriver {
   exec(name: string, argv: readonly string[], options?: ExecOptions): Promise<ExecResult>;
   /** Copia un archivo o carpeta del host al sandbox. */
   copyIn(name: string, hostPath: string, sandboxPath: string): Promise<void>;
+  /**
+   * Da al usuario del agente la propiedad de una carpeta o archivo copiado con `copyIn`. `sbx cp`
+   * conserva el dueño numérico del host, así que un archivo 0600 no lo podría leer el motor. No
+   * cambia los permisos.
+   */
+  giveToAgent(name: string, sandboxPath: string): Promise<void>;
   /** Copia un archivo o carpeta del sandbox al host. */
   copyOut(name: string, sandboxPath: string, hostPath: string): Promise<void>;
   /**

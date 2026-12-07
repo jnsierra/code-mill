@@ -703,6 +703,19 @@ label.check {
   padding: var(--s-4);
 }
 
+/* Sin esto, un campo con ancho mínimo mayor que su columna (placeholder largo) se desborda y
+   se monta sobre el siguiente. */
+.form-row > label {
+  min-width: 0;
+}
+
+.form-row > label > input,
+.form-row > label > select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
 .form-row h2,
 .form-row .notice {
   grid-column: 1 / -1;

@@ -8,8 +8,10 @@ import {
   assertRunTransition,
   buildRunPrompt,
   isTerminalRunStatus,
+  mcpNetworkProblems,
   parseFlowOutput,
   recordingStepInputSchema,
+  runnerMcpServerSchema,
   sandboxNameForRun,
   settingsSchema,
   shortIdOf,
@@ -27,12 +29,14 @@ import {
   type RunnerFinishRequest,
   type RunnerJob,
   type RunnerRecordingJob,
+  type RunnerMcpServer,
   type RunnerRegistration,
   type Settings,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
+import { readSecretValue } from '../secrets/store.js';
 import { recordAudit } from '../audit.js';
 import {
   loadStepBundle,
@@ -246,6 +250,19 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
       skillVersionIds = input.resolved.skillVersionIds;
     }
 
+    // Un servidor MCP solo funciona si su host está en la lista de red del proyecto: se dice aquí,
+    // con el host que falta, y no a mitad de la ejecución con un fallo de red del motor.
+    const missingHosts = mcpNetworkProblems(version.mcpServers, project.allowedNetworkHosts);
+    if (missingHosts.length > 0) {
+      throw new HttpError(
+        409,
+        'conflict',
+        `El agente ${agent.name} usa MCP y falta en la lista de red del proyecto ${project.name}: ${missingHosts
+          .map((problem) => `${problem.host} (${problem.name})`)
+          .join(', ')}`,
+      );
+    }
+
     // El id se genera aquí porque el branch de una ejecución que escribe sale de él.
     const id = randomUUID();
     const repoAccess = input.repoAccess ?? 'read';
@@ -447,12 +464,70 @@ async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJ
   };
 }
 
-async function buildJob(tx: DbOrTx, run: Run): Promise<AnyRunnerJob> {
-  if (run.kind === 'recording') return buildRecordingJob(tx, run);
-  return buildAgentJob(tx, run);
+/**
+ * La configuración MCP de la versión no se puede entregar: un secreto ya no existe, no hay clave
+ * para abrirlo o su valor no sirve como encabezado HTTP. El mensaje nunca lleva el valor.
+ */
+class McpConfigError extends Error {}
+
+/**
+ * Los servidores MCP de la versión con el valor de cada encabezado, para el runner. Es el único
+ * lugar donde un secreto sale del servidor hacia el motor: viaja en la respuesta del claim, al
+ * runner autenticado, y nunca por una ruta del panel.
+ */
+async function resolveMcpServers(
+  tx: DbOrTx,
+  version: typeof agentVersions.$inferSelect,
+  secretsKey: Buffer | undefined,
+): Promise<RunnerMcpServer[]> {
+  const resolved: RunnerMcpServer[] = [];
+  for (const server of version.mcpServers) {
+    const headers: RunnerMcpServer['headers'] = [];
+    for (const header of server.headers) {
+      if (secretsKey === undefined) {
+        throw new McpConfigError('el servidor no tiene la clave para abrir los secretos MCP');
+      }
+      const value = await readSecretValue(tx, secretsKey, header.secretId);
+      if (value === null) {
+        throw new McpConfigError(
+          `el secreto del encabezado ${header.name} del MCP ${server.name} ya no existe`,
+        );
+      }
+      headers.push({ name: header.name, value: `${header.prefix}${value}` });
+    }
+    // El runner valida el trabajo entero: un valor que no pasa (saltos de línea, demasiado largo)
+    // dejaría la ejecución colgada en `preparing`. Se comprueba aquí y se falla con el motivo.
+    const checked = runnerMcpServerSchema.safeParse({
+      name: server.name,
+      type: server.type,
+      url: server.url,
+      headers,
+      blockedTools: server.blockedTools,
+    });
+    if (!checked.success) {
+      throw new McpConfigError(
+        `el valor de un encabezado del MCP ${server.name} no sirve como encabezado HTTP (¿salto de línea o demasiado largo?)`,
+      );
+    }
+    resolved.push(checked.data);
+  }
+  return resolved;
 }
 
-async function buildAgentJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
+async function buildJob(
+  tx: DbOrTx,
+  run: Run,
+  secretsKey: Buffer | undefined,
+): Promise<AnyRunnerJob> {
+  if (run.kind === 'recording') return buildRecordingJob(tx, run);
+  return buildAgentJob(tx, run, secretsKey);
+}
+
+async function buildAgentJob(
+  tx: DbOrTx,
+  run: Run,
+  secretsKey: Buffer | undefined,
+): Promise<RunnerJob> {
   if (run.agentVersionId === null) throw new Error(`la ejecución ${run.id} no tiene agente`);
   const [row] = await tx
     .select({ version: agentVersions, agentName: agents.name, project: projects })
@@ -543,6 +618,7 @@ async function buildAgentJob(tx: DbOrTx, run: Run): Promise<RunnerJob> {
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
     disallowedTools: row.version.disallowedTools,
+    mcpServers: await resolveMcpServers(tx, row.version, secretsKey),
     structuredOutput: outputSchema !== null,
     bundle,
     evidence,
@@ -565,6 +641,7 @@ export async function claimRun(
   db: Db,
   runner: AuthenticatedRunner,
   kinds: readonly RunKind[] = ['agent'],
+  options: { secretsKey?: Buffer } = {},
 ): Promise<AnyRunnerJob | null> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${CLAIM_LOCK_ID})`);
@@ -614,7 +691,21 @@ export async function claimRun(
       { ...claimed, runnerEventCursor: 0 },
       `runner ${runner.name}`,
     );
-    return buildJob(tx, { ...next, ...claimed });
+    try {
+      return await buildJob(tx, { ...next, ...claimed }, options.secretsKey);
+    } catch (error) {
+      // Un secreto MCP que falta no debe dejar la cola atascada con esta ejecución al frente:
+      // se cierra con el motivo y el runner no recibe nada.
+      if (!(error instanceof McpConfigError)) throw error;
+      await transition(
+        tx,
+        { ...next, ...claimed, status: 'preparing' },
+        'failed',
+        { error: `No se pudo preparar el MCP: ${error.message}` },
+        'configuración MCP',
+      );
+      return null;
+    }
   });
 }
 

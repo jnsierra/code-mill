@@ -55,7 +55,7 @@ Las reglas 1 a 9 rigen hoy, desde la fase 12 también la 11 (push) y la 10 desde
 2. El runner solo hace conexiones salientes y solo ejecuta lo que el plano de control le asigna.
 3. Solo usuarios y canales permitidos lanzan ejecuciones; una ejecución activa por hilo de Slack y por agente; concurrencia global limitada.
 4. Cada ejecución registra la versión exacta del agente y de las skills que usó.
-5. Los secretos se guardan cifrados, nunca se devuelven completos por la API y no entran al sandbox. Las credenciales de los motores las inyecta el proxy de `sbx` desde el host.
+5. Los secretos se guardan cifrados, nunca se devuelven completos por la API y no entran al sandbox. Las credenciales de los motores las inyecta el proxy de `sbx` desde el host. **(MCP por agente)** Excepción acotada: el valor de los secretos citados en los encabezados de un servidor MCP del agente (solo remoto y solo con Claude) sí llega al sandbox, en un archivo 0600 fuera del repo y de los artefactos; viaja únicamente al runner autenticado y nunca en un argumento, evento o registro. Un motor con permisos omitidos puede leerlo, así que se usan tokens de mínimo alcance y se bloquean herramientas por servidor. Ver `docs/fases/mcp-agentes.md`.
 6. Toda ejecución tiene tiempo máximo; al terminar o fallar, su sandbox se elimina.
 7. Los eventos de Slack se deduplican por `event_id` y se responde en el hilo de origen.
 8. Toda acción administrativa del panel queda en el registro de auditoría.
@@ -156,11 +156,15 @@ Un `POST` con `content-type: application/json` y sin cuerpo da 400 en Fastify; `
 
 Los tres roles consultan; solo `admin` cambia. Las reglas compartidas entre servidor y panel están en `packages/core`: esquemas de petición en `api.ts`, y nombre, frontmatter, rutas de adjuntos y límites de una skill en `skills.ts`.
 
-Toda versión de skill nace en `saveSkill` (`apps/server/src/routes/skills.ts`); no insertes en `skill_versions` por otro camino. El zip de importación se lee en `apps/server/src/skills/archive.ts` y nunca se escribe a disco.
+Toda versión de skill nace en `saveSkill` (`createSkillSaver`, `apps/server/src/skills/save.ts`); no insertes en `skill_versions` por otro camino. El zip de importación se lee en `apps/server/src/skills/archive.ts` y nunca se escribe a disco.
 
 Los valores de un proyecto (URL del repo, branches, rutas protegidas, prefijos de commit, hosts, autor de los commits) acaban como argumentos de `git` y `sbx` en el runner: si relajas su validación en `core`, revisa que sigan sin poder leerse como opciones.
 
 En el panel, cada sección define sus subrutas con `<Routes>` dentro de su página (`apps/web/src/pages/`).
+
+## Mejora de skills con IA
+
+Una ejecución terminada se puede usar para mejorar una skill que usó: `POST /api/runs/:id/skill-improvements` (`operador`) lanza una ejecución normal del agente `mejorador-de-skills` (`SKILL_IMPROVER_AGENT_NAME`, seed; en una base que ya tenía datos hace falta `pnpm db:seed`). Su pedido lo arma `buildSkillImprovementInstruction` (`core`, con topes y las marcas de los datos neutralizadas, dentro de los 20.000 caracteres de una instrucción) y lo único que deja es `SKILL.md` como artefacto. La IA nunca escribe una versión: `apps/server/src/skills/improvements.ts` lee y valida la propuesta, y solo un `admin` la aplica, por `saveSkill` (`skills/save.ts`, que ahora vive fuera de las rutas y acepta `onSaved` dentro de su transacción). Aplicar exige `expectedCurrentVersion`; no toques `skill_versions` por otro camino. Detalle en `docs/fases/mejora-skills.md`.
 
 ## Agentes y secretos
 
@@ -194,7 +198,11 @@ Cada motor tiene un adaptador en `packages/engines` (comando headless, carpeta d
 
 Las herramientas bloqueadas de la versión del agente van a Claude como un solo argumento, `--disallowedTools=<a,b>` (la opción admite varios valores y sin `=` se comería el siguiente); Codex no tiene un equivalente por nombre y su adaptador las ignora. El runner fija el autor de los commits del proyecto con `git config --global` en el sandbox antes de arrancar el motor.
 
-Los motores arrancan sin servidores MCP (`--strict-mcp-config` en Claude, `mcp_servers.mcp-gateway.enabled=false` en Codex). No quites esas opciones: sin ellas el login de Claude del host mete en el sandbox los conectores de esa cuenta (correo, documentos), y el motor los usaría con permisos omitidos. El primer evento de una ejecución de Claude lleva `mcpServers`, y `pnpm test:sbx` exige que venga vacío.
+Los motores arrancan sin servidores MCP salvo los que declara el agente (`--strict-mcp-config` en Claude, `mcp_servers.mcp-gateway.enabled=false` en Codex). No quites esas opciones: sin ellas el login de Claude del host mete en el sandbox los conectores de esa cuenta (correo, documentos), y el motor los usaría con permisos omitidos. El primer evento de una ejecución de Claude lleva `mcpServers`, y `pnpm test:sbx` exige que venga vacío para un agente sin MCP.
+
+**MCP por agente** (`docs/fases/mcp-agentes.md`). Solo servidores remotos `http`/`sse` y solo Claude: `agent_versions.mcp_servers` guarda referencias a secretos (`mcpServersSchema`, `core/src/mcp.ts`), nunca valores. Un campo así va, como `disallowedTools`, en `insertAgentVersion`, `fingerprint`/`sameAgentVersion` (se normaliza con el esquema porque Postgres reordena las claves de un `jsonb`), restaurar, vista previa y el diff del panel. El valor del secreto lo resuelve `resolveMcpServers` al reclamar y solo viaja al runner, que lo escribe en un archivo 0600 y lo pasa con `--mcp-config=<ruta>`; no lo pongas en un argumento, evento, log ni artefacto. `createRun` exige el host de cada servidor en la lista de red del proyecto. `--strict-mcp-config` se queda siempre. `sbx cp` conserva el dueño del host: tras copiar el archivo, el runner lo entrega al usuario `agent` (`giveToAgent`); no quites ese paso. Tema cerrado: cómo funciona, cómo configurar Jira y qué no se probó, en las Notas de cierre de ese archivo.
+
+**Tipo de servidor MCP** (`kind`: `generic` por defecto o `atlassian`, versionado como el resto). Con `atlassian`, `mcpServerSchema` exige al guardar el host `mcp.atlassian.com`, un encabezado `Authorization` con secreto y el prefijo `Basic ` (token personal, base64 de correo:token) o `Bearer ` (clave de cuenta de servicio); con `generic` no valida nada extra. `POST /api/mcp/check` (`admin`, `routes/mcp-check.ts`, `mcp/check.ts`) prueba la conexión con `initialize`, `tools/list` y una lectura (`getAccessibleAtlassianResources`, porque un token sin alcances lista herramientas y no puede usarlas; estado `cannot_read`) y devuelve el estado y los nombres de herramientas; es un uso del valor del secreto **dentro del servidor** (como Slack, vía `readSecretValue`), solo hacia `mcp.atlassian.com`, sin redirecciones y sin devolver nunca el valor, el encabezado ni el cuerpo de Atlassian. El runner no recibe `kind`. Un campo versionado nuevo de un servidor se normaliza al leer la versión (`mcpServersSchema.parse`, en `agents/service.ts`) porque las filas viejas no lo traen.
 
 Lo único del host que se monta en un sandbox es la carpeta de evidencias del proyecto (`RUNNER_EVIDENCE_DIR/<proyecto>`), de solo lectura, en `/home/agent/evidencias` (`SANDBOX_EVIDENCE_DIR`), y solo si el paso Agente tiene `config.evidence`: `SandboxSpec.readOnlyMounts`, que `SbxDriver` pasa como `HOST:DESTINO:ro`. El trabajo lleva un booleano, nunca una ruta; nunca montes la raíz ni algo escribible.
 

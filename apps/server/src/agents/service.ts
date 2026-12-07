@@ -1,6 +1,13 @@
-import type { AgentInfo, AgentVersionContent, AgentVersionInput } from '@code-mill/core';
+import {
+  mcpEngineProblem,
+  mcpServersSchema,
+  type AgentInfo,
+  type AgentVersionContent,
+  type AgentVersionInput,
+  type McpServer,
+} from '@code-mill/core';
 import { schema } from '@code-mill/db';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
 import type { agentVersionInputSchema } from '@code-mill/core';
@@ -124,6 +131,8 @@ export async function describeAgentVersion(
     maxDurationSeconds: row.maxDurationSeconds,
     maxTurns: row.maxTurns,
     disallowedTools: row.disallowedTools,
+    // Una versión guardada antes de existir `kind` no lo trae: el esquema lo completa.
+    mcpServers: mcpServersSchema.parse(row.mcpServers),
     skills: assigned,
   };
 }
@@ -133,7 +142,11 @@ function fingerprint(
   data: Pick<
     AgentVersionInput,
     'engine' | 'model' | 'rolePrompt' | 'maxDurationSeconds' | 'maxTurns'
-  > & { disallowedTools: string[]; skills: { skillId: string; version: number | null }[] },
+  > & {
+    disallowedTools: string[];
+    mcpServers: McpServer[];
+    skills: { skillId: string; version: number | null }[];
+  },
 ): string {
   return JSON.stringify([
     data.engine,
@@ -142,6 +155,9 @@ function fingerprint(
     data.maxDurationSeconds,
     data.maxTurns,
     [...data.disallowedTools].sort(),
+    // Postgres reordena las claves de un `jsonb`: se vuelven a pasar por el esquema, que fija el
+    // orden de las claves y de las listas, para que lo guardado y lo recibido se comparen igual.
+    mcpServersSchema.parse(data.mcpServers),
     data.skills
       .map((skill) => [skill.skillId, skill.version])
       .sort(([a = ''], [b = '']) => String(a).localeCompare(String(b))),
@@ -160,6 +176,59 @@ export function sameAgentVersion(current: AgentVersionContent, next: AgentVersio
   );
 }
 
+/** Falla con 400 si alguno de los secretos referenciados no existe. */
+async function assertSecretsExist(tx: DbOrTx, ids: readonly string[]): Promise<void> {
+  const wanted = [...new Set(ids)];
+  if (wanted.length === 0) return;
+  const found = await tx
+    .select({ id: secrets.id })
+    .from(secrets)
+    .where(inArray(secrets.id, wanted));
+  if (found.length !== wanted.length) {
+    throw new HttpError(
+      400,
+      'invalid_request',
+      'Uno de los secretos de los encabezados MCP no existe',
+    );
+  }
+}
+
+/**
+ * Agentes que usan cada secreto en los encabezados de un servidor MCP de su versión vigente. Una
+ * versión vieja que lo conserve no lo retiene: si una ejecución de esa versión llega a
+ * reclamarse sin el secreto, falla con un mensaje claro (`McpSecretMissingError`).
+ */
+export async function mcpSecretUsage(
+  db: DbOrTx,
+): Promise<{ secretId: string; agentId: string; agentName: string }[]> {
+  const rows = await db
+    .select({
+      agentId: agents.id,
+      agentName: agents.name,
+      mcpServers: agentVersions.mcpServers,
+    })
+    .from(agentVersions)
+    .innerJoin(agents, eq(agents.id, agentVersions.agentId))
+    .where(
+      sql`jsonb_array_length(${agentVersions.mcpServers}) > 0
+        and "agent_versions"."version" = (
+          select max(v.version) from agent_versions v where v.agent_id = "agent_versions"."agent_id")`,
+    );
+  const seen = new Set<string>();
+  const usage: { secretId: string; agentId: string; agentName: string }[] = [];
+  for (const row of rows) {
+    for (const server of row.mcpServers) {
+      for (const header of server.headers) {
+        const key = `${header.secretId}:${row.agentId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        usage.push({ secretId: header.secretId, agentId: row.agentId, agentName: row.agentName });
+      }
+    }
+  }
+  return usage;
+}
+
 /** Inserta una versión de agente con sus skills. El número lo decide quien llama, con el agente bloqueado. */
 export async function insertAgentVersion(
   tx: DbOrTx,
@@ -168,6 +237,13 @@ export async function insertAgentVersion(
   data: AgentVersionData,
   userId: string | null,
 ): Promise<void> {
+  const engineProblem = mcpEngineProblem(data.engine, data.mcpServers);
+  if (engineProblem !== null) throw new HttpError(400, 'invalid_request', engineProblem);
+  await assertSecretsExist(
+    tx,
+    data.mcpServers.flatMap((server) => server.headers.map((header) => header.secretId)),
+  );
+
   const seen = new Set<string>();
   const assignments: { skillId: string; skillVersionId: string | null }[] = [];
   for (const skill of data.skills) {
@@ -212,6 +288,7 @@ export async function insertAgentVersion(
       maxDurationSeconds: data.maxDurationSeconds,
       maxTurns: data.maxTurns,
       disallowedTools: data.disallowedTools,
+      mcpServers: data.mcpServers,
       createdByUserId: userId,
     })
     .returning({ id: agentVersions.id });

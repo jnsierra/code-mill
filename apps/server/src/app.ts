@@ -9,6 +9,7 @@ import { LoginThrottle } from './auth/login-throttle.js';
 import { HttpError } from './http-error.js';
 import { ArtifactStore } from './runs/artifacts.js';
 import { registerAgentRoutes } from './routes/agents.js';
+import { registerMcpCheckRoutes } from './routes/mcp-check.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerDashboardRoutes } from './routes/dashboard.js';
 import { registerFlowRunRoutes } from './routes/flow-runs.js';
@@ -19,6 +20,7 @@ import { registerRunnerRoutes } from './routes/runners.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { registerSecretRoutes } from './routes/secrets.js';
 import { registerSkillRoutes } from './routes/skills.js';
+import { registerSkillImprovementRoutes } from './skills/improvements.js';
 import { registerUserRoutes } from './routes/users.js';
 
 /** Lo que las rutas necesitan del gestor de listeners de Slack. */
@@ -45,6 +47,8 @@ export interface AppOptions {
   /** Límite de intentos de inicio de sesión; las pruebas pasan el suyo. */
   loginThrottle?: LoginThrottle;
   logger?: FastifyServerOptions['logger'];
+  /** Cliente HTTP de la prueba de conexión MCP; las pruebas pasan uno falso. Por defecto, el global. */
+  fetch?: typeof fetch;
 }
 
 export const DEFAULT_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
@@ -127,13 +131,15 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerSkillRoutes(app, options.db);
   registerSecretRoutes(app, options.db, options.secretsKey, options.slack);
   registerAgentRoutes(app, options.db, options.slack);
+  registerMcpCheckRoutes(app, options.db, options.secretsKey, options.fetch ?? fetch);
   registerFlowRoutes(app, options.db);
   const artifacts = new ArtifactStore(options.artifactsDir);
   registerRunnerRoutes(app, options.db);
   registerRunRoutes(app, options.db, artifacts);
+  registerSkillImprovementRoutes(app, options.db, artifacts);
   registerFlowRunRoutes(app, options.db);
   registerDashboardRoutes(app, options.db);
-  registerRunnerProtocolRoutes(app, options.db, artifacts);
+  registerRunnerProtocolRoutes(app, options.db, artifacts, options.secretsKey);
 
   if (options.webDist !== undefined) {
     await app.register(fastifyStatic, { root: options.webDist });

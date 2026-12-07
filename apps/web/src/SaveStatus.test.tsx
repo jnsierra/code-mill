@@ -202,6 +202,7 @@ describe('el resultado de guardar sale junto a su botón', () => {
       maxDurationSeconds: 900,
       maxTurns: 40,
       disallowedTools: [],
+      mcpServers: [],
       skills: [],
     };
     const html = withClient(

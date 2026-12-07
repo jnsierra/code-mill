@@ -167,6 +167,12 @@ export class FakeSandboxDriver implements SandboxDriver {
     }
   }
 
+  giveToAgent(name: string, sandboxPath: string): Promise<void> {
+    this.calls.push(`giveToAgent ${name} ${sandboxPath}`);
+    this.requireSandbox(name);
+    return Promise.resolve();
+  }
+
   async copyOut(name: string, sandboxPath: string, hostPath: string): Promise<void> {
     this.calls.push(`copyOut ${name} ${sandboxPath}`);
     this.requireSandbox(name);

@@ -6,4 +6,5 @@ export * from './flows.js';
 export * from './projects.js';
 export * from './runners.js';
 export * from './runs.js';
+export * from './skill-improvements.js';
 export * from './skills.js';

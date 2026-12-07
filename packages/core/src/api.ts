@@ -19,6 +19,13 @@ import {
   gitAuthorNameSchema,
 } from './branches.js';
 import { engineSchema, userRoleSchema } from './enums.js';
+import {
+  mcpHeaderSchema,
+  mcpKindSchema,
+  mcpServersSchema,
+  mcpTypeSchema,
+  mcpUrlSchema,
+} from './mcp.js';
 import { FLOW_STEP_KEY_PATTERN, flowDefinitionSchema, flowProblemSchema } from './flows.js';
 
 /*
@@ -415,6 +422,8 @@ export const agentVersionInputSchema = z.object({
    * todas permitidas. Solo aplica a Claude; Codex no tiene un equivalente por herramienta.
    */
   disallowedTools: disallowedToolsSchema.default([]),
+  /** Servidores MCP remotos. Solo con Claude. Vacía (lo que se asume si no viene): ninguno. */
+  mcpServers: mcpServersSchema.default([]),
   skills: z
     .array(
       z.object({
@@ -466,6 +475,7 @@ export const agentVersionContentSchema = z.object({
   maxDurationSeconds: z.number().int(),
   maxTurns: z.number().int(),
   disallowedTools: z.array(z.string()),
+  mcpServers: mcpServersSchema,
   skills: z.array(
     z.object({
       skillId: z.uuid(),
@@ -535,6 +545,17 @@ export const agentPreviewResponseSchema = z.object({
   maxTurns: z.number().int(),
   /** Herramientas que el motor no podrá usar. Con Codex no se aplican. */
   disallowedTools: z.array(z.string()),
+  /** Servidores MCP que tendría el motor. Los encabezados salen solo por nombre, sin secretos. */
+  mcpServers: z.array(
+    z.object({
+      name: z.string(),
+      type: mcpTypeSchema,
+      kind: mcpKindSchema,
+      url: z.string(),
+      headers: z.array(z.string()),
+      blockedTools: z.array(z.string()),
+    }),
+  ),
   prompt: z.string(),
   skills: z.array(
     z.object({
@@ -634,3 +655,33 @@ export type FlowDetailResponse = z.infer<typeof flowDetailResponseSchema>;
 
 export const flowSaveResponseSchema = z.object({ flow: flowSchema, version: z.number().int() });
 export type FlowSaveResponse = z.infer<typeof flowSaveResponseSchema>;
+
+/**
+ * Prueba de conexión de un servidor MCP de Atlassian con lo que hay en el editor (aunque no esté
+ * guardado). Solo `mcp.atlassian.com`; los secretos se leen en el servidor, el valor nunca vuelve.
+ */
+export const mcpCheckRequestSchema = z.object({
+  url: mcpUrlSchema,
+  headers: z.array(mcpHeaderSchema).min(1).max(10),
+});
+export type McpCheckRequest = z.input<typeof mcpCheckRequestSchema>;
+
+export const MCP_CHECK_STATUSES = [
+  'ok',
+  'unauthorized',
+  'forbidden',
+  'cannot_read',
+  'unreachable',
+  'bad_response',
+] as const;
+export const mcpCheckResponseSchema = z.object({
+  ok: z.boolean(),
+  status: z.enum(MCP_CHECK_STATUSES),
+  httpStatus: z.number().int().nullable(),
+  serverName: z.string().nullable(),
+  /** Nombres de las herramientas que el servidor ofrece, para llenar las bloqueadas sin adivinar. */
+  tools: z.array(z.string()),
+  /** Texto fijo por estado: nunca el cuerpo ni los encabezados de la respuesta de Atlassian. */
+  message: z.string(),
+});
+export type McpCheckResponse = z.infer<typeof mcpCheckResponseSchema>;

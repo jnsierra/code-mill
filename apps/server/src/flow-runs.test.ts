@@ -1459,6 +1459,41 @@ describe('lo que no se puede lanzar', () => {
     });
     expect(stepOf(detail, 'despues')).toMatchObject({ status: 'failed', runId: null });
   });
+
+  it('un paso cuyo agente usa MCP en un proyecto sin ese host falla con el host que falta, y el flujo termina', async () => {
+    const secret = await admin.request({
+      method: 'POST',
+      url: '/api/secrets',
+      payload: { name: `token-mcp-${(counter += 1)}`, value: 'valor-del-token' },
+    });
+    const secretId = secret.json<{ secret: { id: string } }>().secret.id;
+    const name = `con-mcp-${(counter += 1)}`;
+    const created = await admin.request({
+      method: 'POST',
+      url: '/api/agents',
+      payload: {
+        name,
+        ...agentPayload(name),
+        mcpServers: [
+          {
+            name: 'figma',
+            type: 'http',
+            url: 'https://mcp.sin-permiso.example.com/mcp',
+            headers: [{ name: 'Authorization', secretId, prefix: 'Bearer ' }],
+          },
+        ],
+      },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const id = await launch({ steps: [{ key: 'unico', type: 'agent', config: { agent: name } }] });
+    await advance();
+
+    const detail = await detailOf(id);
+    expect(detail.flowRun.status).toBe('failed');
+    expect(detail.flowRun.error).toContain('mcp.sin-permiso.example.com (figma)');
+    expect(detail.flowRun.error).not.toContain('valor-del-token');
+    expect(stepOf(detail, 'unico')).toMatchObject({ status: 'failed', runId: null });
+  });
 });
 
 describe('vista previa de un paso', () => {

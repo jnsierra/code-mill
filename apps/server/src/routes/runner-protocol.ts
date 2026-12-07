@@ -47,6 +47,7 @@ export function registerRunnerProtocolRoutes(
   app: FastifyInstance,
   db: Db,
   artifacts: ArtifactStore,
+  secretsKey: Buffer,
 ): void {
   const access = { config: { access: 'runner' as const } };
 
@@ -66,7 +67,7 @@ export function registerRunnerProtocolRoutes(
     // La capacidad vigente es la que el runner declaró al registrarse. El cuerpo dice qué tipos
     // tiene libres; sin él, un runner anterior a la fase 20, solo ejecuciones de agente.
     const body = runnerClaimRequestSchema.parse(request.body ?? {});
-    return { job: await claimRun(db, requireRunner(request), body.kinds) };
+    return { job: await claimRun(db, requireRunner(request), body.kinds, { secretsKey }) };
   });
 
   app.post('/api/runner/runs/:id/started', access, async (request) => {

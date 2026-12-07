@@ -56,6 +56,79 @@ describe('adaptador de Claude', () => {
     expect(command.indexOf('--strict-mcp-config')).toBeLessThan(command.indexOf('--'));
   });
 
+  describe('servidores MCP del agente', () => {
+    const server = {
+      name: 'figma',
+      type: 'http' as const,
+      url: 'https://mcp.example.com/mcp',
+      headers: [{ name: 'Authorization', value: 'Bearer s3cr3t-token' }],
+      blockedTools: ['delete-file'],
+    };
+    const input = { prompt: 'hola', model: 'default', maxTurns: 5, disallowedTools: ['WebFetch'] };
+
+    it('pasa el archivo con --mcp-config=, mantiene --strict-mcp-config y bloquea las herramientas', () => {
+      const command = claudeAdapter.buildCommand({
+        ...input,
+        mcp: { configPath: '/home/agent/.code-mill/mcp/mcp.json', servers: [server] },
+      });
+      expect(command).toContain('--strict-mcp-config');
+      expect(command).toContain('--mcp-config=/home/agent/.code-mill/mcp/mcp.json');
+      expect(command).toContain('--disallowedTools=WebFetch,mcp__figma__delete-file');
+      const dashDash = command.indexOf('--');
+      expect(command.indexOf('--mcp-config=/home/agent/.code-mill/mcp/mcp.json')).toBeLessThan(
+        dashDash,
+      );
+      // El valor del secreto nunca está en la línea de comandos.
+      expect(command.join(' ')).not.toContain('s3cr3t-token');
+    });
+
+    it('sin servidores el comando es el de siempre', () => {
+      const plain = claudeAdapter.buildCommand(input);
+      expect(
+        claudeAdapter.buildCommand({
+          ...input,
+          mcp: { configPath: '/home/agent/.code-mill/mcp/mcp.json', servers: [] },
+        }),
+      ).toEqual(plain);
+      expect(plain).not.toContain('--mcp-config');
+    });
+
+    it('escribe la configuración con los encabezados resueltos', () => {
+      const config = JSON.parse(claudeAdapter.mcpConfig([server]) ?? '') as unknown;
+      expect(config).toEqual({
+        mcpServers: {
+          figma: {
+            type: 'http',
+            url: 'https://mcp.example.com/mcp',
+            headers: { Authorization: 'Bearer s3cr3t-token' },
+          },
+        },
+      });
+    });
+
+    it('rechaza una ruta o una herramienta que pueda leerse como opción', () => {
+      expect(() =>
+        claudeAdapter.buildCommand({
+          ...input,
+          mcp: { configPath: '/tmp/a b/mcp.json', servers: [server] },
+        }),
+      ).toThrow(/ruta/);
+      expect(() =>
+        claudeAdapter.buildCommand({
+          ...input,
+          mcp: {
+            configPath: '/home/agent/.code-mill/mcp/mcp.json',
+            servers: [{ ...server, blockedTools: ['x,--dangerous'] }],
+          },
+        }),
+      ).toThrow(/MCP/);
+    });
+
+    it('Codex no admite MCP en esta versión', () => {
+      expect(codexAdapter.mcpConfig([server])).toBeNull();
+    });
+  });
+
   it('bloquea las herramientas pedidas en un solo argumento, antes de "--"', () => {
     const prompt = 'hola';
     const command = claudeAdapter.buildCommand({

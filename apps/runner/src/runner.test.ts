@@ -56,6 +56,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     maxDurationSeconds: 60,
     maxTurns: 10,
     disallowedTools: [],
+    mcpServers: [],
     structuredOutput: false,
     bundle: false,
     evidence: false,
@@ -401,6 +402,80 @@ describe('un trabajo', () => {
     await runJob(makeJob({ disallowedTools: ['WebSearch', 'CronCreate'] }), env(driver)).done;
     expect(seen).toContain('--disallowedTools=WebSearch,CronCreate');
     expect(seen.at(-1)).toContain('<pedido>');
+  });
+
+  describe('servidores MCP', () => {
+    const mcpServers = [
+      {
+        name: 'figma',
+        type: 'http' as const,
+        url: 'https://mcp.example.com/mcp',
+        headers: [{ name: 'Authorization', value: 'Bearer s3cr3t-token' }],
+        blockedTools: ['delete-file'],
+      },
+    ];
+
+    it('escribe la configuración en un archivo del sandbox y el valor del secreto no sale de él', async () => {
+      let seen: readonly string[] = [];
+      const driver = new FakeSandboxDriver({
+        rootDir: sandboxRoot,
+        script: ({ argv }) => {
+          seen = argv;
+          return Promise.resolve(0);
+        },
+      });
+      const job = makeJob({ mcpServers });
+      await runJob(job, env(driver)).done;
+
+      expect(seen).toContain('--strict-mcp-config');
+      expect(seen).toContain('--mcp-config=/home/agent/.code-mill/mcp/mcp.json');
+      expect(seen).toContain('--disallowedTools=mcp__figma__delete-file');
+      expect(seen.join(' ')).not.toContain('s3cr3t-token');
+      // La copia conserva el dueño del host: el archivo 0600 se le entrega al agente, y antes de
+      // que arranque el motor.
+      const copied = driver.calls.indexOf(`copyIn ${job.sandboxName} /home/agent/.code-mill/mcp`);
+      const owned = driver.calls.indexOf(
+        `giveToAgent ${job.sandboxName} /home/agent/.code-mill/mcp`,
+      );
+      expect(copied).toBeGreaterThanOrEqual(0);
+      expect(owned).toBe(copied + 1);
+
+      const file = join(sandboxRoot, job.sandboxName, 'home/agent/.code-mill/mcp/mcp.json');
+      expect(await readFile(file, 'utf8')).toContain('Bearer s3cr3t-token');
+      // Ni un evento ni lo que quedó en el host llevan el valor.
+      expect(JSON.stringify(controlPlane.events.get(job.runId) ?? [])).not.toContain(
+        's3cr3t-token',
+      );
+      expect(JSON.stringify(controlPlane.events.get(job.runId) ?? [])).toContain(
+        'mcp: figma (http)',
+      );
+      expect(await readdir(workDir)).toEqual([]);
+    });
+
+    it('sin servidores no escribe nada ni agrega opciones', async () => {
+      let seen: readonly string[] = [];
+      const driver = new FakeSandboxDriver({
+        script: ({ argv }) => {
+          seen = argv;
+          return Promise.resolve(0);
+        },
+      });
+      const job = makeJob();
+      await runJob(job, env(driver)).done;
+      expect(seen.some((arg) => arg.startsWith('--mcp-config'))).toBe(false);
+      expect(driver.calls.some((call) => call.includes('.code-mill'))).toBe(false);
+    });
+
+    it('con un motor que no admite MCP falla antes de arrancarlo y elimina el sandbox', async () => {
+      const driver = new FakeSandboxDriver({ script: quickScript });
+      const job = makeJob({ engine: 'codex', model: 'default', mcpServers });
+      await runJob(job, env(driver)).done;
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('failed');
+      expect(driver.calls.some((call) => call.startsWith(`exec ${job.sandboxName} codex`))).toBe(
+        false,
+      );
+      expect(await driver.list()).toEqual([]);
+    });
   });
 
   it('fija el autor de los commits del proyecto antes de arrancar el motor', async () => {
