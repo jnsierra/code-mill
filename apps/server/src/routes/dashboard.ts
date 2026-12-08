@@ -19,7 +19,11 @@ const { runs, settings } = schema;
 
 async function panelSettings(db: DbOrTx): Promise<PanelSettings> {
   const current = await readSettings(db);
-  return { maxConcurrentRuns: current.max_concurrent_runs, paused: current.paused };
+  return {
+    maxConcurrentRuns: current.max_concurrent_runs,
+    paused: current.paused,
+    slackProgressSeconds: current.slack_progress_seconds,
+  };
 }
 
 /** Tablero (todos los roles) y ajustes globales (solo `admin`). */
@@ -78,6 +82,9 @@ export function registerDashboardRoutes(app: FastifyInstance, db: Db): void {
       changes.push(['max_concurrent_runs', body.maxConcurrentRuns]);
     }
     if (body.paused !== undefined) changes.push(['paused', body.paused]);
+    if (body.slackProgressSeconds !== undefined) {
+      changes.push(['slack_progress_seconds', body.slackProgressSeconds]);
+    }
 
     return db.transaction(async (tx) => {
       // En orden fijo de clave, para que dos cambios simultáneos no se bloqueen entre sí.

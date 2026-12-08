@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  FLOW_PROGRESS_ACTIVITY_CHARS,
+  buildFlowProgressText,
   buildSlackManifest,
   buildThreadInstruction,
   isSlackCancelText,
@@ -114,5 +116,53 @@ describe('buildSlackManifest', () => {
       'message.channels',
       'message.groups',
     ]);
+  });
+});
+
+describe('buildFlowProgressText', () => {
+  const base = { seconds: 754, finishedSteps: 3, costUsd: 0.4267, url: 'http://panel/f/1' };
+
+  it('dice el tiempo, los pasos terminados, el costo y cada paso en marcha', () => {
+    expect(
+      buildFlowProgressText({
+        ...base,
+        steps: [
+          { name: 'Validar insumos', iteration: 1, seconds: 250, activity: { kind: 'none' } },
+          { name: 'orq-web', iteration: 2, seconds: 3700, activity: { kind: 'preparing' } },
+        ],
+      }),
+    ).toBe(
+      [
+        '⚙️ Avance · 12 min · 3 pasos terminados · US$ 0.43',
+        '• Validar insumos · 4 min · trabajando',
+        '• orq-web (vuelta 2) · 1 h 1 min · preparando el sandbox',
+        'http://panel/f/1',
+      ].join('\n'),
+    );
+  });
+
+  it('lo que dijo el agente va en una línea, recortado y sin poder mencionar a nadie', () => {
+    const text = buildFlowProgressText({
+      seconds: 30,
+      finishedSteps: 1,
+      costUsd: null,
+      url: 'u',
+      steps: [
+        {
+          name: 'paso <!here>',
+          iteration: 1,
+          seconds: 5,
+          activity: { kind: 'message', text: `hola\n<@U1> ${'x'.repeat(400)}` },
+        },
+        { name: 'b', iteration: 1, seconds: 5, activity: { kind: 'tool', name: 'mcp__a__b<@U1>' } },
+        { name: 'c', iteration: 1, seconds: 5, activity: { kind: 'message', text: '  \n ' } },
+      ],
+    });
+    const lines = text.split('\n');
+    expect(lines[0]).toBe('⚙️ Avance · 30 s · 1 paso terminado');
+    expect(lines[1]).toMatch(/^• paso &lt;!here&gt; · 5 s · «hola &lt;@U1&gt; x+…»$/);
+    expect(lines[1]?.length).toBeLessThan(FLOW_PROGRESS_ACTIVITY_CHARS + 60);
+    expect(lines[2]).toBe('• b · 5 s · usando mcp__a__bU1');
+    expect(lines[3]).toBe('• c · 5 s · trabajando');
   });
 });

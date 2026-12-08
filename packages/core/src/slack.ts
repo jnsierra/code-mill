@@ -158,3 +158,90 @@ export function buildSlackManifest(agentName: string): Record<string, unknown> {
     },
   };
 }
+
+// ---------- Informe de avance de un flujo ----------
+
+/** Lo último que hizo la ejecución de un paso, tal como quedó en sus eventos. */
+export type FlowProgressActivity =
+  | { kind: 'queued' }
+  | { kind: 'preparing' }
+  | { kind: 'message'; text: string }
+  | { kind: 'tool'; name: string }
+  | { kind: 'none' };
+
+export interface FlowProgressStep {
+  /** Nombre del paso en la definición, o su clave si no tiene. */
+  name: string;
+  /** Vuelta del paso: más de 1 cuando una Revisión lo devolvió. */
+  iteration: number;
+  /** Segundos desde que el paso arrancó. */
+  seconds: number;
+  activity: FlowProgressActivity;
+}
+
+export interface FlowProgress {
+  /** Segundos desde que se lanzó el flujo. */
+  seconds: number;
+  /** Pasos ya terminados bien. */
+  finishedSteps: number;
+  costUsd: number | null;
+  /** Pasos en marcha que corre un runner. */
+  steps: readonly FlowProgressStep[];
+  url: string;
+}
+
+/** Lo máximo que se cita de lo último que dijo el agente. */
+export const FLOW_PROGRESS_ACTIVITY_CHARS = 280;
+
+export function formatSlackDuration(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `${String(total)} s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) return `${String(minutes)} min`;
+  return `${String(Math.floor(minutes / 60))} h ${String(minutes % 60)} min`;
+}
+
+function activityText(activity: FlowProgressActivity): string {
+  switch (activity.kind) {
+    case 'queued':
+      return 'en cola, esperando un runner';
+    case 'preparing':
+      return 'preparando el sandbox';
+    case 'message': {
+      // Lo dijo un agente: es un dato. Una sola línea, recortada y sin poder mencionar a nadie.
+      const line = activity.text.replace(/\s+/g, ' ').trim();
+      if (line === '') return 'trabajando';
+      const cut =
+        line.length > FLOW_PROGRESS_ACTIVITY_CHARS
+          ? `${line.slice(0, FLOW_PROGRESS_ACTIVITY_CHARS)}…`
+          : line;
+      return `«${escapeSlackText(cut)}»`;
+    }
+    case 'tool': {
+      const name = activity.name.replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 60);
+      return name === '' ? 'trabajando' : `usando ${name}`;
+    }
+    case 'none':
+      return 'trabajando';
+  }
+}
+
+/**
+ * Informe de avance de un flujo en marcha, para su hilo. Lo arma el plano de control con lo que
+ * ya está en la base; lo que venga de un agente (su último mensaje) va citado y escapado.
+ */
+export function buildFlowProgressText(progress: FlowProgress): string {
+  const facts = [
+    'Avance',
+    formatSlackDuration(progress.seconds),
+    progress.finishedSteps === 1
+      ? '1 paso terminado'
+      : `${String(progress.finishedSteps)} pasos terminados`,
+    progress.costUsd === null ? '' : `US$ ${progress.costUsd.toFixed(2)}`,
+  ].filter((fact) => fact !== '');
+  const lines = progress.steps.map((step) => {
+    const round = step.iteration > 1 ? ` (vuelta ${String(step.iteration)})` : '';
+    return `• ${escapeSlackText(step.name)}${round} · ${formatSlackDuration(step.seconds)} · ${activityText(step.activity)}`;
+  });
+  return [`${SLACK_STATUS_PREFIX} ${facts.join(' · ')}`, ...lines, progress.url].join('\n');
+}

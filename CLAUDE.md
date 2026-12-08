@@ -208,7 +208,7 @@ Los motores arrancan sin servidores MCP salvo los que declara el agente (`--stri
 
 Lo único del host que se monta en un sandbox es la carpeta de evidencias del proyecto (`RUNNER_EVIDENCE_DIR/<proyecto>`), de solo lectura, en `/home/agent/evidencias` (`SANDBOX_EVIDENCE_DIR`), y solo si el paso Agente tiene `config.evidence`: `SandboxSpec.readOnlyMounts`, que `SbxDriver` pasa como `HOST:DESTINO:ro`. El trabajo lleva un booleano, nunca una ruta; nunca montes la raíz ni algo escribible.
 
-La imagen del sandbox no trae Node ni Java. Lo que un agente necesite instalar lo instala cada ejecución, desde una skill (`seeds/skills/preparar-node`) y con los hosts que el proyecto tenga en su lista de red.
+La imagen del sandbox no trae Node ni Java. Lo que un agente necesite instalar lo instala cada ejecución, desde una skill (`seeds/skills/preparar-node`, `seeds/skills/preparar-java`) y con los hosts que el proyecto tenga en su lista de red.
 
 `pnpm test:sbx` no corre con `pnpm test`: crea sandboxes y usa las credenciales de los motores del host. Después de tocar el driver, los adaptadores o `job.ts`, córrela y comprueba con `sbx ls` que no quede ningún sandbox `cm-`. El runner compilado (`apps/runner/dist`) no se actualiza solo: `pnpm build` antes de probarlo con `node`.
 
@@ -267,6 +267,15 @@ Una Entrega de archivos es la única Entrega que espera: con hilo queda en `runn
 
 Con `RUNNER_DRIVER=fake` el motor simulado deja una `salida.json` de ejemplo (el primer valor de cada enumerado), así que un flujo se puede recorrer en el panel sin gastar tokens.
 
+### Flujo de desarrollo desde Jira
+
+El flujo `desarrollo-jira` (diseño, fases y lo medido en `docs/fases/flujo-desarrollo-jira.md`; su definición exportada, en `docs/fases/flujo-desarrollo-jira/flujo.json`) es un dato, no código: valida el caso y los insumos, lleva la traza en Jira, programa por sistema (Backend, Web, Móvil, en ese orden fijo) y entrega el branch. Lo que no se ve en la definición y hay que respetar al tocarlo:
+
+- Un paso Agente no tiene texto propio: qué le toca a cada paso lo dicen sus `inputs` (qué campos de qué salida recibe) y su esquema de salida. Por eso hay un agente por comportamiento (`dev-jira-iniciar` inicia "la subtarea que recibe") y los pasos de un sistema reciben solo `plan_<sistema>`.
+- Solo los agentes `dev-jira-*` llevan el MCP de Atlassian con escritura, y escriben a través de `jira-gestor`, el agente del proyecto (el servidor se llama `atlassian` por eso). Quienes programan (`padre-orquestador-*`, `dev-directo`) y quien revisa (`revisor-codex`) no llevan Jira.
+- Programa Claude y revisa Codex. Los padres empiezan por `/…-orquestador MODO AUTÓNOMO`; un padre por skill.
+- Los agentes con MCP o APIs (`dev-caso`, `dev-insumos`, `dev-jira-*`) no están en `seeds/` porque citan secretos por id: sus roles están en `docs/fases/flujo-desarrollo-jira/agentes/`. Los demás, y las skills (`validar-desarrollo`, `traza-jira`, `preparar-java`), sí.
+
 ## Grabación
 
 Un paso Grabación es una ejecución `runs.kind = 'recording'`, sin agente (`agent_id` nulo), con su prueba en `runs.recording_test`; la crea `createRecordingRun` (`runs/service.ts`), nunca `createRun`. Solo la toma un runner que declaró `recordingCapacity` y la pide en `kinds` al reclamar; no cuenta para el tope de sandboxes. Mientras todo lo vivo de un flujo son grabaciones en cola, el flujo está en `waiting_emulator`.
@@ -312,6 +321,8 @@ En un hilo pueden trabajar varios agentes a la vez: cada listener decide mirando
 El final se publica por sondeo de `runs.slack_reported_at`, no por un aviso del servicio de ejecuciones. Los enlaces usan `PANEL_URL`.
 
 Si el agente mencionado tiene flujo (`agents.flow_id`), `handler.ts` llama a `createFlowRun` en vez de `createRun`, y el hilo queda en `flow_runs` (columnas de Slack e índice único de un flujo activo por canal, hilo y agente de cara). Las ejecuciones de los pasos heredan `origin: 'slack'` pero no llevan hilo. De un flujo, `notifier.ts` publica por sondeo tres cosas, en este orden (`reportToSlack`): las entregas y los pasos fallidos (`flow_run_steps.slack_reported_at`) y, cuando ya salieron, el final (`flow_runs.slack_reported_at`). Al tocar el manejador, comprueba los dos caminos: agente con flujo y sin flujo.
+
+Informe de avance: mientras un flujo nacido en Slack está `running` con algún paso en manos de un runner, `reportFlowProgress` (`notifier.ts`) deja en el hilo un mensaje cada `slack_progress_seconds` (ajuste de la pantalla Ajustes; 300 por defecto, 0 lo apaga), marcando `flow_runs.slack_progress_at` antes de publicar. El texto lo arma `buildFlowProgressText` (`core/src/slack.ts`) solo con lo que hay en la base; lo último que dijo el agente va en una línea, recortado y por `escapeSlackText`. No pongas un LLM a redactarlo ni lo publiques mientras el flujo espera a una persona. Empieza por `SLACK_STATUS_PREFIX`, así que no entra en la conversación de un hilo que se retoma.
 
 Quien responde una pregunta queda con su identificador y, si Slack lo da (`SlackApi.userName`, scope `users:read`), con su nombre; si no, la respuesta vale igual. Cuando el mensaje de archivos no se ve en el hilo a tiempo, `finishFileDelivery` deja un evento `warning` en la bitácora del flujo.
 

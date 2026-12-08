@@ -349,28 +349,34 @@ describe('ajustes', () => {
     expect(denied.statusCode).toBe(403);
 
     const initial = await admin.request({ method: 'GET', url: '/api/settings' });
-    expect(initial.json()).toEqual({ settings: { maxConcurrentRuns: 4, paused: false } });
+    expect(initial.json()).toEqual({
+      settings: { maxConcurrentRuns: 4, paused: false, slackProgressSeconds: 300 },
+    });
 
     const changed = await admin.request({
       method: 'PATCH',
       url: '/api/settings',
       payload: { maxConcurrentRuns: 2, paused: true },
     });
-    expect(changed.json()).toEqual({ settings: { maxConcurrentRuns: 2, paused: true } });
+    expect(changed.json()).toEqual({
+      settings: { maxConcurrentRuns: 2, paused: true, slackProgressSeconds: 300 },
+    });
     const partial = await admin.request({
       method: 'PATCH',
       url: '/api/settings',
       payload: { paused: false },
     });
-    expect(partial.json()).toEqual({ settings: { maxConcurrentRuns: 2, paused: false } });
+    expect(partial.json()).toEqual({
+      settings: { maxConcurrentRuns: 2, paused: false, slackProgressSeconds: 300 },
+    });
 
     const audits = await ctx.database.db
       .select()
       .from(auditLog)
       .where(eq(auditLog.action, 'settings.update'));
     expect(audits.at(-2)?.details).toEqual({
-      before: { maxConcurrentRuns: 4, paused: false },
-      after: { maxConcurrentRuns: 2, paused: true },
+      before: { maxConcurrentRuns: 4, paused: false, slackProgressSeconds: 300 },
+      after: { maxConcurrentRuns: 2, paused: true, slackProgressSeconds: 300 },
     });
   });
 
@@ -378,6 +384,8 @@ describe('ajustes', () => {
     ['cero', { maxConcurrentRuns: 0 }],
     ['demasiado', { maxConcurrentRuns: 33 }],
     ['decimal', { maxConcurrentRuns: 1.5 }],
+    ['informe demasiado seguido', { slackProgressSeconds: 30 }],
+    ['informe demasiado espaciado', { slackProgressSeconds: 3601 }],
     ['texto', { paused: 'sí' }],
     ['vacío', {}],
   ])('rechaza un valor inválido: %s', async (_label, payload) => {

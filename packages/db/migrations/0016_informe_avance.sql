@@ -1,0 +1,1 @@
+ALTER TABLE "flow_runs" ADD COLUMN "slack_progress_at" timestamp with time zone;

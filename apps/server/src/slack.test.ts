@@ -26,6 +26,7 @@ import {
   reportFileDeliveries,
   reportFinishedFlowRuns,
   reportFinishedRuns,
+  reportFlowProgress,
   reportFlowSteps,
   reportOpenQuestions,
   reportToSlack,
@@ -1152,6 +1153,157 @@ describe('flujos desde Slack', () => {
     // Ninguna entrega llegó a correr.
     const rows = await ctx.database.db.select().from(flowRunSteps);
     expect(rows.map((row) => row.stepKey)).toEqual(['clasificar']);
+  });
+
+  describe('informe de avance', () => {
+    /** Hace pasar el tiempo: el flujo y sus pasos nacieron hace `minutes` minutos. */
+    async function age(flowRunId: string, minutes: number): Promise<void> {
+      const past = new Date(Date.now() - minutes * 60_000);
+      await ctx.database.db
+        .update(flowRuns)
+        .set({ createdAt: past })
+        .where(eq(flowRuns.id, flowRunId));
+      await ctx.database.db
+        .update(flowRunSteps)
+        .set({ createdAt: past })
+        .where(eq(flowRunSteps.flowRunId, flowRunId));
+    }
+
+    /** Un runner toma la ejecución en cola, la arranca y deja eventos, sin terminarla. */
+    async function startRun(
+      events: { type: string; payload: Record<string, unknown> }[],
+    ): Promise<{ finish: () => Promise<void> }> {
+      const [queued] = await ctx.database.db.select().from(runs).where(eq(runs.status, 'queued'));
+      const runId = queued?.id ?? '';
+      const created = await admin.request({
+        method: 'POST',
+        url: '/api/runners',
+        payload: { name: `r-${randomBytes(4).toString('hex')}` },
+      });
+      const { token } = created.json<{ token: string }>();
+      const call = async (path: string, payload: object = {}) => {
+        const response = await ctx.app.inject({
+          method: 'POST',
+          url: `/api/runner/${path}`,
+          headers: { authorization: `Bearer ${token}` },
+          payload,
+        });
+        expect(response.statusCode, `${path}: ${response.body}`).toBeLessThan(300);
+      };
+      await call('register', { driver: 'fake', capacity: 1 });
+      await call('claim');
+      await call(`runs/${runId}/started`);
+      await call(`runs/${runId}/events`, { firstIndex: 0, events });
+      return {
+        finish: async () => {
+          await call(`runs/${runId}/finish`, { status: 'succeeded' });
+          await advanceFlowRuns(ctx.database.db);
+        },
+      };
+    }
+
+    const setInterval = async (slackProgressSeconds: number) => {
+      const response = await admin.request({
+        method: 'PATCH',
+        url: '/api/settings',
+        payload: { slackProgressSeconds },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+    };
+
+    it('un flujo recién lanzado no informa; pasado el intervalo dice qué paso corre y que está en cola', async () => {
+      await assignFlow(agentId, oneStep);
+      const flowRunId = await mentionFlow();
+      slack.posts = [];
+
+      expect(await reportFlowProgress(notifier())).toBe(0);
+      await age(flowRunId, 6);
+      expect(await reportFlowProgress(notifier())).toBe(1);
+      expect(slack.posts).toEqual([
+        {
+          channel: CHANNEL,
+          threadTs: THREAD,
+          text: `⚙️ Avance · 6 min · 0 pasos terminados\n• responder · 6 min · en cola, esperando un runner\n${PANEL}/ejecuciones/flujos/${flowRunId}`,
+        },
+      ]);
+
+      // Hasta que pase otro intervalo no vuelve a informar.
+      await reportToSlack(notifier());
+      expect(slack.posts).toHaveLength(1);
+    });
+
+    it('cita lo último que dijo el agente como dato y vuelve a informar tras otro intervalo', async () => {
+      await assignFlow(agentId, oneStep);
+      const flowRunId = await mentionFlow();
+      slack.posts = [];
+      const run = await startRun([
+        { type: 'tool_use', payload: { id: 't1', name: 'Bash', input: {} } },
+        { type: 'message', payload: { text: 'Leo el repo\ny aviso a <!channel> & <@U0OTRA>' } },
+      ]);
+      await age(flowRunId, 7);
+
+      expect(await reportFlowProgress(notifier())).toBe(1);
+      expect(slack.posts[0]?.text).toBe(
+        `⚙️ Avance · 7 min · 0 pasos terminados\n• responder · 7 min · «Leo el repo y aviso a &lt;!channel&gt; &amp; &lt;@U0OTRA&gt;»\n${PANEL}/ejecuciones/flujos/${flowRunId}`,
+      );
+
+      // Sin tokens no informa ni gasta el turno; con tokens y otro intervalo cumplido, sí.
+      await ctx.database.db
+        .update(flowRuns)
+        .set({ slackProgressAt: new Date(Date.now() - 6 * 60_000) })
+        .where(eq(flowRuns.id, flowRunId));
+      expect(await reportFlowProgress(notifier(null))).toBe(0);
+      expect(await reportFlowProgress(notifier())).toBe(1);
+      expect(slack.posts).toHaveLength(2);
+
+      // Terminado el flujo ya no hay informes: solo el final.
+      await run.finish();
+      await ctx.database.db
+        .update(flowRuns)
+        .set({ slackProgressAt: new Date(Date.now() - 6 * 60_000) })
+        .where(eq(flowRuns.id, flowRunId));
+      expect(await reportFlowProgress(notifier())).toBe(0);
+      await reportToSlack(notifier());
+      expect(slack.posts).toHaveLength(3);
+      expect(slack.posts[2]?.text).toMatch(/^⚙️ Flujo terminado/);
+    });
+
+    it('con el ajuste en 0 no informa, y el intervalo es el del ajuste', async () => {
+      await assignFlow(agentId, oneStep);
+      const flowRunId = await mentionFlow();
+      slack.posts = [];
+      await age(flowRunId, 2);
+      try {
+        expect(await reportFlowProgress(notifier())).toBe(0);
+        await setInterval(60);
+        expect(await reportFlowProgress(notifier())).toBe(1);
+        await ctx.database.db
+          .update(flowRuns)
+          .set({ slackProgressAt: null })
+          .where(eq(flowRuns.id, flowRunId));
+        await setInterval(0);
+        expect(await reportFlowProgress(notifier())).toBe(0);
+      } finally {
+        await setInterval(300);
+      }
+      expect(slack.posts).toHaveLength(1);
+    });
+
+    it('un flujo lanzado desde el panel no informa', async () => {
+      const flowId = await assignFlow(agentId, oneStep);
+      expect(flowId).not.toBe('');
+      const launched = await admin.request({
+        method: 'POST',
+        url: '/api/flow-runs',
+        payload: { agentId, projectId, instruction: 'desde el panel' },
+      });
+      expect(launched.statusCode, launched.body).toBe(201);
+      const flowRunId = launched.json<{ flowRun: { id: string } }>().flowRun.id;
+      slack.posts = [];
+      await age(flowRunId, 30);
+      expect(await reportFlowProgress(notifier())).toBe(0);
+      expect(slack.posts).toEqual([]);
+    });
   });
 
   it('un flujo que supera su tiempo lo dice en el final', async () => {

@@ -1,0 +1,9 @@
+{
+  "name": "dev-directo",
+  "description": "Flujo de desarrollo: programa sin orquestadores la parte de un sistema clasificada como fácil.",
+  "engine": "claude",
+  "model": "sonnet",
+  "maxDurationSeconds": 3600,
+  "maxTurns": 150,
+  "skills": ["preparar-node", "preparar-java"]
+}

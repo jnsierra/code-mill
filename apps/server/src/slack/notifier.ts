@@ -2,17 +2,21 @@ import {
   SLACK_STATUS_PREFIX,
   TERMINAL_FLOW_RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
+  buildFlowProgressText,
   escapeSlackText,
   fileDeliverySchema,
   questionStepInputSchema,
+  type FlowProgressActivity,
+  type FlowProgressStep,
   type FlowRun,
   type Run,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or } from 'drizzle-orm';
 import { access } from 'node:fs/promises';
 import { finishFileDelivery, stepFailure } from '../flows/service.js';
 import type { ArtifactStore } from '../runs/artifacts.js';
+import { readSettings } from '../runs/service.js';
 import { SlackRejectedError, type SlackApi } from './api.js';
 import type { FilesInThread } from './upload-wait.js';
 import { flowRunUrl, runUrl } from './handler.js';
@@ -22,7 +26,7 @@ import {
   updateClosedQuestionMessage,
 } from './questions.js';
 
-const { flowRunSteps, flowRuns, runArtifacts, runEvents, runs } = schema;
+const { flowRunSteps, flowRuns, flowVersions, runArtifacts, runEvents, runs } = schema;
 
 /** Pasado este tiempo desde que terminó, ya no se intenta publicar el final. */
 const REPORT_WINDOW_MS = 60 * 60 * 1000;
@@ -489,6 +493,125 @@ export async function reportFileDeliveries(context: NotifierContext): Promise<nu
   return reported;
 }
 
+// ---------- Informe de avance ----------
+
+/** Lo último que hizo una ejecución viva, leído de su estado y de sus eventos. */
+async function runActivity(context: NotifierContext, run: Run): Promise<FlowProgressActivity> {
+  if (run.status === 'queued') return { kind: 'queued' };
+  if (run.status === 'preparing') return { kind: 'preparing' };
+  const [last] = await context.db
+    .select({ type: runEvents.type, payload: runEvents.payload })
+    .from(runEvents)
+    .where(and(eq(runEvents.runId, run.id), inArray(runEvents.type, ['message', 'tool_use'])))
+    .orderBy(desc(runEvents.seq))
+    .limit(1);
+  if (!last) return { kind: 'none' };
+  if (last.type === 'message') {
+    const text = last.payload.text;
+    return typeof text === 'string' ? { kind: 'message', text } : { kind: 'none' };
+  }
+  const name = last.payload.name;
+  return typeof name === 'string' ? { kind: 'tool', name } : { kind: 'none' };
+}
+
+/** Nombre de cada paso en la versión del flujo que corre; sin nombre, queda la clave. */
+async function stepNames(context: NotifierContext, flowRun: FlowRun): Promise<Map<string, string>> {
+  const [version] = await context.db
+    .select({ definition: flowVersions.definition })
+    .from(flowVersions)
+    .where(eq(flowVersions.id, flowRun.flowVersionId));
+  const names = new Map<string, string>();
+  const steps = (version?.definition as { steps?: unknown } | undefined)?.steps;
+  if (!Array.isArray(steps)) return names;
+  for (const step of steps as { key?: unknown; name?: unknown }[]) {
+    if (typeof step.key !== 'string') continue;
+    if (typeof step.name === 'string' && step.name.trim() !== '') names.set(step.key, step.name);
+  }
+  return names;
+}
+
+/**
+ * Deja en el hilo de cada flujo en marcha nacido en Slack un informe de avance cuando ya pasó
+ * el intervalo del ajuste `slack_progress_seconds` desde el anterior (o desde que se lanzó): qué
+ * paso corre, cuánto lleva, cuántos terminaron, el costo y lo último que hizo el agente. No
+ * informa mientras el flujo espera a una persona, ni si lo único abierto no usa runner. Con el
+ * ajuste en 0 no publica nada. Devuelve cuántos publicó.
+ */
+export async function reportFlowProgress(context: NotifierContext): Promise<number> {
+  const { slack_progress_seconds: interval } = await readSettings(context.db);
+  if (interval <= 0) return 0;
+  const now = new Date();
+  const due = new Date(now.getTime() - interval * 1000);
+  const isDue = or(
+    and(isNull(flowRuns.slackProgressAt), lt(flowRuns.createdAt, due)),
+    lt(flowRuns.slackProgressAt, due),
+  );
+  const pending = await context.db
+    .select()
+    .from(flowRuns)
+    .where(and(isNotNull(flowRuns.slackThreadTs), eq(flowRuns.status, 'running'), isDue))
+    .orderBy(asc(flowRuns.createdAt))
+    .limit(10);
+
+  let reported = 0;
+  for (const flowRun of pending) {
+    if (flowRun.slackChannelId === null || flowRun.slackThreadTs === null) continue;
+    const rows = await context.db
+      .select({ step: flowRunSteps, run: runs })
+      .from(flowRunSteps)
+      .leftJoin(runs, eq(runs.id, flowRunSteps.runId))
+      .where(eq(flowRunSteps.flowRunId, flowRun.id))
+      .orderBy(asc(flowRunSteps.createdAt), asc(flowRunSteps.id));
+    const working = rows.filter(({ step, run }) => step.status === 'running' && run !== null);
+    if (working.length === 0) continue; // solo preguntas o entregas: no hay avance que contar
+    const api = await context.apiFor(flowRun.agentId);
+    if (!api) continue;
+    // Se marca antes de publicar: si dos pasadas coinciden, solo una informa.
+    const [claimed] = await context.db
+      .update(flowRuns)
+      .set({ slackProgressAt: now })
+      .where(and(eq(flowRuns.id, flowRun.id), eq(flowRuns.status, 'running'), isDue))
+      .returning({ id: flowRuns.id });
+    if (!claimed) continue;
+    try {
+      const names = await stepNames(context, flowRun);
+      const steps: FlowProgressStep[] = [];
+      for (const { step, run } of working) {
+        if (run === null) continue;
+        steps.push({
+          name: names.get(step.stepKey) ?? step.stepKey,
+          iteration: step.iteration,
+          seconds: (now.getTime() - step.createdAt.getTime()) / 1000,
+          activity: await runActivity(context, run),
+        });
+      }
+      await api.postMessage({
+        channel: flowRun.slackChannelId,
+        threadTs: flowRun.slackThreadTs,
+        text: buildFlowProgressText({
+          seconds: (now.getTime() - flowRun.createdAt.getTime()) / 1000,
+          finishedSteps: rows.filter(({ step }) => step.status === 'succeeded').length,
+          costUsd: flowRun.costUsd,
+          steps,
+          url: flowRunUrl(context.panelUrl, flowRun.id),
+        }),
+      });
+      reported += 1;
+    } catch (error) {
+      context.log.warn(
+        { err: error, flowRunId: flowRun.id },
+        'slack: no se pudo publicar el informe de avance',
+      );
+      // Se devuelve la marca anterior: la pasada siguiente lo intenta otra vez.
+      await context.db
+        .update(flowRuns)
+        .set({ slackProgressAt: flowRun.slackProgressAt })
+        .where(eq(flowRuns.id, flowRun.id));
+    }
+  }
+  return reported;
+}
+
 const FLOW_STATUS_TEXT: Partial<Record<FlowRun['status'], string>> = {
   succeeded: 'Flujo terminado',
   failed: 'Flujo fallido',
@@ -592,12 +715,13 @@ export async function reportFinishedFlowRuns(context: NotifierContext): Promise<
 
 /**
  * Una pasada completa: finales de ejecuciones sueltas, avisos de pasos, entregas de archivos,
- * preguntas abiertas y finales de flujos.
+ * preguntas abiertas, informes de avance y finales de flujos.
  */
 export async function reportToSlack(context: NotifierContext): Promise<void> {
   await reportFinishedRuns(context);
   await reportFlowSteps(context);
   await reportFileDeliveries(context);
   await reportOpenQuestions(context);
+  await reportFlowProgress(context);
   await reportFinishedFlowRuns(context);
 }

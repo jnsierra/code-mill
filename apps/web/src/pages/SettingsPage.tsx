@@ -1,5 +1,6 @@
 import {
   MAX_CONCURRENT_RUNS_LIMIT,
+  SLACK_PROGRESS_SECONDS_LIMITS,
   settingsResponseSchema,
   type PanelSettings,
   type UpdateSettingsRequest,
@@ -59,6 +60,12 @@ export function SettingsPage() {
               ? null
               : saveResultOf(update, 'Concurrencia guardada.')
           }
+          progressPending={update.isPending && changed?.slackProgressSeconds !== undefined}
+          progressResult={
+            changed?.slackProgressSeconds === undefined
+              ? null
+              : saveResultOf(update, 'Informe de avance guardado.')
+          }
         />
       )}
     </section>
@@ -72,9 +79,13 @@ export function SettingsForm(props: {
   pauseResult: SaveResult;
   concurrencyPending: boolean;
   concurrencyResult: SaveResult;
+  progressPending: boolean;
+  progressResult: SaveResult;
 }) {
   const { settings } = props;
   const [max, setMax] = useState(settings.maxConcurrentRuns);
+  // El ajuste va en segundos; el formulario, en minutos, que es como se piensa.
+  const [minutes, setMinutes] = useState(Math.round(settings.slackProgressSeconds / 60));
 
   return (
     <>
@@ -141,6 +152,45 @@ export function SettingsForm(props: {
             Guardar
           </button>
           <SaveStatus pending={props.concurrencyPending} result={props.concurrencyResult} />
+        </div>
+      </form>
+
+      <form
+        className="card stack"
+        aria-label="Informe de avance en Slack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          props.onSave({ slackProgressSeconds: minutes * 60 });
+        }}
+      >
+        <h2>Informe de avance en Slack</h2>
+        <label>
+          Minutos entre informes (0 para no informar)
+          <input
+            required
+            type="number"
+            min={0}
+            max={SLACK_PROGRESS_SECONDS_LIMITS.max / 60}
+            value={minutes}
+            onChange={(event) => {
+              setMinutes(Number(event.target.value));
+            }}
+          />
+        </label>
+        <p className="muted">
+          Mientras un flujo lanzado desde Slack tiene un paso en marcha, su hilo recibe cada tanto
+          un mensaje con el paso que corre, el tiempo, el costo y lo último que hizo el agente.
+          Mientras espera la respuesta de una persona no informa.
+        </p>
+        <div className="toolbar">
+          <button
+            type="submit"
+            className="button primary"
+            disabled={props.pending || minutes * 60 === settings.slackProgressSeconds}
+          >
+            Guardar
+          </button>
+          <SaveStatus pending={props.progressPending} result={props.progressResult} />
         </div>
       </form>
     </>

@@ -232,26 +232,38 @@ describe('el resultado de guardar sale junto a su botón', () => {
   it('ajustes de la fábrica: junto a «Guardar» y a la pausa', () => {
     const html = withClient(
       <SettingsForm
-        settings={{ maxConcurrentRuns: 3, paused: false }}
+        settings={{ maxConcurrentRuns: 3, paused: false, slackProgressSeconds: 300 }}
         pending={false}
         onSave={() => undefined}
         pauseResult={null}
         concurrencyPending={false}
         concurrencyResult={failed}
+        progressPending={false}
+        progressResult={null}
       />,
     );
     const form = element(html, '<form class="card stack" aria-label="Concurrencia">', 'form');
     expect(form).toMatch(/>Guardar<\/button>.*save-status error.*Ya existe/s);
     const paused = withClient(
       <SettingsForm
-        settings={{ maxConcurrentRuns: 3, paused: true }}
+        settings={{ maxConcurrentRuns: 3, paused: true, slackProgressSeconds: 300 }}
         pending={false}
         onSave={() => undefined}
         pauseResult={saved('Fábrica en pausa.')}
         concurrencyPending={false}
         concurrencyResult={null}
+        progressPending={false}
+        progressResult={saved('Informe de avance guardado.')}
       />,
     );
     expect(paused).toMatch(/Quitar la pausa<\/button>.*save-status saved.*Fábrica en pausa\./s);
+    const progress = element(
+      paused,
+      '<form class="card stack" aria-label="Informe de avance en Slack">',
+      'form',
+    );
+    expect(progress).toMatch(
+      />Guardar<\/button>.*save-status saved.*Informe de avance guardado\./s,
+    );
   });
 });

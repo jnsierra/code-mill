@@ -46,10 +46,14 @@ export const RUN_STREAM_END = 'end';
 
 export const MAX_CONCURRENT_RUNS_LIMIT = 32;
 
+/** Informe de avance en Slack: apagado (0) o entre un minuto y una hora. */
+export const SLACK_PROGRESS_SECONDS_LIMITS = { min: 60, max: 3600 } as const;
+
 export const settingsResponseSchema = z.object({
   settings: z.object({
     maxConcurrentRuns: z.number().int(),
     paused: z.boolean(),
+    slackProgressSeconds: z.number().int(),
   }),
 });
 export type PanelSettings = z.infer<typeof settingsResponseSchema>['settings'];
@@ -58,6 +62,13 @@ export const updateSettingsRequestSchema = z
   .object({
     maxConcurrentRuns: z.number().int().min(1).max(MAX_CONCURRENT_RUNS_LIMIT),
     paused: z.boolean(),
+    slackProgressSeconds: z
+      .number()
+      .int()
+      .max(SLACK_PROGRESS_SECONDS_LIMITS.max)
+      .refine((value) => value === 0 || value >= SLACK_PROGRESS_SECONDS_LIMITS.min, {
+        error: `Pon 0 para apagarlo o al menos ${String(SLACK_PROGRESS_SECONDS_LIMITS.min)} segundos`,
+      }),
   })
   .partial()
   .refine((value) => Object.keys(value).length > 0, { error: 'No hay nada que cambiar' });

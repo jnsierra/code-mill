@@ -85,3 +85,12 @@ Al vencer el token, se reemplaza el valor del secreto desde el mismo formulario.
 ### Sin probar y fuera de lo hecho
 
 Transporte `sse`; una herramienta con guion contra un servidor real; intentar llamar una herramienta bloqueada; `cannot_read` contra Atlassian real (solo simulado); diff de versiones y vista previa en pantalla; Codex con MCP (sin implementar).
+
+### Escritura en Jira (7 dic 2026, flujo de desarrollo)
+
+El [flujo de desarrollo](flujo-desarrollo-jira.md) necesita escribir en Jira (subtareas, estados, comentarios), así que la recomendación de "solo alcances de lectura" no vale para sus agentes de traza. Cómo queda acotado:
+
+- "Probar conexión" da hoy 26 herramientas. Las que escriben son `createJiraIssue`, `editJiraIssue`, `transitionJiraIssue`, `addOrEditJiraIssueComment`, `executeWrite` (operaciones genéricas, entre ellas subir adjuntos) y `executeDestructive`, más `createConfluenceContent`, `updateConfluenceContent` y `addGraphContext`.
+- Bloquear por nombre no basta: lo que acota de verdad son los alcances del token y en qué sandbox vive. Por eso solo los agentes `dev-jira-*` (pasos cortos, de solo lectura del repo) llevan el servidor con escritura, con `editJiraIssue`, `executeWrite`, `executeDestructive` y lo de Confluence bloqueados; quien lee el caso (`dev-caso`) lleva todas las de escritura bloqueadas; quienes programan y revisan no llevan el servidor.
+- El servidor se llama `atlassian` para que el agente `jira-gestor` del proyecto reciba sus herramientas (`mcp__atlassian__*`) y el hook del proyecto, que solo deja escribir a ese agente, se aplique. Probado: crear una subtarea, pasarla a "En curso", comentarla y pasarla a "Listo".
+- Pendiente del usuario: usar para `dev-caso` un segundo token solo de lectura. Hoy comparte el secreto `jira-mcp-token`, que escribe.

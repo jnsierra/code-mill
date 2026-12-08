@@ -1,0 +1,9 @@
+{
+  "name": "revisor-codex",
+  "description": "Flujo de desarrollo: revisa con Codex lo que programó un agente de Claude, acotado al sistema de su plan. No modifica nada.",
+  "engine": "codex",
+  "model": "default",
+  "maxDurationSeconds": 2400,
+  "maxTurns": 120,
+  "skills": ["preparar-node", "preparar-java"]
+}

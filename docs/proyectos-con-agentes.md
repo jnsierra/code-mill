@@ -52,6 +52,8 @@ Claude Code expande la skill y le pasa como argumentos todo lo que sigue: el res
 - Quien escribe el pedido no puede lanzar una skill así: el pedido nunca queda al comienzo del prompt. Qué skill se lanza lo decide el administrador que escribió el agente.
 - No uses esta forma con skills que publican o despliegan. En el proyecto de referencia están bloqueadas justamente las que suben a TestFlight o actualizan servicios en la nube; dentro del sandbox fallarían por falta de credenciales, pero no hay motivo para intentarlo.
 
+Hay tres en `seeds/agents/`: `padre-orquestador-web`, `padre-orquestador-movil` y `padre-orquestador-api`. Su primera línea lleva además la marca `MODO AUTÓNOMO`, que activa el apartado del mismo nombre en las skills del proyecto de referencia; el resto del rol repite esas reglas, así que también funcionan con una skill que no tenga ese apartado. Sirven sueltos o como paso de un flujo (ver [el flujo de desarrollo](fases/flujo-desarrollo-jira.md)): dentro de un flujo el encargo es el plan del sistema que traen las salidas de otros pasos, y si llegan observaciones de una Revisión corrigen sin volver a recorrer la skill.
+
 En la prueba, el mismo pedido recorrió las siete fases de la skill, con seis skills de spec-kit y cuatro agentes del proyecto, y dejó seis commits: 9 minutos y 1,50 USD.
 
 Los dos agentes están en `seeds/agents/` y se cargan en una base nueva. En una base que ya tiene datos, `pnpm db:seed` crea los que falten.
@@ -66,7 +68,7 @@ Los agentes y skills de un proyecto están escritos para una persona sentada del
 
 **Hay que hacer commit.** Los proyectos suelen decir «no hagas commits salvo que el usuario lo pida». El padre debe decir que este encargo lo pide, y que lo que quede sin commit se pierde.
 
-**No hay Jira ni Figma en el proyecto.** (Un agente del panel puede declarar sus propios servidores MCP remotos; los agentes y skills que trae el proyecto no.) Un agente del proyecto que declara herramientas MCP arranca sin ellas y lo dice («no tengo ninguna herramienta de Jira»); no falla ni inventa. El padre debe decir que no lance agentes para eso, que trabaje con lo que dicen el pedido y el repo, y que anote lo que quedó sin hacer fuera del repositorio.
+**Jira y Figma solo llegan por el agente del panel.** El repo no puede traer servidores MCP (`.mcp.json` se ignora), pero un agente del proyecto que declara herramientas `mcp__<servidor>__*` **sí las recibe** si el agente padre del panel declara un servidor MCP con ese mismo nombre: así trabaja `jira-gestor` del proyecto de referencia (`mcp__atlassian__*`) bajo un padre con el servidor `atlassian`, y el hook del proyecto que limita la escritura a ese agente corre. Sin ese servidor, el agente arranca sin herramientas y lo dice («no tengo ninguna herramienta de Jira»); no falla ni inventa. Los conectores de la cuenta de Claude (`mcp__claude_ai_*`, por ejemplo Figma) no existen nunca en el sandbox: el diseño se lee por API (`leer-figma`) y se pasa como archivos. Un padre sin MCP debe decir que no se lancen agentes para eso y que se anote lo que quedó sin hacer fuera del repositorio.
 
 Además:
 
@@ -78,6 +80,8 @@ Además:
 
 La imagen de los dos motores trae `git`, `bash`, `python3`, `jq`, `curl`, `rg`, `gh`, `make`, `tar`, `unzip` y `sudo` sin contraseña. **No trae Node, npm, yarn, pnpm, Java, Maven, Ruby ni compilador de C.** El usuario es `agent`; el repo queda en la misma ruta que tiene en el host del runner.
 
+**Java.** La skill `preparar-java` (`seeds/skills/preparar-java`) instala un JDK (Corretto) y Maven en la carpeta de usuario y deja `java`, `mvn` y `mvn25` en el `PATH`, con un sustituto de `/usr/libexec/java_home` para los proyectos que escriben sus comandos para macOS. Tarda unos 15 segundos.
+
 **Node.** La skill `preparar-node` (`seeds/skills/preparar-node`) lo instala en la carpeta de usuario y deja `node`, `npm`, `yarn` y `pnpm` en el `PATH`. Asígnala al agente padre. Tarda unos 5 segundos.
 
 **Red.** El proyecto necesita estos hosts en su lista de red:
@@ -88,6 +92,9 @@ La imagen de los dos motores trae `git`, `bash`, `python3`, `jq`, `curl`, `rg`, 
 | `repo.yarnpkg.com` | Que `corepack` baje la versión de Yarn que fija el proyecto |
 | `registry.yarnpkg.com` | Paquetes, con Yarn |
 | `registry.npmjs.org` | Paquetes, con npm o pnpm |
+| `corretto.aws` | Descargar el JDK |
+| `archive.apache.org` | Descargar Maven |
+| `repo.maven.apache.org` | Dependencias y plugins de Maven |
 
 Un host que falta responde 403. `sbx policy log <sandbox>` muestra qué se bloqueó mientras el sandbox existe.
 
@@ -109,7 +116,7 @@ Sandbox de 4 GB y 2 CPU, Mac de 32 GB. El proyecto es un monorepo con una web (R
 
 - Todo lo de la web cabe en 4 GB (máximo observado, 2 GB).
 - Las pruebas de la app móvil agotan los 4 GB y el proceso muere a los 6 minutos. Para trabajar en la app móvil, el runner necesita `RUNNER_SANDBOX_MEMORY=8g`, o el padre debe correr solo las pruebas de lo que tocó (`yarn test <ruta>`). La memoria es del runner, no del proyecto: subirla afecta a todos sus sandboxes.
-- Los servicios Java no se pueden compilar ni probar: no hay JDK ni Maven en la imagen. No se probó instalarlos.
+- Los servicios Java se compilan y prueban con la skill `preparar-java` (Corretto 25 y Maven 3.9.9 en 12 s; `mvn verify` de todo `services/`, 3.081 pruebas, en 2 min 23 s y 1,4 GB, dentro de los 4 GB). Hosts: `corretto.aws`, `archive.apache.org` y `repo.maven.apache.org`. Medido el 7 dic 2026.
 - iOS y Android no se compilan dentro del sandbox.
 - Nada de lo instalado sobrevive: cada ejecución parte de un sandbox nuevo y vuelve a instalar.
 

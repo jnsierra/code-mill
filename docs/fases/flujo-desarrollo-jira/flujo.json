@@ -1,0 +1,1200 @@
+{
+  "name": "desarrollo-jira",
+  "description": "Desarrolla un caso de Jira ya refinado: valida el caso y los insumos, lleva la traza en Jira, programa por sistema con revisión de Codex y entrega el branch.",
+  "definition": {
+    "steps": [
+      {
+        "key": "caso",
+        "name": "Leer el caso",
+        "type": "agent",
+        "next": ["caso-claro"],
+        "config": {
+          "agent": "dev-caso",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["clave", "titulo", "claro", "dudas", "resumen"],
+            "properties": {
+              "clave": {
+                "type": "string",
+                "description": "Clave del caso de Jira, por ejemplo DA-62."
+              },
+              "titulo": {
+                "type": "string",
+                "description": "Título del caso."
+              },
+              "claro": {
+                "type": "string",
+                "description": "\"si\" solo si el caso cumple todo lo que pide la skill para estar claro.",
+                "enum": ["si", "no"]
+              },
+              "dudas": {
+                "type": "string",
+                "description": "Si claro es \"no\": qué falta y qué hacer, en viñetas, máximo 2.500 caracteres. Si es \"si\": \"Ninguna\"."
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué pide el caso: alcance, fuera de alcance y componentes, máximo 2.500 caracteres."
+              },
+              "criterios": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Criterios de aceptación, uno por elemento."
+              },
+              "figma": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Enlaces de Figma del caso y del SPEC."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": true,
+          "outputs": [],
+          "files": []
+        }
+      },
+      {
+        "key": "caso-claro",
+        "name": "¿Caso claro?",
+        "type": "condition",
+        "config": {
+          "step": "caso",
+          "field": "claro",
+          "branches": [
+            {
+              "values": ["si"],
+              "next": ["insumos"]
+            },
+            {
+              "values": ["no"],
+              "next": ["entrega-dudas"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "entrega-dudas",
+        "name": "Caso sin aclarar",
+        "type": "delivery",
+        "next": [],
+        "config": {
+          "kind": "text",
+          "text": "🛑 *{{caso.clave}}* todavía no se puede desarrollar: el caso no está claro. No se modificó nada.\n\n{{caso.dudas}}\n\nCuando esté resuelto, vuelve a pedirme el caso."
+        }
+      },
+      {
+        "key": "insumos",
+        "name": "Validar insumos",
+        "type": "agent",
+        "next": ["insumos-ok"],
+        "config": {
+          "agent": "dev-insumos",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": [
+              "insumos",
+              "faltantes",
+              "backend",
+              "web",
+              "movil",
+              "infra",
+              "plan_backend",
+              "plan_web",
+              "plan_movil",
+              "notas"
+            ],
+            "properties": {
+              "insumos": {
+                "type": "string",
+                "description": "\"faltan\" si hay al menos un faltante que impide terminar el desarrollo.",
+                "enum": ["completos", "faltan"]
+              },
+              "faltantes": {
+                "type": "string",
+                "description": "Los faltantes con el formato de la skill, máximo 2.500 caracteres; \"Ninguno\" si no hay."
+              },
+              "backend": {
+                "type": "string",
+                "description": "Dificultad de lo que toca a services/ y contracts/.",
+                "enum": ["no-aplica", "facil", "media", "dificil"]
+              },
+              "web": {
+                "type": "string",
+                "description": "Dificultad de lo que toca a apps/web/.",
+                "enum": ["no-aplica", "facil", "media", "dificil"]
+              },
+              "movil": {
+                "type": "string",
+                "description": "Dificultad de lo que toca a apps/mobile/.",
+                "enum": ["no-aplica", "facil", "media", "dificil"]
+              },
+              "infra": {
+                "type": "string",
+                "description": "\"si\" si hay que cambiar infra/ o pipelines.",
+                "enum": ["si", "no"]
+              },
+              "plan_backend": {
+                "type": "string",
+                "description": "Encargo para quien programa el backend, máximo 1.500 caracteres; \"No aplica\" si no aplica."
+              },
+              "plan_web": {
+                "type": "string",
+                "description": "Encargo para quien programa la web, máximo 1.500 caracteres; \"No aplica\" si no aplica."
+              },
+              "plan_movil": {
+                "type": "string",
+                "description": "Encargo para quien programa la app móvil, máximo 1.500 caracteres; \"No aplica\" si no aplica."
+              },
+              "notas": {
+                "type": "string",
+                "description": "Lo que una persona debe saber y no bloquea, máximo 1.500 caracteres; \"Ninguna\" si no hay."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": true,
+          "outputs": [
+            {
+              "step": "caso"
+            }
+          ],
+          "files": [
+            {
+              "step": "caso"
+            }
+          ]
+        }
+      },
+      {
+        "key": "insumos-ok",
+        "name": "¿Insumos completos?",
+        "type": "condition",
+        "config": {
+          "step": "insumos",
+          "field": "insumos",
+          "branches": [
+            {
+              "values": ["completos"],
+              "next": ["subtareas"]
+            },
+            {
+              "values": ["faltan"],
+              "next": ["entrega-faltantes"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "entrega-faltantes",
+        "name": "Faltan insumos",
+        "type": "delivery",
+        "next": [],
+        "config": {
+          "kind": "text",
+          "text": "🛑 *{{caso.clave}}* no se puede desarrollar todavía: faltan insumos. No se modificó nada.\n\n{{insumos.faltantes}}\n\nCuando esté resuelto, vuelve a pedirme el caso."
+        }
+      },
+      {
+        "key": "subtareas",
+        "name": "Abrir la traza en Jira",
+        "type": "agent",
+        "next": ["cond-backend"],
+        "config": {
+          "agent": "dev-jira-subtareas",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["sub_backend", "sub_web", "sub_movil", "sub_infra", "notas"],
+            "properties": {
+              "sub_backend": {
+                "type": "string",
+                "description": "Clave de la subtarea de Backend, o \"ninguna\"."
+              },
+              "sub_web": {
+                "type": "string",
+                "description": "Clave de la subtarea de Web, o \"ninguna\"."
+              },
+              "sub_movil": {
+                "type": "string",
+                "description": "Clave de la subtarea de Móvil, o \"ninguna\"."
+              },
+              "sub_infra": {
+                "type": "string",
+                "description": "Clave de la subtarea de Infra/CI, o \"ninguna\"."
+              },
+              "notas": {
+                "type": "string",
+                "description": "Lo que falló al escribir en Jira; \"Ninguna\" si nada."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo"]
+            },
+            {
+              "step": "insumos",
+              "fields": [
+                "backend",
+                "web",
+                "movil",
+                "infra",
+                "plan_backend",
+                "plan_web",
+                "plan_movil",
+                "notas"
+              ]
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "cond-backend",
+        "name": "¿Aplica Backend?",
+        "type": "condition",
+        "config": {
+          "step": "insumos",
+          "field": "backend",
+          "branches": [
+            {
+              "values": ["facil", "media", "dificil"],
+              "next": ["iniciar-backend"]
+            },
+            {
+              "values": ["no-aplica"],
+              "next": ["cond-web"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "iniciar-backend",
+        "name": "Backend: subtarea en curso",
+        "type": "agent",
+        "next": ["nivel-backend"],
+        "config": {
+          "agent": "dev-jira-iniciar",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["subtarea", "estado"],
+            "properties": {
+              "subtarea": {
+                "type": "string",
+                "description": "Clave de la subtarea que recibiste."
+              },
+              "estado": {
+                "type": "string",
+                "description": "Cómo quedó.",
+                "enum": ["en-curso", "no-se-pudo", "sin-subtarea"]
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "subtareas",
+              "fields": ["sub_backend"]
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "nivel-backend",
+        "name": "Backend: ¿dificultad?",
+        "type": "condition",
+        "config": {
+          "step": "insumos",
+          "field": "backend",
+          "branches": [
+            {
+              "values": ["media", "dificil"],
+              "next": ["orq-backend"]
+            },
+            {
+              "values": ["facil"],
+              "next": ["directo-backend"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "orq-backend",
+        "name": "Backend: orquestador",
+        "type": "agent",
+        "next": ["rev-orq-backend"],
+        "config": {
+          "agent": "padre-orquestador-api",
+          "repoAccess": "write",
+          "output": {
+            "type": "object",
+            "required": ["terminado", "resumen", "verificaciones", "pendientes"],
+            "properties": {
+              "terminado": {
+                "type": "string",
+                "description": "\"si\" solo si todo lo de tu parte quedó hecho y verificado.",
+                "enum": ["si", "no"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo y en qué carpetas, máximo 1.500 caracteres."
+              },
+              "verificaciones": {
+                "type": "string",
+                "description": "Qué verificaciones corrieron y con qué resultado, y cuáles no se pudieron correr; máximo 1.000 caracteres."
+              },
+              "pendientes": {
+                "type": "string",
+                "description": "Lo que queda pendiente de una persona; \"Nada\" si no hay. Máximo 1.000 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_backend", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "rev-orq-backend",
+        "name": "Backend: revisión de Codex",
+        "type": "review",
+        "next": ["cerrar-backend"],
+        "config": {
+          "agent": "revisor-codex",
+          "reviews": "orq-backend",
+          "maxRounds": 2
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_backend", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "directo-backend",
+        "name": "Backend: Claude directo",
+        "type": "agent",
+        "next": ["rev-directo-backend"],
+        "config": {
+          "agent": "dev-directo",
+          "repoAccess": "write",
+          "output": {
+            "type": "object",
+            "required": ["terminado", "resumen", "verificaciones", "pendientes"],
+            "properties": {
+              "terminado": {
+                "type": "string",
+                "description": "\"si\" solo si todo lo de tu parte quedó hecho y verificado.",
+                "enum": ["si", "no"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo y en qué carpetas, máximo 1.500 caracteres."
+              },
+              "verificaciones": {
+                "type": "string",
+                "description": "Qué verificaciones corrieron y con qué resultado, y cuáles no se pudieron correr; máximo 1.000 caracteres."
+              },
+              "pendientes": {
+                "type": "string",
+                "description": "Lo que queda pendiente de una persona; \"Nada\" si no hay. Máximo 1.000 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_backend", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "rev-directo-backend",
+        "name": "Backend: revisión de Codex",
+        "type": "review",
+        "next": ["cerrar-backend"],
+        "config": {
+          "agent": "revisor-codex",
+          "reviews": "directo-backend",
+          "maxRounds": 2
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_backend", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "cerrar-backend",
+        "name": "Backend: cerrar subtarea",
+        "type": "agent",
+        "next": ["cond-web"],
+        "config": {
+          "agent": "dev-jira-cerrar",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["subtarea", "estado", "resumen"],
+            "properties": {
+              "subtarea": {
+                "type": "string",
+                "description": "Clave de la subtarea que recibiste."
+              },
+              "estado": {
+                "type": "string",
+                "description": "Cómo quedó.",
+                "enum": ["hecha", "en-curso", "no-se-pudo", "sin-subtarea"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo en ese sistema, verificaciones, veredicto de la revisión y pendientes; máximo 1.500 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "subtareas",
+              "fields": ["sub_backend"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_backend"]
+            },
+            {
+              "step": "orq-backend"
+            },
+            {
+              "step": "rev-orq-backend"
+            },
+            {
+              "step": "directo-backend"
+            },
+            {
+              "step": "rev-directo-backend"
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "cond-web",
+        "name": "¿Aplica Web?",
+        "type": "condition",
+        "config": {
+          "step": "insumos",
+          "field": "web",
+          "branches": [
+            {
+              "values": ["facil", "media", "dificil"],
+              "next": ["iniciar-web"]
+            },
+            {
+              "values": ["no-aplica"],
+              "next": ["cond-movil"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "iniciar-web",
+        "name": "Web: subtarea en curso",
+        "type": "agent",
+        "next": ["nivel-web"],
+        "config": {
+          "agent": "dev-jira-iniciar",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["subtarea", "estado"],
+            "properties": {
+              "subtarea": {
+                "type": "string",
+                "description": "Clave de la subtarea que recibiste."
+              },
+              "estado": {
+                "type": "string",
+                "description": "Cómo quedó.",
+                "enum": ["en-curso", "no-se-pudo", "sin-subtarea"]
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "subtareas",
+              "fields": ["sub_web"]
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "nivel-web",
+        "name": "Web: ¿dificultad?",
+        "type": "condition",
+        "config": {
+          "step": "insumos",
+          "field": "web",
+          "branches": [
+            {
+              "values": ["media", "dificil"],
+              "next": ["orq-web"]
+            },
+            {
+              "values": ["facil"],
+              "next": ["directo-web"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "orq-web",
+        "name": "Web: orquestador",
+        "type": "agent",
+        "next": ["rev-orq-web"],
+        "config": {
+          "agent": "padre-orquestador-web",
+          "repoAccess": "write",
+          "output": {
+            "type": "object",
+            "required": ["terminado", "resumen", "verificaciones", "pendientes"],
+            "properties": {
+              "terminado": {
+                "type": "string",
+                "description": "\"si\" solo si todo lo de tu parte quedó hecho y verificado.",
+                "enum": ["si", "no"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo y en qué carpetas, máximo 1.500 caracteres."
+              },
+              "verificaciones": {
+                "type": "string",
+                "description": "Qué verificaciones corrieron y con qué resultado, y cuáles no se pudieron correr; máximo 1.000 caracteres."
+              },
+              "pendientes": {
+                "type": "string",
+                "description": "Lo que queda pendiente de una persona; \"Nada\" si no hay. Máximo 1.000 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_web", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "rev-orq-web",
+        "name": "Web: revisión de Codex",
+        "type": "review",
+        "next": ["cerrar-web"],
+        "config": {
+          "agent": "revisor-codex",
+          "reviews": "orq-web",
+          "maxRounds": 2
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_web", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "directo-web",
+        "name": "Web: Claude directo",
+        "type": "agent",
+        "next": ["rev-directo-web"],
+        "config": {
+          "agent": "dev-directo",
+          "repoAccess": "write",
+          "output": {
+            "type": "object",
+            "required": ["terminado", "resumen", "verificaciones", "pendientes"],
+            "properties": {
+              "terminado": {
+                "type": "string",
+                "description": "\"si\" solo si todo lo de tu parte quedó hecho y verificado.",
+                "enum": ["si", "no"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo y en qué carpetas, máximo 1.500 caracteres."
+              },
+              "verificaciones": {
+                "type": "string",
+                "description": "Qué verificaciones corrieron y con qué resultado, y cuáles no se pudieron correr; máximo 1.000 caracteres."
+              },
+              "pendientes": {
+                "type": "string",
+                "description": "Lo que queda pendiente de una persona; \"Nada\" si no hay. Máximo 1.000 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_web", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "rev-directo-web",
+        "name": "Web: revisión de Codex",
+        "type": "review",
+        "next": ["cerrar-web"],
+        "config": {
+          "agent": "revisor-codex",
+          "reviews": "directo-web",
+          "maxRounds": 2
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_web", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "cerrar-web",
+        "name": "Web: cerrar subtarea",
+        "type": "agent",
+        "next": ["cond-movil"],
+        "config": {
+          "agent": "dev-jira-cerrar",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["subtarea", "estado", "resumen"],
+            "properties": {
+              "subtarea": {
+                "type": "string",
+                "description": "Clave de la subtarea que recibiste."
+              },
+              "estado": {
+                "type": "string",
+                "description": "Cómo quedó.",
+                "enum": ["hecha", "en-curso", "no-se-pudo", "sin-subtarea"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo en ese sistema, verificaciones, veredicto de la revisión y pendientes; máximo 1.500 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "subtareas",
+              "fields": ["sub_web"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_web"]
+            },
+            {
+              "step": "orq-web"
+            },
+            {
+              "step": "rev-orq-web"
+            },
+            {
+              "step": "directo-web"
+            },
+            {
+              "step": "rev-directo-web"
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "cond-movil",
+        "name": "¿Aplica Móvil?",
+        "type": "condition",
+        "config": {
+          "step": "insumos",
+          "field": "movil",
+          "branches": [
+            {
+              "values": ["facil", "media", "dificil"],
+              "next": ["iniciar-movil"]
+            },
+            {
+              "values": ["no-aplica"],
+              "next": ["cierre"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "iniciar-movil",
+        "name": "Móvil: subtarea en curso",
+        "type": "agent",
+        "next": ["nivel-movil"],
+        "config": {
+          "agent": "dev-jira-iniciar",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["subtarea", "estado"],
+            "properties": {
+              "subtarea": {
+                "type": "string",
+                "description": "Clave de la subtarea que recibiste."
+              },
+              "estado": {
+                "type": "string",
+                "description": "Cómo quedó.",
+                "enum": ["en-curso", "no-se-pudo", "sin-subtarea"]
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "subtareas",
+              "fields": ["sub_movil"]
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "nivel-movil",
+        "name": "Móvil: ¿dificultad?",
+        "type": "condition",
+        "config": {
+          "step": "insumos",
+          "field": "movil",
+          "branches": [
+            {
+              "values": ["media", "dificil"],
+              "next": ["orq-movil"]
+            },
+            {
+              "values": ["facil"],
+              "next": ["directo-movil"]
+            }
+          ],
+          "otherwise": []
+        }
+      },
+      {
+        "key": "orq-movil",
+        "name": "Móvil: orquestador",
+        "type": "agent",
+        "next": ["rev-orq-movil"],
+        "config": {
+          "agent": "padre-orquestador-movil",
+          "repoAccess": "write",
+          "output": {
+            "type": "object",
+            "required": ["terminado", "resumen", "verificaciones", "pendientes"],
+            "properties": {
+              "terminado": {
+                "type": "string",
+                "description": "\"si\" solo si todo lo de tu parte quedó hecho y verificado.",
+                "enum": ["si", "no"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo y en qué carpetas, máximo 1.500 caracteres."
+              },
+              "verificaciones": {
+                "type": "string",
+                "description": "Qué verificaciones corrieron y con qué resultado, y cuáles no se pudieron correr; máximo 1.000 caracteres."
+              },
+              "pendientes": {
+                "type": "string",
+                "description": "Lo que queda pendiente de una persona; \"Nada\" si no hay. Máximo 1.000 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_movil", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "rev-orq-movil",
+        "name": "Móvil: revisión de Codex",
+        "type": "review",
+        "next": ["cerrar-movil"],
+        "config": {
+          "agent": "revisor-codex",
+          "reviews": "orq-movil",
+          "maxRounds": 2
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_movil", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "directo-movil",
+        "name": "Móvil: Claude directo",
+        "type": "agent",
+        "next": ["rev-directo-movil"],
+        "config": {
+          "agent": "dev-directo",
+          "repoAccess": "write",
+          "output": {
+            "type": "object",
+            "required": ["terminado", "resumen", "verificaciones", "pendientes"],
+            "properties": {
+              "terminado": {
+                "type": "string",
+                "description": "\"si\" solo si todo lo de tu parte quedó hecho y verificado.",
+                "enum": ["si", "no"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo y en qué carpetas, máximo 1.500 caracteres."
+              },
+              "verificaciones": {
+                "type": "string",
+                "description": "Qué verificaciones corrieron y con qué resultado, y cuáles no se pudieron correr; máximo 1.000 caracteres."
+              },
+              "pendientes": {
+                "type": "string",
+                "description": "Lo que queda pendiente de una persona; \"Nada\" si no hay. Máximo 1.000 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_movil", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "rev-directo-movil",
+        "name": "Móvil: revisión de Codex",
+        "type": "review",
+        "next": ["cerrar-movil"],
+        "config": {
+          "agent": "revisor-codex",
+          "reviews": "directo-movil",
+          "maxRounds": 2
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo", "criterios"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_movil", "notas"]
+            }
+          ],
+          "files": [
+            {
+              "step": "insumos"
+            }
+          ]
+        }
+      },
+      {
+        "key": "cerrar-movil",
+        "name": "Móvil: cerrar subtarea",
+        "type": "agent",
+        "next": ["cierre"],
+        "config": {
+          "agent": "dev-jira-cerrar",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["subtarea", "estado", "resumen"],
+            "properties": {
+              "subtarea": {
+                "type": "string",
+                "description": "Clave de la subtarea que recibiste."
+              },
+              "estado": {
+                "type": "string",
+                "description": "Cómo quedó.",
+                "enum": ["hecha", "en-curso", "no-se-pudo", "sin-subtarea"]
+              },
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo en ese sistema, verificaciones, veredicto de la revisión y pendientes; máximo 1.500 caracteres."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "subtareas",
+              "fields": ["sub_movil"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["plan_movil"]
+            },
+            {
+              "step": "orq-movil"
+            },
+            {
+              "step": "rev-orq-movil"
+            },
+            {
+              "step": "directo-movil"
+            },
+            {
+              "step": "rev-directo-movil"
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "cierre",
+        "name": "Cerrar la traza en Jira",
+        "type": "agent",
+        "next": ["entrega"],
+        "config": {
+          "agent": "dev-jira-cierre",
+          "repoAccess": "read",
+          "output": {
+            "type": "object",
+            "required": ["resumen", "pendientes"],
+            "properties": {
+              "resumen": {
+                "type": "string",
+                "description": "Qué se hizo por sistema, en viñetas, máximo 2.000 caracteres."
+              },
+              "pendientes": {
+                "type": "string",
+                "description": "Lo pendiente de una persona, en viñetas, máximo 1.500 caracteres; \"Nada\" si no hay."
+              }
+            }
+          }
+        },
+        "inputs": {
+          "request": false,
+          "outputs": [
+            {
+              "step": "caso",
+              "fields": ["clave", "titulo"]
+            },
+            {
+              "step": "insumos",
+              "fields": ["backend", "web", "movil", "infra", "notas"]
+            },
+            {
+              "step": "subtareas"
+            },
+            {
+              "step": "cerrar-backend"
+            },
+            {
+              "step": "cerrar-web"
+            },
+            {
+              "step": "cerrar-movil"
+            }
+          ],
+          "files": []
+        }
+      },
+      {
+        "key": "entrega",
+        "name": "Entregar el branch",
+        "type": "delivery",
+        "next": [],
+        "config": {
+          "kind": "branch",
+          "text": "✅ *{{caso.clave}} · {{caso.titulo}}*: desarrollo terminado. Pásate al branch, pruébalo y haz merge donde corresponda.\n\n*Qué se hizo*\n{{cierre.resumen}}\n\n*Pendiente de una persona*\n{{cierre.pendientes}}"
+        }
+      }
+    ],
+    "maxDurationSeconds": 86400,
+    "maxCostUsd": 60
+  }
+}

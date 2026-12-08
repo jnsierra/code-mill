@@ -38,6 +38,7 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | Mejora de skills con IA | [mejora-skills.md](mejora-skills.md) | Desde una ejecución, feedback del operador y un agente mejorador propone una versión nueva de la skill; un admin la acepta | Probada con runner `sbx` y Claude; falta revisar el diff de una propuesta pendiente en los dos temas |
 | MCP por agente | [mcp-agentes.md](mcp-agentes.md) | Cada versión de un agente declara servidores MCP remotos (http/sse), con tokens como secretos, solo con Claude | Probada con `sbx`, Claude y el MCP de Atlassian (`http`); `pnpm test:sbx` 13/13; falta `sse` |
 | APIs externas y parámetros | [apis-externas.md](apis-externas.md) | Cada versión de un agente declara APIs con su secreto inyectado por `sbx` (sin entrar al sandbox) y parámetros no secretos | Terminado: probado con `sbx`, Claude y Codex, y el refinador migrado (7 dic 2026); falta recorrer el panel en un navegador |
+| Flujo de desarrollo desde Jira | [flujo-desarrollo-jira.md](flujo-desarrollo-jira.md) | Con la clave de un caso refinado: valida caso e insumos, lleva la traza en Jira, programa por sistema con Claude, revisa con Codex y entrega el branch; informe de avance cada 5 min en el hilo | Construido y probado de punta a punta con un caso de Web (7 dic 2026); falta probarlo desde Slack y con Móvil y Backend. Estado por fase en su archivo |
 
 ### Pruebas manuales del 4 dic 2026
 

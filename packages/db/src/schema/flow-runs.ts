@@ -72,6 +72,8 @@ export const flowRuns = pgTable(
     slackUserId: text('slack_user_id'),
     /** Cuándo se publicó el final en el hilo de Slack. Vacío: todavía falta publicarlo. */
     slackReportedAt: timestamp('slack_reported_at', { withTimezone: true }),
+    /** Cuándo salió en el hilo el último informe de avance. Vacío: todavía ninguno. */
+    slackProgressAt: timestamp('slack_progress_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
     finishedAt: timestamp('finished_at', { withTimezone: true }),

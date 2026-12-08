@@ -48,12 +48,23 @@ describe('datos iniciales del repo', () => {
 
     expect(result?.created).toEqual({
       projects: ['ejemplo'],
-      skills: ['explorar-repo', 'mejorar-skill', 'preparar-node'],
+      skills: [
+        'explorar-repo',
+        'mejorar-skill',
+        'preparar-java',
+        'preparar-node',
+        'traza-jira',
+        'validar-desarrollo',
+      ],
       agents: [
         'agente-question',
+        'dev-directo',
         'mejorador-de-skills',
         'padre-desarrollo',
+        'padre-orquestador-api',
+        'padre-orquestador-movil',
         'padre-orquestador-web',
+        'revisor-codex',
       ],
     });
   });
@@ -88,7 +99,7 @@ describe('datos iniciales del repo', () => {
 
   it('los agentes padre quedan con la skill que prepara Node y su script adjunto', async () => {
     const { db } = database;
-    for (const name of ['padre-desarrollo', 'padre-orquestador-web']) {
+    for (const name of ['padre-desarrollo', 'padre-orquestador-web', 'padre-orquestador-movil']) {
       const assigned = await db
         .select({ skill: skills.name })
         .from(agents)
@@ -109,6 +120,40 @@ describe('datos iniciales del repo', () => {
     expect(files[0]?.content.toString()).toMatch(/^#!\/bin\/sh\n/);
   });
 
+  it('los agentes del flujo de desarrollo quedan con las skills de su entorno', async () => {
+    const { db } = database;
+    const skillsOf = async (name: string) => {
+      const assigned = await db
+        .select({ skill: skills.name })
+        .from(agents)
+        .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
+        .innerJoin(agentVersionSkills, eq(agentVersionSkills.agentVersionId, agentVersions.id))
+        .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId))
+        .where(and(eq(agents.name, name), eq(agentVersions.version, 1)));
+      return assigned.map((row) => row.skill).sort();
+    };
+    expect(await skillsOf('padre-orquestador-api')).toEqual(['preparar-java']);
+    expect(await skillsOf('dev-directo')).toEqual(['preparar-java', 'preparar-node']);
+    expect(await skillsOf('revisor-codex')).toEqual(['preparar-java', 'preparar-node']);
+
+    const [reviewer] = await db
+      .select({ engine: agentVersions.engine })
+      .from(agents)
+      .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
+      .where(eq(agents.name, 'revisor-codex'));
+    // Quien programa es Claude y quien revisa es Codex.
+    expect(reviewer?.engine).toBe('codex');
+
+    const files = await db
+      .select({ path: skillFiles.path, content: skillFiles.content })
+      .from(skillFiles)
+      .innerJoin(skillVersions, eq(skillVersions.id, skillFiles.skillVersionId))
+      .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+      .where(eq(skills.name, 'preparar-java'));
+    expect(files.map((file) => file.path)).toEqual(['scripts/instalar-java.sh']);
+    expect(files[0]?.content.toString()).toMatch(/^#!\/bin\/sh\n/);
+  });
+
   it('el proyecto y los agentes quedan con los valores por defecto de lo que no traen', async () => {
     const { db } = database;
     const [project] = await db.select().from(projects).where(eq(projects.name, 'ejemplo'));
@@ -117,7 +162,8 @@ describe('datos iniciales del repo', () => {
       gitAuthorEmail: 'code-mill@localhost',
     });
     const versions = await db.select().from(agentVersions);
-    expect(versions.map((version) => version.disallowedTools)).toEqual([[], [], [], []]);
+    expect(versions.map((version) => version.disallowedTools)).toEqual(versions.map(() => []));
+    expect(versions).toHaveLength(8);
   });
 
   it('cada proyecto cumple las reglas de un proyecto creado desde el panel', async () => {
@@ -136,7 +182,7 @@ describe('datos iniciales del repo', () => {
 
     expect(again.created).toEqual({ projects: [], skills: [], agents: [] });
     expect(await database.db.select().from(projects)).toHaveLength(1);
-    expect(await database.db.select().from(agentVersions)).toHaveLength(4);
+    expect(await database.db.select().from(agentVersions)).toHaveLength(8);
   });
 
   it('al arrancar no recrea lo que un administrador borró', async () => {
@@ -156,7 +202,11 @@ describe('datos iniciales del repo', () => {
 
     const rows = await database.db.select().from(settings);
     const values = Object.fromEntries(rows.map((row) => [row.key, row.value]));
-    expect(settingsSchema.parse(values)).toEqual({ max_concurrent_runs: 2, paused: false });
+    expect(settingsSchema.parse(values)).toEqual({
+      max_concurrent_runs: 2,
+      paused: false,
+      slack_progress_seconds: 300,
+    });
   });
 });
 
@@ -205,8 +255,13 @@ describe('los datos iniciales cumplen las reglas del panel', () => {
   it('el padre que lanza una skill con la barra la tiene al comienzo del prompt de rol', async () => {
     // Claude Code solo expande `/skill` si es lo primero del prompt, y el prompt de una
     // ejecución empieza por el prompt de rol.
-    const role = await readFile(join(REPO_SEEDS, 'agents/padre-orquestador-web/ROLE.md'), 'utf8');
-    expect(role).toMatch(/^\/[a-z0-9-]+ \S/);
+    for (const name of ['web', 'movil', 'api']) {
+      const role = await readFile(
+        join(REPO_SEEDS, `agents/padre-orquestador-${name}/ROLE.md`),
+        'utf8',
+      );
+      expect(role.startsWith(`/${name}-orquestador MODO AUTÓNOMO`), name).toBe(true);
+    }
     const other = await readFile(join(REPO_SEEDS, 'agents/padre-desarrollo/ROLE.md'), 'utf8');
     expect(other.startsWith('/')).toBe(false);
   });

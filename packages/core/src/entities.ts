@@ -239,6 +239,8 @@ export const flowRunSchema = z.object({
   slackUserId: z.string().nullable(),
   /** Cuándo se publicó el final en el hilo. `null`: todavía falta publicarlo. */
   slackReportedAt: date.nullable(),
+  /** Cuándo salió en el hilo el último informe de avance. `null`: todavía ninguno. */
+  slackProgressAt: date.nullable(),
   createdAt: date,
   updatedAt: date,
   finishedAt: date.nullable(),

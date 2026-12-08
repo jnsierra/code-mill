@@ -1,0 +1,9 @@
+{
+  "name": "padre-orquestador-api",
+  "description": "Agente padre que lanza con la barra la skill orquestadora del proyecto (/api-orquestador) en modo autónomo, suelto o como paso de un flujo. Solo funciona con Claude.",
+  "engine": "claude",
+  "model": "sonnet",
+  "maxDurationSeconds": 10800,
+  "maxTurns": 400,
+  "skills": ["preparar-java"]
+}
