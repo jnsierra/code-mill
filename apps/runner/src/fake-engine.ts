@@ -2,11 +2,13 @@ import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import {
   BUNDLE_MAIN_FILE,
+  FLOW_FEEDBACK_REPORT_ARTIFACT,
   SANDBOX_ARTIFACTS_DIR,
   SANDBOX_BUNDLE_DIR,
   SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
+  exampleFlowFeedbackReport,
   exampleFlowOutput,
   flowOutputSchema,
 } from '@code-mill/core';
@@ -102,6 +104,19 @@ export function fakeEngineScript(
       );
       await writeFile(join(dir, 'assets', 'src', 'img', 'logo@2x.png'), ONE_PIXEL_PNG);
       say(`Bundle simulado en ${SANDBOX_BUNDLE_DIR}.`);
+    }
+    // El análisis de una corrida: un informe de ejemplo, con la forma que valida el servidor.
+    if (
+      sandboxRoot !== undefined &&
+      (argv.at(-1) ?? '').includes(`llamado ${FLOW_FEEDBACK_REPORT_ARTIFACT}`)
+    ) {
+      const dir = join(sandboxRoot, sandbox, SANDBOX_ARTIFACTS_DIR);
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, FLOW_FEEDBACK_REPORT_ARTIFACT),
+        `${JSON.stringify(exampleFlowFeedbackReport(), null, 2)}\n`,
+      );
+      say(`Informe simulado: ${FLOW_FEEDBACK_REPORT_ARTIFACT}.`);
     }
     if (options.artifacts === true && sandboxRoot !== undefined) {
       const received = await filesUnder(join(sandboxRoot, sandbox, SANDBOX_INPUTS_DIR));

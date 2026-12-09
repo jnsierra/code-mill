@@ -46,18 +46,20 @@ Recibes la clave de la subtarea y las salidas de quien programó y de la revisi�
 
 `estado`: `hecha`, `en-curso` o `no-se-pudo`. `resumen`: el mismo texto, 1.500 caracteres o menos. Si la clave es `ninguna`, no escribas en Jira, pero deja igual el `resumen` y `estado: sin-subtarea`.
 
-## D. Cerrar la traza (la salida pide `resumen` y `pendientes`)
+## D. Cerrar la traza (la salida pide `resumen`, `pendientes` y `estado`)
 
 Recibes la clave del caso, las claves de las subtareas y el resumen de cada sistema.
 
 1. Nombre del branch: `git branch --show-current`. Commits: `git log --oneline <base>..HEAD | wc -l` (el branch base es el `origin/…` del que nace; si no lo distingues, omite la cuenta).
 2. `jira-gestor`: `comentar <CLAVE> <texto>` con:
-   - `Desarrollo automático terminado. Branch: <branch>` y la invitación a pasarse a ese branch, probar y hacer merge donde corresponda.
+   - `Desarrollo automático terminado. Branch: <branch>` (o `Desarrollo automático entregado con pendientes. Branch: <branch>` si `estado` va a ser `con-pendientes`) y la invitación a pasarse a ese branch, probar y hacer merge donde corresponda.
    - Una línea por sistema: qué se hizo y en qué quedó su subtarea.
    - `Pendiente de una persona:` lo que no se cerró (infraestructura, observaciones abiertas, decisiones, verificaciones que no se pudieron correr). Si nada, `Nada`.
 3. No cambies el estado del caso.
 
-`resumen`: qué se hizo por sistema, en viñetas, 2.000 caracteres o menos. `pendientes`: lo pendiente de una persona, en viñetas, 1.500 caracteres o menos; `Nada` si no hay.
+`resumen`: qué se hizo por sistema, en viñetas, 2.000 caracteres o menos. `pendientes`: lo pendiente de una persona, en viñetas, 2.500 caracteres o menos; `Nada` si no hay. Incluye, uno por viñeta, cada desvío del diseño que declaró quien programó y cada observación de revisión que quedó abierta.
+
+`estado`: `completo` o `con-pendientes`, con la regla que da tu rol. Ante la duda, `con-pendientes`.
 
 ## Respuesta final
 

@@ -7,6 +7,7 @@ import {
   runnerDriverSchema,
   userRoleSchema,
 } from './enums.js';
+import { flowFeedbackInputFileSchema } from './flow-feedback.js';
 import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
 import { flowDefinitionSchema } from './flows.js';
 import { agentParametersSchema, externalApisSchema } from './external-apis.js';
@@ -288,6 +289,23 @@ export const flowRunEventSchema = z.object({
   createdAt: date,
 });
 export type FlowRunEvent = z.infer<typeof flowRunEventSchema>;
+
+export const flowRunFeedbackSchema = z.object({
+  id,
+  /** Corrida analizada. */
+  flowRunId: id,
+  /** Ejecución del analista que redacta el informe. */
+  analysisRunId: id,
+  /** Qué esperaba la persona y qué dice que se entregó. */
+  expected: z.string(),
+  delivered: z.string(),
+  /** Lo único que el runner puede pedir como insumo de la ejecución de análisis. */
+  inputFiles: z.array(flowFeedbackInputFileSchema),
+  createdByUserId: id.nullable(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type FlowRunFeedback = z.infer<typeof flowRunFeedbackSchema>;
 
 // ---------- Runners ----------
 

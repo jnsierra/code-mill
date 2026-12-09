@@ -1,6 +1,7 @@
 import {
   REVIEW_OUTPUT_SCHEMA,
   flowDefinitionSchema,
+  flowFeedbackInputFilesSchema,
   flowStepInputFilesSchema,
   type FlowOutputSchema,
   type RunnerJob,
@@ -9,7 +10,7 @@ import { schema } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '../skills/service.js';
 
-const { flowRunSteps, flowRuns, flowVersions } = schema;
+const { flowRunFeedback, flowRunSteps, flowRuns, flowVersions } = schema;
 
 /**
  * Esquema de la salida estructurada que declara el paso de un flujo, o `null` si no declara
@@ -105,4 +106,26 @@ export async function loadStepInputFiles(
   return parsed.data.flatMap((source) =>
     (source.files ?? []).map((file) => ({ ...file, step: source.step })),
   );
+}
+
+/**
+ * Los archivos de entrada de una ejecución, sea lo que sea: lo que el trabajo le dice al runner
+ * que descargue y lo único que la ruta de descarga le entrega. Es el único sitio que lo decide.
+ *
+ * - El paso de un flujo recibe los que el motor eligió (`loadStepInputFiles`).
+ * - La ejecución que analiza una corrida recibe los de `flow_run_feedback.input_files`: el
+ *   material que generó el servidor y los artefactos elegidos de los pasos de esa corrida.
+ * - Cualquier otra, ninguno.
+ */
+export async function loadRunInputFiles(
+  db: DbOrTx,
+  run: { id: string; flowRunStepId: string | null },
+): Promise<RunnerJob['inputFiles']> {
+  if (run.flowRunStepId !== null) return loadStepInputFiles(db, run.flowRunStepId);
+  const [row] = await db
+    .select({ inputFiles: flowRunFeedback.inputFiles })
+    .from(flowRunFeedback)
+    .where(eq(flowRunFeedback.analysisRunId, run.id));
+  const parsed = flowFeedbackInputFilesSchema.safeParse(row?.inputFiles);
+  return parsed.success ? parsed.data : [];
 }

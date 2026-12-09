@@ -526,6 +526,27 @@ describe('ciclo completo', () => {
       payload: Buffer.from('# Resumen\n'),
     });
     expect(upload.statusCode).toBe(201);
+    // El runner repite una subida cuya respuesta no le llegó: el mismo archivo no es un conflicto.
+    const post = (payload: string) =>
+      ctx.app.inject({
+        method: 'POST',
+        url: `/api/runner/runs/${id}/artifacts/resumen.md`,
+        headers: {
+          authorization: `Bearer ${runner.token}`,
+          'content-type': 'application/octet-stream',
+        },
+        payload: Buffer.from(payload),
+      });
+    const again = await post('# Resumen\n');
+    expect(again.statusCode).toBe(200);
+    expect(again.json()).toEqual(upload.json());
+    expect((await post('# Otro texto\n')).statusCode).toBe(409);
+    expect((await post('# resumen\n')).statusCode).toBe(409);
+    const stored = await ctx.database.db
+      .select()
+      .from(schema.runArtifacts)
+      .where(eq(schema.runArtifacts.runId, id));
+    expect(stored.map((row) => row.name)).toEqual(['resumen.md']);
     const traversal = await ctx.app.inject({
       method: 'POST',
       url: `/api/runner/runs/${id}/artifacts/..%2F..%2Fetc%2Fpasswd`,

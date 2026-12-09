@@ -12,6 +12,7 @@ import { registerAgentRoutes } from './routes/agents.js';
 import { registerMcpCheckRoutes } from './routes/mcp-check.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerDashboardRoutes } from './routes/dashboard.js';
+import { registerFlowRunFeedbackRoutes } from './flows/feedback.js';
 import { registerFlowRunRoutes } from './routes/flow-runs.js';
 import { registerFlowRoutes } from './routes/flows.js';
 import { registerProjectRoutes } from './routes/projects.js';
@@ -138,6 +139,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerRunRoutes(app, options.db, artifacts);
   registerSkillImprovementRoutes(app, options.db, artifacts);
   registerFlowRunRoutes(app, options.db);
+  registerFlowRunFeedbackRoutes(app, options.db, artifacts, options.secretsKey);
   registerDashboardRoutes(app, options.db);
   registerRunnerProtocolRoutes(app, options.db, artifacts, options.secretsKey);
 

@@ -343,9 +343,12 @@ a {
   background: var(--surface);
 }
 
+/* La columna es `minmax(0, 1fr)`: con la automática, un hijo que no encoge (una tabla, un `pre`)
+   ensancha a todos sus hermanos y la pila se sale de su tarjeta. */
 .stack {
   display: grid;
   min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--s-4);
 }
 
@@ -681,10 +684,24 @@ label.check {
   font-weight: 400;
 }
 
+/* `align-items: start`: si un campo trae ayuda debajo y su vecino no, estirar al vecino le
+   bajaba el control y dejaban de estar a la misma altura. */
 .grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  align-items: start;
   gap: var(--s-4);
+}
+
+.grid-2 > label {
+  min-width: 0;
+}
+
+.grid-2 > label > input,
+.grid-2 > label > select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 .inline-form {
@@ -2064,6 +2081,71 @@ details.card > summary {
   min-width: 6rem;
 }
 
+/* Campos de la salida de un paso: un bloque por campo. Una tabla de seis columnas no cabe en la
+   columna del formulario y dejaba la descripción en diez caracteres. */
+.output-fields {
+  display: grid;
+  gap: var(--s-2);
+}
+
+.output-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s-3);
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.output-field-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.output-field-head > input {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.output-field-head > select {
+  flex: 0 1 9rem;
+  min-width: 0;
+}
+
+.output-field-head > .button {
+  margin-left: auto;
+}
+
+.output-field > label > input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+/* Los valores posibles van en una línea: rótulo, los que hay y el campo para agregar otro. */
+.output-field-values,
+.output-field-values > .stack-tight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.output-field-values .inline-form {
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.output-field-values .inline-form > input {
+  width: 9rem;
+  min-width: 0;
+  height: var(--h-control-sm);
+}
+
 .chips {
   display: flex;
   flex-wrap: wrap;
@@ -2540,4 +2622,95 @@ button.flow-node:hover .flow-node-key {
   margin: 0;
   padding-bottom: var(--s-3);
   border-bottom: 1px solid var(--border);
+}
+
+/* Feedback de una corrida: lo que dijo la persona y el informe del analista. */
+.feedback-card {
+  background: var(--sunk);
+}
+
+.feedback-said {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+  margin: 0;
+}
+
+.feedback-said dd {
+  margin: var(--s-1) 0 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.feedback-report {
+  padding-top: var(--s-4);
+  border-top: 1px solid var(--border);
+}
+
+.feedback-block {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.feedback-block h3 {
+  margin: 0 0 var(--s-2);
+}
+
+.feedback-block p {
+  margin: 0 0 var(--s-2);
+  white-space: pre-wrap;
+}
+
+.feedback-block ul,
+.feedback-block ol {
+  display: grid;
+  gap: var(--s-2);
+  margin: 0;
+  padding-left: var(--s-5);
+}
+
+.feedback-block li > .cell-sub {
+  display: block;
+}
+
+.feedback-evidence blockquote {
+  margin: var(--s-1) 0 0;
+  padding-left: var(--s-3);
+  border-left: 2px solid var(--border-strong);
+  color: var(--text-2);
+  white-space: pre-wrap;
+}
+
+.feedback-suggestions > li {
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.feedback-suggestions {
+  list-style-position: inside;
+  padding-left: 0;
+}
+
+.feedback-suggestions .toolbar {
+  display: inline-flex;
+  margin-bottom: var(--s-2);
+}
+
+.feedback-tag {
+  display: inline-block;
+  padding: 2px var(--s-2);
+  border-radius: var(--r-pill);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-size: var(--fs-label);
+  line-height: var(--lh-label);
+  font-weight: 600;
+}
+
+@media (max-width: 800px) {
+  .feedback-said {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

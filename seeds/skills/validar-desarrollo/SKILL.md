@@ -59,13 +59,14 @@ Para cada uno de `backend`, `web` y `movil`: `no-aplica`, `facil`, `media` o `di
 
 Revisa cada punto y anota solo lo que de verdad impide terminar el desarrollo:
 
-- **Diseño.** Si hay cambio visual en web o móvil: debe haber un enlace de Figma y debe poder leerse. Léelo con la skill `leer-figma` (como mucho 3 pantallas) y deja en `/home/agent/artifacts/` un `FIGMA.md` (pantallas leídas con su enlace directo, textos, estados y medidas que importan) y las imágenes `figma-<n>.png`. Sin enlace, o con 403: es un faltante.
+- **Diseño.** Si hay cambio visual en web o móvil: debe haber un enlace de Figma y debe poder leerse. Léelo con la skill `figma-desarrollo` y deja en `/home/agent/artifacts/` todo lo que ella pide: `FIGMA.md` con las medidas, colores y tipografía de cada sección, las imágenes y los recursos (logo, íconos, fondos). Quien programa no tiene Figma: solo verá esos archivos. Sin enlace, con 403, o si no se pudieron leer las medidas o las imágenes: es un faltante.
+- **Choques entre el diseño y el design system.** No son un faltante. En el flujo de desarrollo **manda el Figma**: lo que el design system del proyecto no tenga o prohíba (un color de marca, un ícono, un ancho, un componente) se cambia como parte del desarrollo. Van listados en `FIGMA.md` y resumidos en el plan y en `notas`.
 - **Contrato.** Lo que consumen web y móvil existe en `contracts/openapi/`, o crearlo está dentro del alcance y `backend` aplica. Un endpoint que no existe y que nadie va a crear es un faltante.
 - **Decisiones pendientes.** `docs/ARCHITECTURE.md` (sección de pendientes por definir) y los `TODO(decision)` del área. Si el caso depende de una, es un faltante.
 - **Configuración fuera del repo.** Variables de entorno, secretos, clientes o reglas en Auth0, Firebase, consolas de las tiendas, recursos de AWS, permisos en Jira o Figma. Compara lo que el caso necesita con lo que el repo ya usa (`.env.example`, `infra/`, la configuración de cada app). Lo que haya que crear a mano antes de poder programar o verificar es un faltante.
 - **Datos o accesos de prueba** sin los que no se puede comprobar un criterio de aceptación con las pruebas automáticas del repo: no es un faltante; va en `notas`.
 
-No son faltantes: dependencias nuevas, cambios nativos o que el sistema sea difícil. Van en `notas`.
+No son faltantes: dependencias nuevas, cambios nativos, que el sistema sea difícil, ni que el proyecto no tenga librería de íconos (los íconos del diseño viajan como archivos). Van en `notas`.
 
 ### 4. Cómo escribir un faltante
 
@@ -84,7 +85,16 @@ Si no falta nada, `faltantes` dice "Ninguno".
 
 ### 5. El plan por sistema
 
-`plan_backend`, `plan_web` y `plan_movil`: para cada sistema que aplica, un texto de 1.500 caracteres o menos que le sirva de encargo a quien lo va a programar sin haber visto el caso: qué construir, en qué carpetas, qué patrón existente seguir, qué criterios de aceptación le tocan y cómo se verifica. Empieza siempre por el nombre del sistema y la clave del caso. Para un sistema que no aplica: "No aplica".
+`plan_backend`, `plan_web` y `plan_movil`: para cada sistema que aplica, un texto de 2.500 caracteres o menos que le sirva de encargo a quien lo va a programar sin haber visto el caso: qué construir, en qué carpetas, qué patrón existente seguir, qué criterios de aceptación le tocan y cómo se verifica. Empieza siempre por el nombre del sistema y la clave del caso. Para un sistema que no aplica: "No aplica".
+
+Si el sistema tiene diseño, su plan lleva además, con estas ideas y sin suavizarlas:
+
+- **Manda el Figma.** La pantalla debe verse como `FIGMA.md` y sus imágenes, en modo claro; el modo oscuro se deriva con los tokens oscuros del proyecto. Nombra las secciones del diseño que entran, una por una (cabecera, menú, cada bloque), para que ninguna se pierda.
+- Los choques con el design system (cuántos y los principales) se resuelven a favor del Figma: tokens, tema de la marca y documento de design system se actualizan en un commit aparte.
+- Los íconos, el logo y los fondos son los archivos de insumos; se agregan al repo como recursos propios, sin dependencia nueva.
+- Qué queda fuera: lo que el caso excluye y lo que el contrato no entrega.
+
+No escribas "seguir el Figma y el design system" a secas: cuando chocan, eso deja la decisión a quien programa.
 
 El orden de trabajo es fijo: backend, web, móvil. Si web o móvil dependen de algo que hace backend, dilo en su plan.
 

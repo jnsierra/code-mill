@@ -3,9 +3,12 @@ import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  FLOW_ANALYST_AGENT_NAME,
   SKILL_LIMITS,
   createAgentRequestSchema,
   createProjectRequestSchema,
+  exampleFlowFeedbackReport,
+  flowFeedbackReportSchema,
   parseSkillMd,
   settingsSchema,
   skillFilePathProblem,
@@ -49,7 +52,9 @@ describe('datos iniciales del repo', () => {
     expect(result?.created).toEqual({
       projects: ['ejemplo'],
       skills: [
+        'analizar-corrida',
         'explorar-repo',
+        'figma-desarrollo',
         'mejorar-skill',
         'preparar-java',
         'preparar-node',
@@ -58,9 +63,9 @@ describe('datos iniciales del repo', () => {
       ],
       agents: [
         'agente-question',
+        'analista-de-corridas',
         'dev-directo',
         'mejorador-de-skills',
-        'padre-desarrollo',
         'padre-orquestador-api',
         'padre-orquestador-movil',
         'padre-orquestador-web',
@@ -97,9 +102,30 @@ describe('datos iniciales del repo', () => {
     expect(skillVersion?.skillMd).toContain('name: explorar-repo');
   });
 
+  it('el analista de corridas queda con su skill, y el informe de muestra cumple el esquema', async () => {
+    const { db } = database;
+    const [analyst] = await db
+      .select({ engine: agentVersions.engine, disallowedTools: agentVersions.disallowedTools })
+      .from(agents)
+      .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
+      .where(eq(agents.name, FLOW_ANALYST_AGENT_NAME));
+    expect(analyst).toEqual({ engine: 'claude', disallowedTools: ['WebFetch', 'WebSearch'] });
+
+    const files = await db
+      .select({ path: skillFiles.path, content: skillFiles.content })
+      .from(skillFiles)
+      .innerJoin(skillVersions, eq(skillVersions.id, skillFiles.skillVersionId))
+      .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+      .where(eq(skills.name, 'analizar-corrida'));
+    expect(files.map((file) => file.path)).toEqual(['informe-ejemplo.json']);
+    // La muestra que lee el agente es la misma que valida el servidor.
+    const sample: unknown = JSON.parse(files[0]?.content.toString() ?? '');
+    expect(flowFeedbackReportSchema.parse(sample)).toEqual(exampleFlowFeedbackReport());
+  });
+
   it('los agentes padre quedan con la skill que prepara Node y su script adjunto', async () => {
     const { db } = database;
-    for (const name of ['padre-desarrollo', 'padre-orquestador-web', 'padre-orquestador-movil']) {
+    for (const name of ['padre-orquestador-web', 'padre-orquestador-movil']) {
       const assigned = await db
         .select({ skill: skills.name })
         .from(agents)
@@ -161,9 +187,14 @@ describe('datos iniciales del repo', () => {
       gitAuthorName: 'code-mill',
       gitAuthorEmail: 'code-mill@localhost',
     });
-    const versions = await db.select().from(agentVersions);
-    expect(versions.map((version) => version.disallowedTools)).toEqual(versions.map(() => []));
+    const versions = await db
+      .select({ name: agents.name, disallowedTools: agentVersions.disallowedTools })
+      .from(agentVersions)
+      .innerJoin(agents, eq(agents.id, agentVersions.agentId));
     expect(versions).toHaveLength(8);
+    // El analista de corridas es el único que las declara: no navega fuera del proyecto.
+    const plain = versions.filter((version) => version.name !== FLOW_ANALYST_AGENT_NAME);
+    expect(plain.map((version) => version.disallowedTools)).toEqual(plain.map(() => []));
   });
 
   it('cada proyecto cumple las reglas de un proyecto creado desde el panel', async () => {
@@ -262,8 +293,6 @@ describe('los datos iniciales cumplen las reglas del panel', () => {
       );
       expect(role.startsWith(`/${name}-orquestador MODO AUTÓNOMO`), name).toBe(true);
     }
-    const other = await readFile(join(REPO_SEEDS, 'agents/padre-desarrollo/ROLE.md'), 'utf8');
-    expect(other.startsWith('/')).toBe(false);
   });
 });
 

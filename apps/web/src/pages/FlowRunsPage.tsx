@@ -22,6 +22,7 @@ import { useMemo } from 'react';
 import { Link, useParams } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
+import { FlowRunFeedback } from '../FlowRunFeedback.js';
 import { ENGINE_LABELS } from '../EngineLogo.js';
 import { FlowGraph, type FlowGraphNodeState } from '../FlowGraph.js';
 import { Icon } from '../icons.js';
@@ -879,6 +880,8 @@ function FlowRunDetail({ id }: { id: string }) {
         flowFinished={finished}
       />
       <FlowRunSteps steps={steps} flowFinished={finished} now={now} />
+
+      <FlowRunFeedback key={id} flowRunId={id} finished={finished} />
 
       <section className="card log" aria-label="Bitácora">
         <div className="log-head">

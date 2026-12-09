@@ -17,7 +17,7 @@ import {
 import { RunNotOwnedError, type ControlPlane } from '../control-plane.js';
 import { EventSender } from '../event-sender.js';
 import { storeEvidence } from '../evidence.js';
-import { finishWithRetry, type RunningJob } from '../job.js';
+import { finishWithRetry, uploadArtifactWithRetry, type RunningJob } from '../job.js';
 import type { BundleServer } from './bundle-server.js';
 import { FingerprintStore, nativeChanges, nativeFingerprint } from './fingerprint.js';
 import {
@@ -661,10 +661,23 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
         info(`la prueba dejó ${String(videos.length)} videos: se toma el último`);
       const media = await prepareVideo(video.path, output, options, check);
       const shots = await screenshots(media, output, recipe.screenshotEverySeconds, options, check);
-      await controlPlane.uploadArtifact(job.runId, 'grabacion.mp4', await readFile(media));
+      const retry = { stopped, log };
+      await uploadArtifactWithRetry(
+        controlPlane,
+        job.runId,
+        'grabacion.mp4',
+        await readFile(media),
+        retry,
+      );
       info(`artefacto: grabacion.mp4 (${String((await stat(media)).size)} bytes)`);
       for (const shot of shots) {
-        await controlPlane.uploadArtifact(job.runId, basename(shot), await readFile(shot));
+        await uploadArtifactWithRetry(
+          controlPlane,
+          job.runId,
+          basename(shot),
+          await readFile(shot),
+          retry,
+        );
       }
       if (shots.length > 0) info(`artefactos: ${String(shots.length)} pantallazos`);
       if (failure !== null) throw new RecordingFailure(failure);

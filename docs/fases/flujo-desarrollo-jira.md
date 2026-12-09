@@ -68,7 +68,7 @@ cond-<s>  (campo insumos.<s>)
 - La subtarea pasa a "hecho" **después** de la revisión de Codex.
 - La dificultad es **por sistema** y la decide el paso `insumos` con los criterios de la skill `refinar-spec` (el refinador solo deja una global).
 - Los revisores del proyecto (Claude: `security-reviewer`, `api-revisor-codigo`…) siguen corriendo dentro del orquestador; Codex es la segunda revisión, desde el flujo. El branch acumula los tres sistemas, así que el rol de `revisor-codex` acota la revisión a las rutas del sistema de su autor (`services/` y `contracts/`, `apps/web/`, `apps/mobile/`).
-- **Insumos como archivos**: `caso` deja `SPEC-<CLAVE>.md` como artefacto e `insumos` deja la lectura de Figma (`FIGMA.md` e imágenes); autores y revisor los reciben por `inputs.files` en `/home/agent/insumos/`. Un resumen en un campo de texto es poco para un orquestador.
+- **Insumos como archivos**: `caso` deja `SPEC-<CLAVE>.md` como artefacto e `insumos` deja la lectura de Figma (`FIGMA.md`, imágenes y recursos; desde el 8 dic 2026 con la skill `figma-desarrollo`, ver Notas de cierre); autores y revisor los reciben por `inputs.files` en `/home/agent/insumos/`. Un resumen en un campo de texto es poco para un orquestador.
 - `faltantes` y las dudas van como **un campo de texto ya formateado** (≤ 3.000 caracteres): un arreglo en `{{…}}` sale unido con comas.
 - `cierre` recibe las salidas de los autores (las de los que no corrieron llegan `null`) y lee `git log` del branch.
 
@@ -153,7 +153,7 @@ Grabación del branch y video (queda para la fase 24), pull requests, orden din�
 - **Los padres no llevan Figma ni Jira.** El diseño les llega como archivos; así el token de Figma tampoco está en el sandbox que programa.
 - **Un fallo de Jira no detiene el desarrollo:** los pasos de traza devuelven `no-se-pudo` en su salida y el flujo sigue; el cierre lo lista como pendiente.
 - **`maxDurationSeconds` del flujo: 24 h; `maxCostUsd`: 60.**
-- El flujo está asignado a `agente-fabric` desde el 7 dic 2026 (pedido del usuario): `@agente-fabric DA-62` lo lanza. También lo tiene `dev-cara`, el agente de cara de las pruebas por la API, que no tiene listener de Slack.
+- El flujo está asignado a `agente-fabric` desde el 7 dic 2026 (pedido del usuario): `@agente-fabric DA-62` lo lanza. `dev-cara`, el agente de cara de las pruebas por la API, se borró de la base el 9 dic 2026 con sus cuatro corridas (entre ellas `3ba0c7b5`, la de DA-62): de esas corridas queda lo escrito aquí y en `docs/mejora-de-flujos.md`.
 - Agentes con MCP o API (no van en `seeds/`; roles en `flujo-desarrollo-jira/agentes/`):
 
 | Agente | Motor | Límites | MCP / API | Skills | Bloqueado |
@@ -185,13 +185,13 @@ Con el runner real, sobre `hnba-digitalapp` y un proyecto de prueba:
 
 ### Fase 3. Informe de avance — programada, falta verla en Slack
 
-Migración `0016_informe_avance`, ajuste `slack_progress_seconds`, `buildFlowProgressText` y `reportFlowProgress`, con pruebas (4 en `slack.test.ts`, más las de `core`). `pnpm lint`, `typecheck` y `test` (1.467) pasan. Desplegado el 7 dic 2026 (`docker compose up -d --build`): la migración se aplicó, el ajuste sale en 300 y el runner siguió latiendo. **Falta** verlo en un hilo real: las pruebas de este trabajo se lanzaron por la API, sin hilo, así que no generaron informes. Para verlo: asignar el flujo `desarrollo-jira` a un agente con listener de Slack (o darle tokens a `dev-cara`), poner el ajuste en 1 minuto y mencionar al agente con la clave de un caso.
+Migración `0016_informe_avance`, ajuste `slack_progress_seconds`, `buildFlowProgressText` y `reportFlowProgress`, con pruebas (4 en `slack.test.ts`, más las de `core`). `pnpm lint`, `typecheck` y `test` (1.467) pasan. Desplegado el 7 dic 2026 (`docker compose up -d --build`): la migración se aplicó, el ajuste sale en 300 y el runner siguió latiendo. **Falta** verlo en un hilo real: las pruebas de este trabajo se lanzaron por la API, sin hilo, así que no generaron informes. Para verlo: poner el ajuste en 1 minuto y mencionar a `agente-fabric`, que ya tiene el flujo y listener de Slack, con la clave de un caso.
 
 ### Fases 4 a 7. Desarrollo
 
 - Agentes en `seeds/`: `padre-orquestador-web` (actualizado), `-movil`, `-api`, `dev-directo`, `revisor-codex` (Codex). Skill `preparar-java`.
 - Proyecto `hnba-digitalapp`: se agregaron a la red los hosts de Node, Yarn, npm, Corretto y Maven.
-- Flujo completo: 33 pasos, validado sin problemas; exportado en [flujo-desarrollo-jira/flujo.json](flujo-desarrollo-jira/flujo.json).
+- Flujo completo: 33 pasos (35 desde la versión 4), validado sin problemas; exportado en [flujo-desarrollo-jira/flujo.json](flujo-desarrollo-jira/flujo.json).
 - **hnba-digitalapp:** el modo autónomo de los tres orquestadores, `mvn25` fuera de macOS y la excepción en `CLAUDE.md` y la constitución están en el branch local `chore/orquestadores-modo-autonomo` (commit `1131ace`, nace de `origin/feature/mvp-v1`, **sin push**). Lo integra el usuario. Mientras no esté en el branch base, los padres funcionan igual: su rol repite esas reglas.
 - **No probado:** caso fácil (`dev-directo`), Móvil (necesita `RUNNER_SANDBOX_MEMORY=8g`) y Backend dentro del flujo; no hay casos refinados de esos tipos. `preparar-java` como skill se probó suelta en la fase 0, no desde `padre-orquestador-api`.
 
@@ -221,6 +221,60 @@ DA-62 ("Rediseño posición consolidada del aplicativo web"), lanzado por la API
 - El apartado "Modo autónomo" de las skills de hnba **no se ejercitó** (ni que sin la marca sigan preguntando): se probará cuando el branch esté integrado. Ese branch cambia además `.specify/memory/constitution.md`, que pide aprobación explícita y no lleva subida de versión: lo decide el usuario al integrarlo.
 - **No probado en este recorrido:** lanzarlo desde Slack (informes de avance, entrega en el hilo), cancelar a mitad de un orquestador, reiniciar `app` durante el flujo, y la pregunta "seguir / cancelar" tras dos vueltas con observaciones.
 
+
+### Revisión tras DA-62: el resultado no se parecía al Figma (8 dic 2026)
+
+El recorrido de arriba "pasó" y entregó "✅ desarrollo terminado", pero la pantalla no se parecía al diseño. Se revisó la corrida (salidas, artefactos, eventos y lo que quedó en el branch) y se cambió el flujo. **No se volvió a correr:** lo de abajo está guardado y validado, no probado.
+
+La revisión siguiente empieza por las predicciones de esta entrada en la bitácora: [../mejora-de-flujos.md](../mejora-de-flujos.md).
+
+**Dónde falló, por orden de peso**
+
+1. **El design system le ganó al Figma.** Quien programó vio las imágenes y descartó cabecera y menú oscuros, íconos, fondo de marca, panel de movimientos y tarjeta seleccionada ancha, citando el `DESIGN_SYSTEM.md` de hnba (§11, §7, §5.3, §5.4). `plan_web` decía "Seguir FIGMA.md y DESIGN_SYSTEM" sin orden; el rol del padre mandaba decidir por compatibilidad y convenciones y no tocar lo pendiente de definir; y los agentes web de hnba miden contra el design system, no contra el Figma.
+2. **Nadie comprobó el parecido.** El autor dijo `terminado: "no"` por el criterio "se ve como el diseño" y ningún paso leía ese campo. `revisor-codex` leyó `FIGMA.md` pero no abrió las imágenes, y su rol excluía de las observaciones lo que el autor anotara como pendiente.
+3. **La Entrega decía "terminado" siempre.**
+4. **El diseño llegaba pobre.** `leer-figma` está hecha para refinar: un `FIGMA.md` de 2.290 bytes en prosa y dos imágenes a 960×540 de la misma pantalla. Sin colores, tipografía, medidas ni recursos. Agravó; no fue lo que decidió.
+5. Sin navegador en el sandbox, y el Inicio de hnba pide un login real de Auth0 en `yarn dev`.
+
+No eran fallos del flujo: la contraparte y la hora de cada movimiento (el contrato no las trae) y los dos bloques fuera de alcance. La captura con la que se comparó estaba en modo oscuro; el Figma solo define el claro.
+
+**Decisiones del usuario:** cuando el Figma y el design system chocan, manda siempre el Figma, y el flujo cambia tokens y documento en un commit aparte. Íconos, logo y fondos se exportan del Figma como archivos y entran al repo como recursos propios, sin dependencia nueva. Esto va contra la regla de hnba de aprobar a mano cada cambio de su design system: el rol del padre dice que el encargo es esa aprobación.
+
+**Qué cambió** (datos por la API, con su copia en el repo; ningún cambio de código)
+
+| Qué | Versión | Cambio |
+|---|---|---|
+| Skill `figma-desarrollo` | 2 (nueva, en `seeds/`) | Paquete para quien programa: `FIGMA.md` por sección con medidas, colores, radios, sombras y tipografía sacados de los nodos (`scripts/nodos.jq`), pantalla a escala 1 y hasta 6 recortes a escala 2, hasta 8 recursos SVG o PNG, tabla de choques con el design system y lista de lo que queda fuera |
+| Skill `validar-desarrollo` | 2 | Usa `figma-desarrollo`; un choque con el design system no es faltante; el plan de un sistema con diseño dice "manda el Figma" y sube a 2.500 caracteres |
+| Skill `traza-jira` | 2 | La parte D deja `estado` y lista cada desvío del diseño |
+| `dev-insumos` | 2 | Skills `validar-desarrollo` y `figma-desarrollo` (la API `figma` queda ligada a esta); 45 min y 150 turnos |
+| `padre-orquestador-web` | 5 | Sección "El diseño manda"; modelo `opus` |
+| `padre-orquestador-movil`, `dev-directo` | 4 | La misma regla |
+| Los cuatro que programan (también `padre-orquestador-api`, v3) | | `terminado` es `no` solo por algo suyo sin hacer: lo que el sandbox no puede correr (navegador, e2e) va en `pendientes`. Sin esto, todo caso web llegaría como "con pendientes" |
+| `revisor-codex` | 3 | Abre las imágenes y compara sección por sección; un criterio sin cumplir es observación aunque el autor lo anote como pendiente; su mensaje final nombra las imágenes que abrió (Codex no deja evento al mirarlas) |
+| `dev-jira-cierre` | 2 | Regla de `estado` |
+| Flujo `desarrollo-jira` | 4 (35 pasos) | Los seis autores dejan `diseno` y `desvios`; las Revisiones reciben la salida de su autor y pasan a `maxRounds: 3`; `cierre` recibe `terminado`, `diseno`, `desvios` y los veredictos y deja `estado`; Condición `estado-final` → `entrega` o la nueva `entrega-parcial` ("⚠️ entregado con pendientes") |
+
+`leer-figma` no se tocó: la usa `agente-refinador` y los agentes toman siempre la última versión de una skill.
+
+**Comprobado sin correr el flujo:** `validar-flujo.ts` sin problemas, `problems` vacío tras guardar, y la vista previa de `insumos`, `orq-web`, `rev-orq-web` y `cierre` con las reglas, los campos y las skills nuevas. `nodos.jq` se probó con una respuesta de Figma armada a mano, no con una real.
+
+**Sin probar hasta la próxima corrida**
+
+- Que `figma-desarrollo` quepa en los límites de la API de Figma y en los 20 artefactos de un paso, y que `nodos.jq` lea bien un archivo real (y que el `jq` del sandbox lo acepte).
+- Que quien programa siga el Figma frente al design system de hnba, y que sus subagentes de diseño no lo devuelvan al design system.
+- Que Codex abra las imágenes.
+- La rama `entrega-parcial`, y la pregunta "seguir / cancelar" al agotar las tres vueltas. Un revisor más exigente la hace más probable, y **sin hilo de Slack esa pregunta hace fallar el flujo**: hay que lanzarlo desde Slack.
+- El costo: `padre-orquestador-web` con `opus`, una tercera vuelta y un paso `insumos` más largo suben lo que costó el recorrido anterior (US$ 7,56). Estimación sin medir: entre US$ 20 y 35 para un caso como DA-62. El tope del flujo sigue en US$ 60: al llegar, el motor no arranca más pasos y el flujo falla, con lo ya subido en el branch.
+- Las versiones 3 de `padre-orquestador-web` y `-movil`, la 2 de `-api` y la 3 de `dev-directo` quedaron con una frase dañada (un error al guardarlas); las vigentes la corrigen. No restaurar esas.
+
+Al relanzar DA-62 nace un branch nuevo desde `feature/mvp-v1`; no continúa `code-mill/3ba0c7b5`. El resultado se compara en modo claro.
+
+**Queda fuera**
+
+- **Verlo en un navegador.** Hace falta Chromium en el sandbox (sin probar: hosts de descarga y paquetes del sistema) y una entrada al Inicio de hnba sin Auth0 (su `TODO(decision)` TD-5). Hasta entonces el parecido se revisa contra el código y las dos entregas lo dicen.
+- **hnba-digitalapp.** Su `DESIGN_SYSTEM.md` (línea 3), `/web-orquestador` y los agentes `web-*` siguen diciendo que manda el design system, y `/web-orquestador` no tiene el paso "Referencia de Figma" que sí tiene el de móvil. Hoy lo corrige el rol del padre; conviene alinearlo en el proyecto.
+- Contraparte y hora de los movimientos: piden cambio de contrato, otro caso.
 
 ### Queda por limpiar a mano
 

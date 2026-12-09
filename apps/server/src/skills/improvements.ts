@@ -85,7 +85,7 @@ export function registerSkillImprovementRoutes(
     let proposalProblem: string | null = null;
     if (row.status === 'proposed' && isTerminalRunStatus(run.status)) {
       if (run.status !== 'succeeded') {
-        proposalProblem = `La ejecución del mejorador terminó "${run.status}" y no dejó propuesta`;
+        proposalProblem = 'La ejecución del mejorador no terminó bien y no dejó propuesta';
       } else {
         const [artifact] = await db
           .select()

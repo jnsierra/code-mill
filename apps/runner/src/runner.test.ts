@@ -11,12 +11,19 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildRunPrompt, type RunnerJob } from '@code-mill/core';
+import {
+  FLOW_FEEDBACK_REPORT_ARTIFACT,
+  buildFlowFeedbackInstruction,
+  buildRunPrompt,
+  flowFeedbackReportSchema,
+  type RunnerJob,
+} from '@code-mill/core';
 import { FakeSandboxDriver, type FakeExecScript } from '@code-mill/sandbox';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { unpackBundle } from './bundle-archive.js';
 import { FAKE_BRANCH_COMMIT } from './recording/fake.js';
 import { fakeEngineScript, outputSchemaInPrompt } from './fake-engine.js';
+import { ControlPlaneError, RunNotOwnedError } from './control-plane.js';
 import { runJob } from './job.js';
 import {
   NoRepo,
@@ -665,6 +672,88 @@ describe('un trabajo', () => {
     expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
   });
 
+  describe('si el plano de control no responde al subir un artefacto', () => {
+    const withArtifact = async (driverOptions: { script: typeof quickScript }) => {
+      const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, ...driverOptions });
+      const job = makeJob({ skills: [] });
+      const artifacts = join(sandboxRoot, job.sandboxName, 'home/agent/artifacts');
+      await mkdir(artifacts, { recursive: true });
+      await writeFile(join(artifacts, 'informe.json'), '{}');
+      return { driver, job };
+    };
+    const logsOf = (runId: string) =>
+      (controlPlane.events.get(runId) ?? [])
+        .filter((event) => event.type === 'log')
+        .map((event) => String(event.payload.text));
+
+    it('reintenta y lo sube una sola vez', async () => {
+      const { driver, job } = await withArtifact({ script: quickScript });
+      controlPlane.failArtifactTimes = 3;
+      await runJob(job, { ...env(driver), artifactRetryDelaysMs: [1, 1, 1, 1] }).done;
+      expect(controlPlane.artifactAttempts).toBe(4);
+      expect(controlPlane.artifacts.map((artifact) => artifact.name)).toEqual(['informe.json']);
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    });
+
+    it('un 5xx también se reintenta; un rechazo (4xx) no', async () => {
+      const first = await withArtifact({ script: quickScript });
+      controlPlane.failArtifactTimes = 1;
+      controlPlane.failArtifactWith = () => new ControlPlaneError(503, 'reiniciando');
+      await runJob(first.job, { ...env(first.driver), artifactRetryDelaysMs: [1] }).done;
+      expect(controlPlane.artifacts.map((artifact) => artifact.name)).toEqual(['informe.json']);
+
+      const second = await withArtifact({ script: quickScript });
+      controlPlane.artifactAttempts = 0;
+      controlPlane.failArtifactTimes = 1;
+      controlPlane.failArtifactWith = () => new ControlPlaneError(413, 'pesa demasiado');
+      await runJob(second.job, { ...env(second.driver), artifactRetryDelaysMs: [1, 1] }).done;
+      expect(controlPlane.artifactAttempts).toBe(1);
+      expect(logsOf(second.job.runId)).toContain(
+        'no se pudieron recoger los artefactos: pesa demasiado',
+      );
+      expect(controlPlane.finished.get(second.job.runId)?.status).toBe('succeeded');
+    });
+
+    it('cuando se acaban los intentos deja el aviso y la ejecución termina igual', async () => {
+      const { driver, job } = await withArtifact({ script: quickScript });
+      controlPlane.failArtifactTimes = 10;
+      await runJob(job, { ...env(driver), artifactRetryDelaysMs: [1, 1] }).done;
+      expect(controlPlane.artifactAttempts).toBe(3);
+      expect(controlPlane.artifacts).toEqual([]);
+      expect(logsOf(job.runId)).toContain('no se pudieron recoger los artefactos: red caída');
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+      expect(await driver.list()).toEqual([]);
+    });
+
+    it('una ejecución que ya no es de este runner no se reintenta', async () => {
+      const { driver, job } = await withArtifact({ script: quickScript });
+      const notOwned = controlPlane.notOwned;
+      controlPlane.failArtifactWith = () => {
+        notOwned.add(job.runId);
+        return new RunNotOwnedError(job.runId);
+      };
+      controlPlane.failArtifactTimes = 1;
+      await runJob(job, { ...env(driver), artifactRetryDelaysMs: [1, 1, 1] }).done;
+      expect(controlPlane.artifactAttempts).toBe(1);
+      expect(controlPlane.finished.has(job.runId)).toBe(false);
+      expect(await driver.list()).toEqual([]);
+    });
+
+    it('cancelar durante los reintentos no espera a que se acaben', async () => {
+      const { driver, job } = await withArtifact({ script: quickScript });
+      controlPlane.failArtifactTimes = 10;
+      const running = runJob(job, { ...env(driver), artifactRetryDelaysMs: [30, 60_000, 60_000] });
+      controlPlane.failArtifactWith = () => {
+        running.stop('cancel');
+        return new Error('red caída');
+      };
+      await running.done;
+      expect(controlPlane.artifactAttempts).toBe(1);
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('cancelled');
+      expect(await driver.list()).toEqual([]);
+    });
+  });
+
   it('un artefacto de más de 50 MiB se omite y queda dicho como dato, con su nombre y su tamaño', async () => {
     const driver = new FakeSandboxDriver({ rootDir: sandboxRoot, script: quickScript });
     const job = makeJob({ skills: [] });
@@ -1296,6 +1385,39 @@ describe('motor simulado', () => {
     expect(JSON.parse(finished?.output ?? '')).toEqual({ tipo: 'feature', puntos: 0 });
     // Al eliminar el sandbox simulado no queda nada suyo en el disco.
     expect(await readdir(sandboxRoot)).toEqual([]);
+  });
+
+  it('si el pedido es el análisis de una corrida, deja un informe que cumple el esquema', async () => {
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      cleanOnRemove: true,
+      script: fakeEngineScript(0, sandboxRoot),
+    });
+    const instruction = buildFlowFeedbackInstruction({
+      run: {
+        id: '10000000-0000-4000-8000-000000000009',
+        flowName: 'demo',
+        flowVersion: 1,
+        status: 'succeeded',
+        instruction: 'Haz algo',
+        branch: null,
+        steps: [],
+      },
+      expected: 'una cosa',
+      delivered: 'otra',
+      artifacts: [],
+    });
+    const job = makeJob({
+      skills: [],
+      prompt: buildRunPrompt({ rolePrompt: 'Rol.', instruction }),
+    });
+    await runJob(job, env(driver)).done;
+
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    const report = controlPlane.artifacts.find(
+      (artifact) => artifact.name === FLOW_FEEDBACK_REPORT_ARTIFACT,
+    );
+    expect(flowFeedbackReportSchema.safeParse(JSON.parse(report?.text ?? '')).success).toBe(true);
   });
 
   it('con la opción de artefactos deja una imagen y un documento que lista lo que recibió', async () => {

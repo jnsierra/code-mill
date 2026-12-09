@@ -316,7 +316,7 @@ describe('aplicar y rechazar', () => {
     const failed = viewOf(
       await admin.request({ method: 'GET', url: `/api/skill-improvements/${created.id}` }),
     );
-    expect(failed.proposalProblem).toContain('failed');
+    expect(failed.proposalProblem).toContain('no terminó bien');
   });
 
   it('rechazar la deja rechazada y ya no se puede aplicar', async () => {

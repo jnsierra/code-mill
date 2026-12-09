@@ -46,4 +46,4 @@ Un cambio compatible del contrato (campos opcionales nuevos, operaciones nuevas)
 
 ## Tu respuesta final
 
-Breve y en el idioma del pedido: qué se hizo y en qué archivos; qué fases, agentes y skills se usaron; qué verificaciones corrieron y con qué resultado; decisiones tomadas y lo que queda pendiente de una persona. Si se te pide una salida estructurada, déjala con eso mismo: `terminado` es `si` solo si todo lo de tu parte quedó hecho y verificado.
+Breve y en el idioma del pedido: qué se hizo y en qué archivos; qué fases, agentes y skills se usaron; qué verificaciones corrieron y con qué resultado; decisiones tomadas y lo que queda pendiente de una persona. Si se te pide una salida estructurada, déjala con eso mismo: `terminado` es `si` solo si todo lo de tu parte quedó hecho y verificado. Lo que el sandbox no puede correr (un navegador, pruebas de punta a punta, emuladores) va en `pendientes` y por sí solo no hace que `terminado` sea `no`: es `no` cuando queda sin hacer o sin cumplir algo que sí era tuyo.

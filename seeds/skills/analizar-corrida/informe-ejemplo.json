@@ -1,0 +1,41 @@
+{
+  "sintoma": "La pantalla entregada no usa los colores ni las medidas del diseño.",
+  "pasoPerdido": {
+    "paso": "programar",
+    "vuelta": 1,
+    "explicacion": "Recibió las medidas del diseño en sus insumos y decidió seguir las convenciones del proyecto."
+  },
+  "causa": {
+    "tipo": "regla-en-conflicto",
+    "explicacion": "El rol manda seguir las convenciones del proyecto y ningún texto dice qué pesa más cuando chocan con el diseño.",
+    "evidencia": [
+      {
+        "donde": "corrida/AGENTES.md, rol de \"programador\"",
+        "cita": "Sigue siempre las convenciones del proyecto."
+      }
+    ]
+  },
+  "agravantes": [
+    {
+      "que": "La revisión aprobó sin abrir las imágenes del diseño.",
+      "evidencia": "corrida/EVENTOS.md, paso \"revision\" vuelta 1: ninguna lectura de los insumos."
+    }
+  ],
+  "fueraDelFlujo": ["La captura de referencia estaba en modo oscuro y la app corre en claro."],
+  "preguntas": ["Cuando el diseño y las convenciones del proyecto chocan, ¿cuál manda?"],
+  "sugerencias": [
+    {
+      "pieza": "rol",
+      "nombre": "programador",
+      "cambio": "Agregar: \"Si el diseño y las convenciones del proyecto chocan, manda el diseño; anota cada choque en la salida.\"",
+      "porQue": "Es la regla que faltaba y la que decidió el resultado."
+    }
+  ],
+  "predicciones": [
+    {
+      "que": "La salida del paso \"programar\" lista los choques con las convenciones.",
+      "dondeMirar": "Detalle de la corrida, salida del paso \"programar\"."
+    }
+  ],
+  "limites": ["No se pudo ver la app corriendo: el sandbox no tiene navegador."]
+}

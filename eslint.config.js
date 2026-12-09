@@ -7,7 +7,8 @@ import tseslint from 'typescript-eslint';
 export default tseslint.config(
   // `data/`: datos locales (como en .gitignore); con un runner arrancado desde apps/runner, sus
   // clones de los repos de los proyectos, que traen su propia configuración de ESLint.
-  { ignores: ['**/dist/', '**/coverage/', '**/node_modules/', '**/data/'] },
+  // `.claude/` trae scripts de skills de Claude Code: no son parte de ningún paquete.
+  { ignores: ['**/dist/', '**/coverage/', '**/node_modules/', '**/data/', '.claude/'] },
   js.configs.recommended,
   {
     files: ['**/*.js'],

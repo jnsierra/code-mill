@@ -922,47 +922,35 @@ function OutputEditor(props: {
       <Problems list={slots.at('config.output')} />
       {output !== undefined && (
         <>
-          <table className="designer-table" aria-label="Campos de la salida">
-            <thead>
-              <tr>
-                <th>Campo</th>
-                <th>Tipo</th>
-                <th>Valores posibles</th>
-                <th>Descripción</th>
-                <th>Siempre</th>
-                <th aria-label="Acciones" />
-              </tr>
-            </thead>
-            <tbody>
-              {Object.entries(output.properties).map(([name, field]) => (
-                <OutputFieldRow
-                  key={name}
-                  name={name}
-                  field={field}
-                  required={(output.required ?? []).includes(name)}
-                  problems={slots.at(`config.output.properties.${name}`)}
-                  onRename={(to) => {
-                    const renamed = renameOutputField(output, name, to);
-                    if (renamed === null) {
-                      setRenameError(`Ya hay un campo "${to}" en la salida.`);
-                      return;
-                    }
-                    setRenameError(null);
-                    props.onChange(renamed);
-                  }}
-                  onChange={(next) => {
-                    props.onChange(setOutputField(output, name, next));
-                  }}
-                  onRequired={(required) => {
-                    props.onChange(setOutputRequired(output, name, required));
-                  }}
-                  onRemove={() => {
-                    props.onChange(removeOutputField(output, name));
-                  }}
-                />
-              ))}
-            </tbody>
-          </table>
+          <div className="output-fields" role="list" aria-label="Campos de la salida">
+            {Object.entries(output.properties).map(([name, field]) => (
+              <OutputFieldRow
+                key={name}
+                name={name}
+                field={field}
+                required={(output.required ?? []).includes(name)}
+                problems={slots.at(`config.output.properties.${name}`)}
+                onRename={(to) => {
+                  const renamed = renameOutputField(output, name, to);
+                  if (renamed === null) {
+                    setRenameError(`Ya hay un campo "${to}" en la salida.`);
+                    return;
+                  }
+                  setRenameError(null);
+                  props.onChange(renamed);
+                }}
+                onChange={(next) => {
+                  props.onChange(setOutputField(output, name, next));
+                }}
+                onRequired={(required) => {
+                  props.onChange(setOutputRequired(output, name, required));
+                }}
+                onRemove={() => {
+                  props.onChange(removeOutputField(output, name));
+                }}
+              />
+            ))}
+          </div>
           {renameError !== null && (
             <p className="bad-text" role="alert">
               {renameError}
@@ -1012,73 +1000,44 @@ function OutputFieldRow(props: {
     }
   };
   return (
-    <>
-      <tr>
-        <td>
-          <CommitInput
-            label={`Nombre del campo ${props.name}`}
-            className="mono"
-            value={props.name}
-            onCommit={props.onRename}
-          />
-        </td>
-        <td>
-          <div className="stack-tight">
-            <select
-              aria-label={`Tipo del campo ${props.name}`}
-              value={fieldTypeOf(field)}
-              onChange={(event) => {
-                props.onChange(changeFieldType(field, event.target.value as OutputFieldType));
-              }}
-            >
-              {OUTPUT_FIELD_TYPES.map((type) => (
-                <option key={type} value={type}>
-                  {OUTPUT_FIELD_TYPE_LABELS[type]}
-                </option>
-              ))}
-            </select>
-            {field.type === 'array' && (
-              <select
-                aria-label={`Tipo de cada elemento de ${props.name}`}
-                value={field.items.type}
-                onChange={(event) => {
-                  const items = changeFieldType(field.items, event.target.value as OutputFieldType);
-                  if (items.type !== 'array') props.onChange({ ...field, items });
-                }}
-              >
-                {OUTPUT_FIELD_TYPES.filter((type) => type !== 'array').map((type) => (
-                  <option key={type} value={type}>
-                    de {OUTPUT_FIELD_TYPE_LABELS[type].toLowerCase()}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-        </td>
-        <td>
-          {scalar.type === 'string' ? (
-            <ValueList
-              label={`Valores posibles de ${props.name}`}
-              placeholder="cualquiera"
-              values={scalar.enum ?? []}
-              onChange={setValues}
-            />
-          ) : (
-            <span className="muted">—</span>
-          )}
-        </td>
-        <td>
-          <input
-            aria-label={`Descripción del campo ${props.name}`}
-            value={field.description ?? ''}
+    <div className="output-field" role="listitem">
+      <div className="output-field-head">
+        <CommitInput
+          label={`Nombre del campo ${props.name}`}
+          className="mono"
+          value={props.name}
+          onCommit={props.onRename}
+        />
+        <select
+          aria-label={`Tipo del campo ${props.name}`}
+          value={fieldTypeOf(field)}
+          onChange={(event) => {
+            props.onChange(changeFieldType(field, event.target.value as OutputFieldType));
+          }}
+        >
+          {OUTPUT_FIELD_TYPES.map((type) => (
+            <option key={type} value={type}>
+              {OUTPUT_FIELD_TYPE_LABELS[type]}
+            </option>
+          ))}
+        </select>
+        {field.type === 'array' && (
+          <select
+            aria-label={`Tipo de cada elemento de ${props.name}`}
+            value={field.items.type}
             onChange={(event) => {
-              const rest = without(field, 'description');
-              const text = event.target.value;
-              props.onChange(text === '' ? rest : { ...rest, description: text });
+              const items = changeFieldType(field.items, event.target.value as OutputFieldType);
+              if (items.type !== 'array') props.onChange({ ...field, items });
             }}
-          />
-        </td>
-        <td>
+          >
+            {OUTPUT_FIELD_TYPES.filter((type) => type !== 'array').map((type) => (
+              <option key={type} value={type}>
+                de {OUTPUT_FIELD_TYPE_LABELS[type].toLowerCase()}
+              </option>
+            ))}
+          </select>
+        )}
+        <label className="check" title="El agente tiene que dejar siempre este campo">
           <input
             type="checkbox"
             aria-label={`${props.name} es obligatorio`}
@@ -1087,26 +1046,43 @@ function OutputFieldRow(props: {
               props.onRequired(event.target.checked);
             }}
           />
-        </td>
-        <td>
-          <button
-            type="button"
-            className="button quiet small"
-            aria-label={`Quitar el campo ${props.name}`}
-            onClick={props.onRemove}
-          >
-            Quitar
-          </button>
-        </td>
-      </tr>
-      {props.problems.length > 0 && (
-        <tr>
-          <td colSpan={6}>
-            <Problems list={props.problems} />
-          </td>
-        </tr>
+          Siempre
+        </label>
+        <button
+          type="button"
+          className="button quiet small"
+          aria-label={`Quitar el campo ${props.name}`}
+          onClick={props.onRemove}
+        >
+          Quitar
+        </button>
+      </div>
+      <label>
+        <span className="sr-only">Descripción</span>
+        <input
+          aria-label={`Descripción del campo ${props.name}`}
+          placeholder="Descripción: qué debe poner aquí el agente"
+          value={field.description ?? ''}
+          onChange={(event) => {
+            const rest = without(field, 'description');
+            const text = event.target.value;
+            props.onChange(text === '' ? rest : { ...rest, description: text });
+          }}
+        />
+      </label>
+      {scalar.type === 'string' && (
+        <div className="output-field-values">
+          <span className="field-label">Valores posibles</span>
+          <ValueList
+            label={`Valores posibles de ${props.name}`}
+            placeholder="cualquiera"
+            values={scalar.enum ?? []}
+            onChange={setValues}
+          />
+        </div>
       )}
-    </>
+      <Problems list={props.problems} />
+    </div>
   );
 }
 

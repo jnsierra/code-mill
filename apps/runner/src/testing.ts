@@ -58,7 +58,17 @@ export class FakeControlPlane implements ControlPlane {
     return Promise.resolve({ status: 'running' as const, stop: false });
   }
   artifacts: { runId: string; name: string; text: string; content: Buffer }[] = [];
+  /** Cuántas subidas siguientes fallan, y con qué: por defecto, la red caída. */
+  failArtifactTimes = 0;
+  failArtifactWith: () => Error = () => new Error('red caída');
+  artifactAttempts = 0;
   uploadArtifact(runId: string, name: string, content: Buffer) {
+    this.artifactAttempts += 1;
+    if (this.notOwned.has(runId)) return Promise.reject(new RunNotOwnedError(runId));
+    if (this.failArtifactTimes > 0) {
+      this.failArtifactTimes -= 1;
+      return Promise.reject(this.failArtifactWith());
+    }
     this.artifacts.push({ runId, name, text: content.toString(), content });
     return Promise.resolve();
   }

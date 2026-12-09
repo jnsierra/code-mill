@@ -44,6 +44,7 @@ import { recordAudit } from '../audit.js';
 import {
   loadStepBundle,
   loadStepEvidence,
+  loadRunInputFiles,
   loadStepInputFiles,
   loadStepOutputSchema,
 } from '../flows/step-output.js';
@@ -598,8 +599,8 @@ async function buildAgentJob(
   const outputSchema =
     run.flowRunStepId === null ? null : await loadStepOutputSchema(tx, run.flowRunStepId);
   // Y puede recibir archivos de pasos anteriores: el runner los descarga y los deja en el sandbox.
-  const inputFiles =
-    run.flowRunStepId === null ? [] : await loadStepInputFiles(tx, run.flowRunStepId);
+  // El análisis de una corrida también recibe archivos: el material de esa corrida.
+  const inputFiles = await loadRunInputFiles(tx, run);
   // Un paso que escribe puede generar el bundle de JavaScript para una Grabación del branch.
   const bundle =
     run.flowRunStepId !== null &&

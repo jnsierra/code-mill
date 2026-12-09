@@ -1,0 +1,10 @@
+{
+  "name": "analista-de-corridas",
+  "description": "Analiza una corrida terminada de un flujo a partir de lo que una persona esperaba y lo que se entregó. Solo lee: deja un informe con la causa, sugerencias y predicciones, y una persona decide qué cambiar.",
+  "engine": "claude",
+  "model": "opus",
+  "maxDurationSeconds": 2400,
+  "maxTurns": 150,
+  "disallowedTools": ["WebFetch", "WebSearch"],
+  "skills": ["analizar-corrida"]
+}

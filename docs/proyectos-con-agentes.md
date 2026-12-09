@@ -32,7 +32,9 @@ En el log de la ejecución se ve así:
 
 ## Las dos formas de un agente padre
 
-### 1. El padre que delega (`padre-desarrollo`)
+### 1. El padre que delega
+
+El ejemplo de esta forma, `padre-desarrollo`, se retiró de `seeds/` el 9 dic 2026. Su rol sigue en el historial de git: `git show fcebc8f:seeds/agents/padre-desarrollo/ROLE.md`.
 
 El prompt de rol explica cómo trabajar y deja que el modelo elija los agentes del proyecto según el pedido. Sirve para cualquier proyecto y para pedidos pequeños o medianos. No puede lanzar las skills bloqueadas, y no debe imitarlas leyendo su archivo: Claude Code se lo prohíbe expresamente y el proyecto las reservó para una persona.
 
@@ -60,7 +62,7 @@ Los dos agentes están en `seeds/agents/` y se cargan en una base nueva. En una 
 
 ## Qué debe decir el prompt de rol
 
-Los agentes y skills de un proyecto están escritos para una persona sentada delante. El padre tiene que corregir cuatro cosas. Los textos probados están en `seeds/agents/padre-desarrollo/ROLE.md`.
+Los agentes y skills de un proyecto están escritos para una persona sentada delante. El padre tiene que corregir cuatro cosas. Los textos probados están en el rol de `padre-desarrollo` (en el historial de git, ver arriba) y en `seeds/agents/padre-orquestador-*/ROLE.md`.
 
 **Nadie responde.** La herramienta para preguntar no existe en modo headless. Un modelo al que se le pide preguntar no se bloquea: termina la ejecución con la pregunta escrita en su respuesta, y nadie la contesta. El padre debe decir que no hay nadie, que decida la opción más conservadora que cumpla el pedido, que siga, y que anote cada decisión en `/home/agent/artifacts/DECISIONES.md` (queda adjunto a la ejecución). Y debe pedirle que repita esa regla a cada subagente, porque el subagente no ve el prompt del padre. Conviene separar las decisiones que no le tocan (dependencias nuevas, contratos, rutas prohibidas) y mandarlas a una sección «Pendiente de una persona».
 

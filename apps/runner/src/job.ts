@@ -27,7 +27,7 @@ import { ENGINE_ADAPTERS } from '@code-mill/engines';
 import type { SandboxDriver } from '@code-mill/sandbox';
 import { MAX_ARTIFACT_BYTES, collectArtifacts } from './artifacts.js';
 import { packBundle, readBundleDir } from './bundle-archive.js';
-import { RunNotOwnedError, type ControlPlane } from './control-plane.js';
+import { ControlPlaneError, RunNotOwnedError, type ControlPlane } from './control-plane.js';
 import { EventSender } from './event-sender.js';
 import { projectEvidenceDir } from './evidence.js';
 import type { PushOutcome, RepoSource } from './repo-mirror.js';
@@ -45,6 +45,8 @@ export interface JobEnvironment {
    * recibe solo la subcarpeta de su proyecto, de solo lectura.
    */
   evidenceDir?: string | null;
+  /** Esperas entre intentos de subir un artefacto. Las pruebas las acortan. */
+  artifactRetryDelaysMs?: readonly number[] | undefined;
   log: (message: string) => void;
 }
 
@@ -384,6 +386,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     const cost =
       finished.outcome.costUsd === undefined ? {} : { costUsd: finished.outcome.costUsd };
     await uploadArtifacts();
+    // La subida puede esperar al plano de control: si entretanto se canceló, no terminó bien.
+    if (stopped() !== null) return stoppedResult();
     if (!finished.outcome.ok) {
       if (job.repoAccess === 'write') {
         events.push('log', {
@@ -462,7 +466,11 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     }
     if (bundle !== null) {
       // Ya subió el branch del que sale: la Grabación lo compara con el commit del manifiesto.
-      await controlPlane.uploadArtifact(job.runId, BUNDLE_ARTIFACT_NAME, bundle.archive);
+      await uploadArtifactWithRetry(controlPlane, job.runId, BUNDLE_ARTIFACT_NAME, bundle.archive, {
+        stopped,
+        log,
+        delaysMs: env.artifactRetryDelaysMs,
+      });
       events.push('log', {
         text: `bundle de JavaScript: ${BUNDLE_ARTIFACT_NAME} (${String(bundle.files)} archivos, ${String(
           bundle.archive.length,
@@ -571,7 +579,11 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
           });
           continue;
         }
-        await controlPlane.uploadArtifact(job.runId, artifact.name, artifact.content);
+        await uploadArtifactWithRetry(controlPlane, job.runId, artifact.name, artifact.content, {
+          stopped,
+          log,
+          delaysMs: env.artifactRetryDelaysMs,
+        });
         events.push('log', {
           text: `artefacto: ${artifact.name} (${artifact.content.length} bytes)`,
         });
@@ -638,6 +650,46 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   };
 
   return { runId: job.runId, stop, done: run() };
+}
+
+/** Esperas entre intentos de subir un artefacto: unos 20 s en total, menos que el plazo de un runner perdido. */
+export const ARTIFACT_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000, 6000, 8000];
+
+export interface UploadRetryOptions {
+  /** Si deja de dar `null`, no se intenta más: la ejecución se canceló o se le acabó el tiempo. */
+  stopped: () => unknown;
+  log: (message: string) => void;
+  delaysMs?: readonly number[] | undefined;
+}
+
+/**
+ * Sube un artefacto y reintenta si el plano de control no responde (red caída, tiempo agotado
+ * o un 5xx): un reinicio de `app` justo al terminar el motor no debe costar lo que el motor
+ * dejó. Un rechazo (4xx) o una ejecución que ya no es de este runner no se reintentan. El
+ * servidor acepta dos veces el mismo archivo, así que repetir una subida que sí llegó no falla.
+ * La usa también la grabación.
+ */
+export async function uploadArtifactWithRetry(
+  controlPlane: ControlPlane,
+  runId: string,
+  name: string,
+  content: Buffer,
+  { stopped, log, delaysMs = ARTIFACT_RETRY_DELAYS_MS }: UploadRetryOptions,
+): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await controlPlane.uploadArtifact(runId, name, content);
+      return;
+    } catch (error) {
+      const delay = delaysMs[attempt];
+      const rejected = error instanceof ControlPlaneError && error.status < 500;
+      if (error instanceof RunNotOwnedError || rejected || delay === undefined) throw error;
+      if (stopped() !== null) throw error;
+      log(`reintentando subir ${name} (${String(attempt + 1)}): ${(error as Error).message}`);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (stopped() !== null) throw error;
+    }
+  }
 }
 
 /** Informa el final, con reintentos ante un fallo de red. La usa también la grabación. */

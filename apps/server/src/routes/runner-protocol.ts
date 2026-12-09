@@ -7,12 +7,13 @@ import {
   runnerRegisterRequestSchema,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { createReadStream } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
 import { requireRunner } from '../auth/access-control.js';
-import { loadStepInputFiles } from '../flows/step-output.js';
+import { loadRunInputFiles } from '../flows/step-output.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import {
@@ -85,6 +86,17 @@ export function registerRunnerProtocolRoutes(
     },
   );
 
+  /** El id del artefacto de ese nombre si ya guarda exactamente esos bytes; si no, `null`. */
+  async function sameArtifact(runId: string, name: string, content: Buffer) {
+    const [row] = await db
+      .select()
+      .from(schema.runArtifacts)
+      .where(and(eq(schema.runArtifacts.runId, runId), eq(schema.runArtifacts.name, name)));
+    if (row?.sizeBytes !== content.length) return null;
+    const stored = await readFile(artifacts.pathOf(row.storageKey)).catch(() => null);
+    return stored?.equals(content) === true ? row.id : null;
+  }
+
   // El contenido llega como bytes (application/octet-stream) y se guarda con una clave propia.
   app.post(
     '/api/runner/runs/:id/artifacts/:name',
@@ -97,6 +109,10 @@ export function registerRunnerProtocolRoutes(
       }
       const content = request.body;
       await assertRunHeldBy(db, runner, id);
+      // El runner reintenta una subida cuya respuesta no le llegó: el mismo archivo otra vez no
+      // es un conflicto. Uno distinto con el mismo nombre sí.
+      const existing = await sameArtifact(id, name, content);
+      if (existing !== null) return reply.code(200).send({ artifactId: existing });
       const storageKey = await artifacts.save(id, content);
       try {
         const [row] = await db
@@ -113,6 +129,8 @@ export function registerRunnerProtocolRoutes(
       } catch (error) {
         await artifacts.remove(storageKey);
         if (isUniqueViolation(error)) {
+          const stored = await sameArtifact(id, name, content);
+          if (stored !== null) return reply.code(200).send({ artifactId: stored });
           throw new HttpError(409, 'conflict', 'La ejecución ya tiene un artefacto con ese nombre');
         }
         throw error;
@@ -120,19 +138,19 @@ export function registerRunnerProtocolRoutes(
     },
   );
 
-  // Un archivo que el paso recibe de un paso anterior. El runner solo puede pedir los que el
-  // motor eligió para esta ejecución, que son artefactos de pasos de su misma ejecución de
-  // flujo: con el id de cualquier otro artefacto responde 404.
+  // Un archivo de entrada de la ejecución. El runner solo puede pedir los de su lista
+  // (`loadRunInputFiles`): para el paso de un flujo, los que el motor eligió de pasos de su
+  // misma corrida; para el análisis de una corrida, el material y los artefactos elegidos de
+  // esa corrida. Con el id de cualquier otro artefacto responde 404.
   app.get('/api/runner/runs/:id/input-files/:artifactId', access, async (request, reply) => {
     const runner = requireRunner(request);
     const { id, artifactId } = inputFileParamsSchema.parse(request.params);
     await assertRunHeldBy(db, runner, id);
     const [run] = await db
-      .select({ flowRunStepId: schema.runs.flowRunStepId })
+      .select({ id: schema.runs.id, flowRunStepId: schema.runs.flowRunStepId })
       .from(schema.runs)
       .where(eq(schema.runs.id, id));
-    const allowed =
-      run?.flowRunStepId == null ? [] : await loadStepInputFiles(db, run.flowRunStepId);
+    const allowed = run ? await loadRunInputFiles(db, run) : [];
     const [artifact] = allowed.some((file) => file.artifactId === artifactId)
       ? await db.select().from(schema.runArtifacts).where(eq(schema.runArtifacts.id, artifactId))
       : [];
