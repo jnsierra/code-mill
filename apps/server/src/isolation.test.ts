@@ -39,6 +39,9 @@ interface Seeded {
   artifactId: string;
   flowRunId: string;
   improvementId: string;
+  /** Filas del canal de Slack asociado y del usuario de Slack permitido. */
+  slackChannelRowId: string;
+  slackUserRowId: string;
 }
 
 let ctx: TestContext;
@@ -114,6 +117,15 @@ async function seed(projectId: string): Promise<Seeded> {
     instruction: 'pedido del flujo',
   });
 
+  // Un canal pertenece a un solo proyecto; el mismo usuario de Slack puede estar en los dos.
+  await ok(admin, 'POST', `${api}/slack-channels`, {
+    slackChannelId: `C0AISLADO${projectId === ctx.projectId ? 'A' : 'B'}`,
+  });
+  const slackDetail = await ok<{
+    slackChannels: { id: string }[];
+    slackUsers: { id: string }[];
+  }>(admin, 'POST', `${api}/slack-users`, { slackUserId: 'U0COMPARTIDA' });
+
   const { db } = ctx.database;
   const [artifact] = await db
     .insert(runArtifacts)
@@ -149,6 +161,8 @@ async function seed(projectId: string): Promise<Seeded> {
     artifactId: artifact?.id ?? '',
     flowRunId: flowRun.flowRun.id,
     improvementId: improvement?.id ?? '',
+    slackChannelRowId: slackDetail.slackChannels[0]?.id ?? '',
+    slackUserRowId: slackDetail.slackUsers[0]?.id ?? '',
   };
 }
 
@@ -178,6 +192,8 @@ function resourceRoutes(owner: Seeded) {
     runs: owner.runId,
     'flow-runs': owner.flowRunId,
     'skill-improvements': owner.improvementId,
+    'slack-channels': owner.slackChannelRowId,
+    'slack-users': owner.slackUserRowId,
   };
   return ctx.app.accessRules
     .filter((rule) => rule.method !== 'HEAD' && rule.url.startsWith(`${P}/`))
@@ -223,6 +239,8 @@ function payloadFor(route: string, owner: Seeded): object | undefined {
     'POST /skill-improvements/:id/reject': null,
     'POST /flow-runs/:id/cancel': null,
     'POST /flow-runs/:id/feedback': { expected: 'una cosa', delivered: 'otra' },
+    'DELETE /slack-channels/:id': null,
+    'DELETE /slack-users/:id': null,
   };
   if (!Object.hasOwn(payloads, route)) {
     throw new Error(`falta el cuerpo de ${route} en la prueba de aislamiento`);
@@ -254,6 +272,13 @@ async function snapshot(owner: Seeded): Promise<string> {
     expect(response.statusCode, url).toBe(200);
     bodies.push(response.body);
   }
+  // Los canales y usuarios de Slack se leen con el detalle del proyecto, que es una ruta global.
+  const detail = await owner.admin.request({
+    method: 'GET',
+    url: `/api/projects/${owner.projectId}`,
+  });
+  expect(detail.statusCode).toBe(200);
+  bodies.push(detail.body);
   return bodies.join('\n');
 }
 

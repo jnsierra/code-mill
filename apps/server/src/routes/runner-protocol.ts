@@ -147,13 +147,29 @@ export function registerRunnerProtocolRoutes(
     const { id, artifactId } = inputFileParamsSchema.parse(request.params);
     await assertRunHeldBy(db, runner, id);
     const [run] = await db
-      .select({ id: schema.runs.id, flowRunStepId: schema.runs.flowRunStepId })
+      .select({
+        id: schema.runs.id,
+        flowRunStepId: schema.runs.flowRunStepId,
+        projectId: schema.runs.projectId,
+      })
       .from(schema.runs)
       .where(eq(schema.runs.id, id));
     const allowed = run ? await loadRunInputFiles(db, run) : [];
-    const [artifact] = allowed.some((file) => file.artifactId === artifactId)
-      ? await db.select().from(schema.runArtifacts).where(eq(schema.runArtifacts.id, artifactId))
-      : [];
+    // Además de estar en la lista, el artefacto tiene que ser de una ejecución del mismo
+    // proyecto: un insumo nunca cruza proyectos, aunque la lista guardada dijera otra cosa.
+    const [artifact] =
+      run && allowed.some((file) => file.artifactId === artifactId)
+        ? await db
+            .select({
+              sizeBytes: schema.runArtifacts.sizeBytes,
+              storageKey: schema.runArtifacts.storageKey,
+            })
+            .from(schema.runArtifacts)
+            .innerJoin(schema.runs, eq(schema.runs.id, schema.runArtifacts.runId))
+            .where(
+              and(eq(schema.runArtifacts.id, artifactId), eq(schema.runs.projectId, run.projectId)),
+            )
+        : [];
     if (!artifact) {
       throw new HttpError(404, 'not_found', 'Ese archivo no es un insumo de esta ejecución');
     }

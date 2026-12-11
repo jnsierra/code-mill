@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { buildAgentOfAnotherProjectText } from './slack.js';
 import {
   FLOW_PROGRESS_ACTIVITY_CHARS,
   buildFlowProgressText,
@@ -164,5 +165,14 @@ describe('buildFlowProgressText', () => {
     expect(lines[1]?.length).toBeLessThan(FLOW_PROGRESS_ACTIVITY_CHARS + 60);
     expect(lines[2]).toBe('• b · 5 s · usando mcp__a__bU1');
     expect(lines[3]).toBe('• c · 5 s · trabajando');
+  });
+});
+
+describe('buildAgentOfAnotherProjectText', () => {
+  it('es un texto fijo: no recibe nada del mensaje ni nombra ningún proyecto', () => {
+    expect(buildAgentOfAnotherProjectText).toHaveLength(0);
+    const text = buildAgentOfAnotherProjectText();
+    expect(text).toContain('Este canal es de un proyecto distinto del mío');
+    expect(text).not.toMatch(/[<>@]/);
   });
 });

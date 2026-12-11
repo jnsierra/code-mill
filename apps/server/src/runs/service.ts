@@ -57,6 +57,7 @@ const {
   agentVersions,
   agents,
   flowRunSteps,
+  flowRuns,
   projects,
   runEvents,
   runSkills,
@@ -217,14 +218,25 @@ export async function createRun(db: Transactional, input: NewRun): Promise<Run> 
 
 async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
   return db.transaction(async (tx) => {
-    const [agent] = await tx.select().from(agents).where(eq(agents.id, input.agentId));
-    if (!agent) throw new HttpError(400, 'invalid_request', 'El agente no existe');
-    if (!agent.active)
-      throw new HttpError(409, 'conflict', `El agente ${agent.name} está inactivo`);
     const [project] = await tx.select().from(projects).where(eq(projects.id, input.projectId));
     if (!project) throw new HttpError(400, 'invalid_request', 'El proyecto no existe');
+    // El agente se busca dentro del proyecto de la ejecución: uno de otro proyecto es, para quien
+    // llama (panel, Slack, motor de flujos), uno que no existe. Sin esto decidiría la clave
+    // compuesta `runs_project_agent_fk`, con un error que nadie atrapa.
+    const [agent] = await tx
+      .select()
+      .from(agents)
+      .where(and(eq(agents.projectId, project.id), eq(agents.id, input.agentId)));
+    if (!agent) {
+      throw new HttpError(400, 'invalid_request', 'El agente no existe en este proyecto');
+    }
+    if (!agent.active)
+      throw new HttpError(409, 'conflict', `El agente ${agent.name} está inactivo`);
     if (!project.active) {
       throw new HttpError(409, 'conflict', `El proyecto ${project.name} está inactivo`);
+    }
+    if (input.flowRunStepId !== undefined) {
+      await assertStepInProject(tx, input.flowRunStepId, project.id);
     }
 
     let version: typeof agentVersions.$inferSelect | undefined;
@@ -252,6 +264,7 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
         );
       }
       skillVersionIds = input.resolved.skillVersionIds;
+      await assertSkillVersionsInProject(tx, skillVersionIds, project.id);
     }
 
     // Un servidor MCP solo funciona si su host está en la lista de red del proyecto: se dice aquí,
@@ -347,6 +360,47 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
   });
 }
 
+/**
+ * El paso de un flujo al que se liga una ejecución tiene que ser de una corrida del mismo
+ * proyecto. Lo pone el motor, que no se equivoca; esto impide que un error suyo cruce proyectos.
+ */
+async function assertStepInProject(
+  tx: DbOrTx,
+  flowRunStepId: string,
+  projectId: string,
+): Promise<void> {
+  const [step] = await tx
+    .select({ id: flowRunSteps.id })
+    .from(flowRunSteps)
+    .innerJoin(flowRuns, eq(flowRuns.id, flowRunSteps.flowRunId))
+    .where(and(eq(flowRunSteps.id, flowRunStepId), eq(flowRuns.projectId, projectId)));
+  if (!step) {
+    throw new HttpError(400, 'invalid_request', 'El paso del flujo no existe en este proyecto');
+  }
+}
+
+/** Las versiones de skill ya resueltas (un paso de un flujo) son de skills del proyecto. */
+async function assertSkillVersionsInProject(
+  tx: DbOrTx,
+  skillVersionIds: readonly string[],
+  projectId: string,
+): Promise<void> {
+  const wanted = [...new Set(skillVersionIds)];
+  if (wanted.length === 0) return;
+  const found = await tx
+    .select({ id: skillVersions.id })
+    .from(skillVersions)
+    .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+    .where(and(eq(skills.projectId, projectId), inArray(skillVersions.id, wanted)));
+  if (found.length !== wanted.length) {
+    throw new HttpError(
+      400,
+      'invalid_request',
+      'Una de las skills registradas no existe en este proyecto',
+    );
+  }
+}
+
 export interface NewRecordingRun {
   projectId: string;
   /** Ruta de la prueba, relativa a la carpeta de pruebas de la receta del runner. */
@@ -376,6 +430,7 @@ export async function createRecordingRun(db: Transactional, input: NewRecordingR
     if (!project.active) {
       throw new HttpError(409, 'conflict', `El proyecto ${project.name} está inactivo`);
     }
+    await assertStepInProject(tx, input.flowRunStepId, project.id);
     const [run] = await tx
       .insert(runs)
       .values({
@@ -487,6 +542,14 @@ async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJ
 }
 
 /**
+ * Lo que la ejecución va a usar (su agente o una de sus skills) no es de su proyecto. No debería
+ * pasar: `createRun` lo comprueba y la base tiene sus claves. Si pasa, la ejecución se cierra con
+ * el motivo en vez de lanzar: la cola es de todos los proyectos y una ejecución que revienta al
+ * reclamarse se quedaría al frente, frenándolos a todos.
+ */
+class ProjectScopeError extends Error {}
+
+/**
  * La configuración MCP de la versión no se puede entregar: un secreto ya no existe, no hay clave
  * para abrirlo o su valor no sirve como encabezado HTTP. El mensaje nunca lleva el valor.
  */
@@ -499,6 +562,7 @@ class McpConfigError extends Error {}
  */
 async function resolveMcpServers(
   tx: DbOrTx,
+  projectId: string,
   version: typeof agentVersions.$inferSelect,
   secretsKey: Buffer | undefined,
 ): Promise<RunnerMcpServer[]> {
@@ -509,7 +573,8 @@ async function resolveMcpServers(
       if (secretsKey === undefined) {
         throw new McpConfigError('el servidor no tiene la clave para abrir los secretos MCP');
       }
-      const value = await readSecretValue(tx, secretsKey, header.secretId);
+      // Solo en el proyecto del agente: un secreto de otro es uno que no existe.
+      const value = await readSecretValue(tx, secretsKey, projectId, header.secretId);
       if (value === null) {
         throw new McpConfigError(
           `el secreto del encabezado ${header.name} del MCP ${server.name} ya no existe`,
@@ -546,6 +611,7 @@ class ExternalApiConfigError extends Error {}
  */
 async function resolveExternalApis(
   tx: DbOrTx,
+  projectId: string,
   version: typeof agentVersions.$inferSelect,
   secretsKey: Buffer | undefined,
 ): Promise<RunnerExternalApi[]> {
@@ -554,7 +620,7 @@ async function resolveExternalApis(
     if (secretsKey === undefined) {
       throw new ExternalApiConfigError('el servidor no tiene la clave para abrir los secretos');
     }
-    const value = await readSecretValue(tx, secretsKey, api.secretId);
+    const value = await readSecretValue(tx, secretsKey, projectId, api.secretId);
     if (value === null) {
       throw new ExternalApiConfigError(`el secreto de la API ${api.name} ya no existe`);
     }
@@ -594,10 +660,16 @@ async function buildAgentJob(
   const [row] = await tx
     .select({ version: agentVersions, agentName: agents.name, project: projects })
     .from(agentVersions)
-    .innerJoin(agents, eq(agents.id, agentVersions.agentId))
-    .innerJoin(projects, eq(projects.id, run.projectId))
+    // El agente tiene que ser del proyecto de la ejecución.
+    .innerJoin(
+      agents,
+      and(eq(agents.id, agentVersions.agentId), eq(agents.projectId, run.projectId)),
+    )
+    .innerJoin(projects, eq(projects.id, agents.projectId))
     .where(eq(agentVersions.id, run.agentVersionId));
-  if (!row) throw new Error(`la ejecución ${run.id} apunta a datos que no existen`);
+  if (!row) {
+    throw new ProjectScopeError('el agente de la ejecución no existe en su proyecto');
+  }
   // Un paso de un flujo puede declarar una salida estructurada: el prompt le dice dónde dejarla.
   const outputSchema =
     run.flowRunStepId === null ? null : await loadStepOutputSchema(tx, run.flowRunStepId);
@@ -621,9 +693,20 @@ async function buildAgentJob(
     })
     .from(runSkills)
     .innerJoin(skillVersions, eq(skillVersions.id, runSkills.skillVersionId))
-    .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+    // Y cada skill, también: de otro proyecto no se copia nada al sandbox.
+    .innerJoin(
+      skills,
+      and(eq(skills.id, skillVersions.skillId), eq(skills.projectId, run.projectId)),
+    )
     .where(eq(runSkills.runId, run.id))
     .orderBy(asc(skills.name));
+  const [registered] = await tx
+    .select({ total: sql<number>`count(*)::int` })
+    .from(runSkills)
+    .where(eq(runSkills.runId, run.id));
+  if ((registered?.total ?? 0) !== versions.length) {
+    throw new ProjectScopeError('una de las skills de la ejecución no es de su proyecto');
+  }
   const jobSkills: RunnerJob['skills'] = [];
   for (const version of versions) {
     const files = await tx
@@ -681,8 +764,8 @@ async function buildAgentJob(
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
     disallowedTools: row.version.disallowedTools,
-    mcpServers: await resolveMcpServers(tx, row.version, secretsKey),
-    externalApis: await resolveExternalApis(tx, row.version, secretsKey),
+    mcpServers: await resolveMcpServers(tx, row.project.id, row.version, secretsKey),
+    externalApis: await resolveExternalApis(tx, row.project.id, row.version, secretsKey),
     structuredOutput: outputSchema !== null,
     bundle,
     evidence,
@@ -761,15 +844,19 @@ export async function claimRun(
       // Un secreto MCP que falta no debe dejar la cola atascada con esta ejecución al frente:
       // se cierra con el motivo y el runner no recibe nada.
       const api = error instanceof ExternalApiConfigError;
-      if (!(error instanceof McpConfigError) && !api) throw error;
+      const scope = error instanceof ProjectScopeError;
+      if (!(error instanceof McpConfigError) && !api && !scope) throw error;
+      const what = scope ? 'la ejecución' : api ? 'la API externa' : 'el MCP';
       await transition(
         tx,
         { ...next, ...claimed, status: 'preparing' },
         'failed',
-        {
-          error: `No se pudo preparar ${api ? 'la API externa' : 'el MCP'}: ${error.message}`,
-        },
-        api ? 'configuración de APIs externas' : 'configuración MCP',
+        { error: `No se pudo preparar ${what}: ${error.message}` },
+        scope
+          ? 'referencia fuera del proyecto'
+          : api
+            ? 'configuración de APIs externas'
+            : 'configuración MCP',
       );
       return null;
     }

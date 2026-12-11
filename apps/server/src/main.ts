@@ -9,6 +9,7 @@ import { deleteExpiredSessions } from './auth/sessions.js';
 import { loadConfig } from './config.js';
 import { ensureFirstAdmin } from './first-admin.js';
 import { startFlowEngine } from './flows/engine.js';
+import { bootstrapProjects } from './projects/bootstrap.js';
 import { ArtifactStore } from './runs/artifacts.js';
 import { startRunSweeper } from './runs/sweeper.js';
 import { assertMasterKeyMatches } from './secrets/store.js';
@@ -49,6 +50,7 @@ const app = await buildApp({
   slack,
   logger: { level: config.logLevel },
   webDist: config.webDist,
+  seedsDir: config.seedsDir,
   db: database.db,
   secretsKey: config.secretsKey,
   artifactsDir: config.artifactsDir,
@@ -72,6 +74,15 @@ if (config.seedsDir !== undefined) {
   } else {
     app.log.info({ created: seeded.created }, 'datos iniciales cargados');
   }
+  // Todo proyecto activo tiene sus agentes de sistema: a los que ya existían se les crean aquí.
+  await bootstrapProjects(database.db, config.seedsDir, {
+    info: (data, message) => {
+      app.log.info(data, message);
+    },
+    warn: (data, message) => {
+      app.log.warn(data, message);
+    },
+  });
 }
 
 const firstAdmin = await ensureFirstAdmin(database.db, config.firstAdmin);

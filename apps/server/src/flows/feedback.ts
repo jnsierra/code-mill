@@ -67,7 +67,11 @@ const seconds = (from: Date, to: Date | null): number | null =>
  * Todo lo que el analista necesita saber de una corrida, leído de la base. Solo lecturas: se
  * hace antes de la transacción que lanza el análisis.
  */
-async function loadFeedbackRun(db: Db, flowRunId: string): Promise<FeedbackRun | null> {
+async function loadFeedbackRun(
+  db: Db,
+  projectId: string,
+  flowRunId: string,
+): Promise<FeedbackRun | null> {
   const [row] = await db
     .select({
       flowRun: flowRuns,
@@ -81,8 +85,10 @@ async function loadFeedbackRun(db: Db, flowRunId: string): Promise<FeedbackRun |
     .innerJoin(flows, eq(flows.id, flowRuns.flowId))
     .innerJoin(flowVersions, eq(flowVersions.id, flowRuns.flowVersionId))
     .innerJoin(projects, eq(projects.id, flowRuns.projectId))
+    // El agente de cara se une solo por id: en una corrida anterior a multi-proyecto puede ser
+    // de otro proyecto, y de él solo se lee el nombre.
     .innerJoin(agents, eq(agents.id, flowRuns.agentId))
-    .where(eq(flowRuns.id, flowRunId));
+    .where(inProject(flowRuns, projectId, eq(flowRuns.id, flowRunId)));
   if (!row) return null;
   const { flowRun } = row;
 
@@ -316,11 +322,16 @@ async function loadFeedbackRun(db: Db, flowRunId: string): Promise<FeedbackRun |
  * Es un uso del valor dentro del servidor: no se devuelve ni se registra. Un secreto que ya no
  * existe o no se puede leer se salta: no hay nada suyo que buscar.
  */
-async function loadSecretValues(db: Db, key: Buffer, flowRunId: string): Promise<string[]> {
+async function loadSecretValues(
+  db: Db,
+  key: Buffer,
+  projectId: string,
+  flowRunId: string,
+): Promise<string[]> {
   const [flowRun] = await db
     .select({ resolved: flowRuns.resolved })
     .from(flowRuns)
-    .where(eq(flowRuns.id, flowRunId));
+    .where(inProject(flowRuns, projectId, eq(flowRuns.id, flowRunId)));
   const versionIds = Object.values(flowRun?.resolved.agents ?? {}).map(
     (agent) => agent.agentVersionId,
   );
@@ -339,7 +350,8 @@ async function loadSecretValues(db: Db, key: Buffer, flowRunId: string): Promise
   const values: string[] = [];
   for (const secretId of secretIds) {
     try {
-      const value = await readSecretValue(db, key, secretId);
+      // Solo secretos del proyecto de la corrida: de otro proyecto no se lee ningún valor.
+      const value = await readSecretValue(db, key, projectId, secretId);
       if (value !== null) values.push(value);
     } catch {
       // No se pudo descifrar: se sigue sin él.
@@ -459,9 +471,9 @@ export function registerFlowRunFeedbackRoutes(
         );
       }
 
-      const data = await loadFeedbackRun(db, id);
+      const data = await loadFeedbackRun(db, projectId, id);
       if (!data) throw new HttpError(404, 'not_found', 'La ejecución del flujo no existe');
-      const secretValues = await loadSecretValues(db, secretsKey, id);
+      const secretValues = await loadSecretValues(db, secretsKey, projectId, id);
       const material = buildFlowFeedbackMaterial(data, secretValues);
       const instruction = buildFlowFeedbackInstruction({
         run: data,

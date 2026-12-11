@@ -16,6 +16,7 @@ import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
 import type { agentVersionInputSchema } from '@code-mill/core';
+import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
 import { inProject } from '../projects/scope.js';
 import type { DbOrTx } from '../skills/service.js';
@@ -361,6 +362,49 @@ export async function insertAgentVersion(
   }
 }
 
+/**
+ * Crea un agente con su versión 1 y deja la auditoría. Es el único camino por el que nace un
+ * agente: lo usan la ruta de crear y el alta de un proyecto (`bootstrapProject`). Las versiones
+ * siguientes nacen en `addVersion` (`routes/agents.ts`); las dos pasan por `insertAgentVersion`.
+ * Un nombre repetido en el proyecto sale como violación de unicidad: la atrapa quien llama.
+ */
+export async function createAgent(
+  tx: DbOrTx,
+  projectId: string,
+  identity: { name: string; description: string },
+  data: AgentVersionData,
+  actorUserId: string | null,
+  details: Record<string, unknown> = {},
+): Promise<{ agentId: string; version: number }> {
+  const [agent] = await tx
+    .insert(agents)
+    .values({ projectId, name: identity.name, description: identity.description })
+    .returning();
+  if (!agent) throw new Error('no se pudo crear el agente');
+  await insertAgentVersion(tx, projectId, agent.id, 1, data, actorUserId);
+  await recordAudit(tx, {
+    actorUserId,
+    projectId,
+    action: 'agent.create',
+    entityType: 'agent',
+    entityId: agent.id,
+    details: {
+      name: identity.name,
+      version: 1,
+      engine: data.engine,
+      model: data.model,
+      skills: data.skills.length,
+      disallowedTools: data.disallowedTools,
+      // Solo nombres: nunca URL con datos ni referencias a secretos.
+      mcpServers: data.mcpServers.map((server) => server.name),
+      externalApis: data.externalApis.map((api) => api.name),
+      parameters: data.parameters.map((parameter) => parameter.name),
+      ...details,
+    },
+  });
+  return { agentId: agent.id, version: 1 };
+}
+
 export interface ResolvedSkill {
   skillId: string;
   name: string;
@@ -375,6 +419,10 @@ export interface ResolvedSkill {
 /**
  * Skills de una versión de agente resueltas a versiones concretas. Es lo que usa la vista previa
  * y lo que debe usar la creación de una ejecución para llenar `run_skills`.
+ *
+ * Solo valen las skills del proyecto del agente: la consulta las une por proyecto, y una
+ * asignación que apunte a una skill de otro (la base lo impide con un trigger; esto es la segunda
+ * barrera) hace fallar la resolución en vez de copiar al sandbox algo ajeno.
  */
 export async function resolveAgentSkills(
   db: DbOrTx,
@@ -388,9 +436,25 @@ export async function resolveAgentSkills(
       pinnedId: agentVersionSkills.skillVersionId,
     })
     .from(agentVersionSkills)
-    .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId))
+    .innerJoin(agentVersions, eq(agentVersions.id, agentVersionSkills.agentVersionId))
+    .innerJoin(agents, eq(agents.id, agentVersions.agentId))
+    .innerJoin(
+      skills,
+      and(eq(skills.id, agentVersionSkills.skillId), eq(skills.projectId, agents.projectId)),
+    )
     .where(eq(agentVersionSkills.agentVersionId, agentVersionId))
     .orderBy(asc(skills.name));
+  const [assigned] = await db
+    .select({ total: sql<number>`count(*)::int` })
+    .from(agentVersionSkills)
+    .where(eq(agentVersionSkills.agentVersionId, agentVersionId));
+  if ((assigned?.total ?? 0) !== rows.length) {
+    throw new HttpError(
+      409,
+      'conflict',
+      'El agente tiene asignada una skill que no es de su proyecto',
+    );
+  }
 
   const resolved: ResolvedSkill[] = [];
   for (const row of rows) {
@@ -400,7 +464,8 @@ export async function resolveAgentSkills(
       .where(
         row.pinnedId === null
           ? eq(skillVersions.skillId, row.skillId)
-          : eq(skillVersions.id, row.pinnedId),
+          : // La versión fijada tiene que ser de esa misma skill.
+            and(eq(skillVersions.id, row.pinnedId), eq(skillVersions.skillId, row.skillId)),
       )
       .orderBy(desc(skillVersions.version))
       .limit(1);

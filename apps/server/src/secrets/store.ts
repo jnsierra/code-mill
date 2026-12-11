@@ -5,26 +5,15 @@ import { decryptSecret } from './crypto.js';
 const { secrets } = schema;
 
 /**
- * Valor en claro de un secreto, para uso interno del servidor (por ejemplo conectar un listener
- * de Slack). Ninguna ruta de la API devuelve lo que sale de aquí.
+ * Valor en claro de un secreto **del proyecto dado**, para uso interno del servidor (conectar un
+ * listener de Slack, entregar un encabezado MCP al runner, probar una conexión). Ninguna ruta de
+ * la API devuelve lo que sale de aquí.
+ *
+ * El proyecto es obligatorio: quien llama dice de qué proyecto es lo que está resolviendo (el del
+ * agente o el de la ejecución), y un secreto de otro proyecto es como uno que no existe (`null`).
+ * Es la segunda barrera contra el cruce; la primera es la comprobación al guardar la versión.
  */
 export async function readSecretValue(
-  db: Pick<Db, 'select'>,
-  key: Buffer,
-  secretId: string,
-): Promise<string | null> {
-  const [row] = await db
-    .select({ id: secrets.id, encryptedValue: secrets.encryptedValue })
-    .from(secrets)
-    .where(eq(secrets.id, secretId));
-  return row ? decryptSecret(key, row.id, row.encryptedValue) : null;
-}
-
-/**
- * Lo mismo, pero solo si el secreto es de ese proyecto: es lo que usa una ruta de
- * `/api/p/:projectId`, donde el id viene de quien llama. Uno de otro proyecto no existe.
- */
-export async function readProjectSecretValue(
   db: Pick<Db, 'select'>,
   key: Buffer,
   projectId: string,

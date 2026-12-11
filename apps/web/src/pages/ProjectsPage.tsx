@@ -4,6 +4,7 @@ import {
   ENGINES,
   WORK_BRANCH_PREFIX,
   gitAccountProblem,
+  projectApiPath,
   projectDetailResponseSchema,
   projectListResponseSchema,
   type CreateProjectRequest,
@@ -539,7 +540,7 @@ function ProjectDetail() {
                   idLabel="ID del canal"
                   idPlaceholder="C0123ABCDEF"
                   idField="slackChannelId"
-                  basePath={`/api/projects/${id}/slack-channels`}
+                  basePath={`${projectApiPath(id)}/slack-channels`}
                   rows={slackChannels.map((row) => ({
                     id: row.id,
                     slackId: row.slackChannelId,
@@ -563,7 +564,7 @@ function ProjectDetail() {
                   idLabel="ID del usuario"
                   idPlaceholder="U0123ABCDEF"
                   idField="slackUserId"
-                  basePath={`/api/projects/${id}/slack-users`}
+                  basePath={`${projectApiPath(id)}/slack-users`}
                   rows={slackUsers.map((row) => ({
                     id: row.id,
                     slackId: row.slackUserId,

@@ -52,6 +52,44 @@ const agentSeedSchema = z.strictObject({
   skills: z.array(z.string().min(1)).default([]),
 });
 
+/** Una skill de la carpeta de datos iniciales, tal como está en disco. */
+export interface SeedSkill {
+  name: string;
+  description: string;
+  skillMd: string;
+  /** Los adjuntos: todo lo que hay en su carpeta salvo `SKILL.md`. */
+  files: { path: string; content: Buffer }[];
+}
+
+/** Un agente de la carpeta de datos iniciales: su `agent.json` y su prompt de rol. */
+export type SeedAgent = z.output<typeof agentSeedSchema> & { rolePrompt: string };
+
+/**
+ * Lee `skills/<nombre>/` de la carpeta de datos iniciales. Es el único lector de ese formato: lo
+ * usan la carga inicial y el alta de un proyecto (`bootstrapProject`, en el servidor).
+ */
+export async function readSeedSkill(seedsDir: string, name: string): Promise<SeedSkill> {
+  const dir = join(seedsDir, 'skills', name);
+  const skillMd = await readFile(join(dir, 'SKILL.md'), 'utf8');
+  const meta = parseSkillFrontmatter(skillMd, name);
+  const files: SeedSkill['files'] = [];
+  for (const path of await listFilesRecursive(dir)) {
+    if (path === 'SKILL.md') continue;
+    files.push({ path, content: await readFile(join(dir, path)) });
+  }
+  return { name, description: meta.description, skillMd, files };
+}
+
+/** Lee `agents/<nombre>/` de la carpeta de datos iniciales. */
+export async function readSeedAgent(seedsDir: string, name: string): Promise<SeedAgent> {
+  const dir = join(seedsDir, 'agents', name);
+  const seed = agentSeedSchema.parse(await readJson(join(dir, 'agent.json')));
+  if (seed.name !== name) {
+    throw new Error(`agents/${name}/agent.json: "name" debe ser "${name}"`);
+  }
+  return { ...seed, rolePrompt: await readFile(join(dir, 'ROLE.md'), 'utf8') };
+}
+
 export interface SeedOptions {
   /**
    * Proyecto al que entran las skills y los agentes. Sin valor: el único proyecto de los seeds o,
@@ -102,25 +140,21 @@ export async function seedDatabase(
     const projectId = await resolveSeedProject(tx, options.projectName, seedProjectNames);
 
     for (const name of skillNames) {
-      const dir = join(seedsDir, 'skills', name);
-      const skillMd = await readFile(join(dir, 'SKILL.md'), 'utf8');
-      const meta = parseSkillFrontmatter(skillMd, name);
+      const seed = await readSeedSkill(seedsDir, name);
       const [skill] = await tx
         .insert(skills)
-        .values({ projectId, name, description: meta.description })
+        .values({ projectId, name, description: seed.description })
         .onConflictDoNothing({ target: [skills.projectId, skills.name] })
         .returning({ id: skills.id });
       if (!skill) continue;
 
       const [version] = await tx
         .insert(skillVersions)
-        .values({ skillId: skill.id, version: 1, skillMd })
+        .values({ skillId: skill.id, version: 1, skillMd: seed.skillMd })
         .returning({ id: skillVersions.id });
       if (!version) throw new Error(`No se pudo crear la versión de la skill ${name}`);
 
-      for (const path of await listFilesRecursive(dir)) {
-        if (path === 'SKILL.md') continue;
-        const content = await readFile(join(dir, path));
+      for (const { path, content } of seed.files) {
         await tx
           .insert(skillFiles)
           .values({ skillVersionId: version.id, path, content, sizeBytes: content.length });
@@ -129,12 +163,7 @@ export async function seedDatabase(
     }
 
     for (const name of agentNames) {
-      const dir = join(seedsDir, 'agents', name);
-      const seed = agentSeedSchema.parse(await readJson(join(dir, 'agent.json')));
-      if (seed.name !== name) {
-        throw new Error(`agents/${name}/agent.json: "name" debe ser "${name}"`);
-      }
-      const rolePrompt = await readFile(join(dir, 'ROLE.md'), 'utf8');
+      const seed = await readSeedAgent(seedsDir, name);
 
       const [agent] = await tx
         .insert(agents)
@@ -150,7 +179,7 @@ export async function seedDatabase(
           version: 1,
           engine: seed.engine,
           model: seed.model,
-          rolePrompt,
+          rolePrompt: seed.rolePrompt,
           maxDurationSeconds: seed.maxDurationSeconds,
           maxTurns: seed.maxTurns,
           disallowedTools: seed.disallowedTools,

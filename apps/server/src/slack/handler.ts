@@ -4,6 +4,7 @@ import {
   buildThreadInstruction,
   isSlackCancelText,
   isTerminalFlowRunStatus,
+  buildAgentOfAnotherProjectText,
   isTerminalRunStatus,
   matchQuestionOption,
   questionStepInputSchema,
@@ -92,6 +93,15 @@ async function isAllowedUser(db: Db, projectId: string, slackUserId: string): Pr
       ),
     );
   return allowed !== undefined;
+}
+
+/** Proyecto al que está asociado un canal de Slack, o `null` si no lo está a ninguno. */
+async function channelProjectId(db: Db, slackChannelId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ projectId: projectSlackChannels.projectId })
+    .from(projectSlackChannels)
+    .where(eq(projectSlackChannels.slackChannelId, slackChannelId));
+  return row?.projectId ?? null;
 }
 
 /** Tras aceptar una respuesta, el mensaje pierde los botones sin esperar al sondeo. */
@@ -184,6 +194,15 @@ export async function handleSlackAction(
     return { result: 'ignored', reason: 'unknown_question' };
   }
   const thread = { channel: found.channel, threadTs: found.threadTs };
+  // El canal tiene que seguir asociado al proyecto del flujo: quien responde se comprueba contra
+  // los usuarios permitidos de ese proyecto, y un canal que ya es de otro no vale para eso.
+  if ((await channelProjectId(db, action.channel)) !== found.projectId) {
+    context.log.info(
+      { channel: action.channel, flowRunId: found.flowRunId },
+      'slack: botón en un canal que ya no es del proyecto del flujo, se ignora',
+    );
+    return { result: 'ignored', reason: 'channel_of_another_project' };
+  }
   if (!(await isAllowedUser(db, found.projectId, action.userId))) {
     context.log.info(
       { slackUser: action.userId, channel: action.channel, flowRunId: found.flowRunId },
@@ -282,8 +301,15 @@ export async function handleSlackEvent(
   }
 
   const threadTs = event.thread_ts ?? event.ts;
-  const inThread = and(eq(runs.slackChannelId, event.channel), eq(runs.slackThreadTs, threadTs));
+  // Del hilo solo cuenta lo que es del proyecto del canal: si el canal cambió de proyecto, lo
+  // que quedó del anterior no se cancela ni se responde desde aquí.
+  const inThread = and(
+    eq(runs.projectId, channel.projectId),
+    eq(runs.slackChannelId, event.channel),
+    eq(runs.slackThreadTs, threadTs),
+  );
   const flowInThread = and(
+    eq(flowRuns.projectId, channel.projectId),
     eq(flowRuns.slackChannelId, event.channel),
     eq(flowRuns.slackThreadTs, threadTs),
   );
@@ -322,6 +348,37 @@ export async function handleSlackEvent(
   const activeFlow =
     ownFlow !== undefined && !isTerminalFlowRunStatus(ownFlow.status) ? ownFlow : undefined;
   const request = slackRequestText(rawText, botUserId);
+
+  // El agente tiene que ser del proyecto del canal. Uno de otro proyecto no lanza nada aquí: queda
+  // en el registro y, solo ante una mención directa, se dice en el hilo con un texto fijo (el
+  // evento ya quedó deduplicado arriba). La única excepción es lo que ese agente ya tiene vivo en
+  // el hilo: una corrida anterior a multi-proyecto puede tener un agente de cara de otro
+  // proyecto, y se le sigue pudiendo cancelar o responder una pregunta. Nunca crea nada nuevo.
+  const [agent] = await db
+    .select({ projectId: agents.projectId, flowId: agents.flowId })
+    .from(agents)
+    .where(eq(agents.id, agentId));
+  if (agent?.projectId !== channel.projectId && active === undefined && activeFlow === undefined) {
+    context.log.info(
+      { agentId, channel: event.channel, project: channel.projectName },
+      'slack: el agente no es del proyecto del canal, no se lanza nada',
+    );
+    if (event.type === 'app_mention') {
+      try {
+        await api.postMessage({
+          channel: event.channel,
+          threadTs,
+          text: `${SLACK_STATUS_PREFIX} ${buildAgentOfAnotherProjectText()}`,
+        });
+      } catch (error) {
+        context.log.info(
+          { reason: (error as Error).message, channel: event.channel },
+          'slack: no se pudo avisar de un agente de otro proyecto',
+        );
+      }
+    }
+    return { result: 'ignored', reason: 'agent_of_another_project' };
+  }
 
   // ¿El texto es, tal cual, una opción de una pregunta abierta del flujo de este agente? No se
   // interpreta: solo se compara con el valor y la etiqueta de cada opción.
@@ -448,10 +505,8 @@ export async function handleSlackEvent(
     }
   }
 
-  const [agent] = await db
-    .select({ flowId: agents.flowId })
-    .from(agents)
-    .where(eq(agents.id, agentId));
+  // Aquí el agente ya es del proyecto del canal o tenía algo vivo en el hilo, que se atendió
+  // arriba; y `createRun` y `createFlowRun` vuelven a exigir que sea del proyecto.
   const slack = { channelId: event.channel, threadTs, userId: event.user };
 
   let started: SlackOutcome & { result: 'created' | 'flow_created' };

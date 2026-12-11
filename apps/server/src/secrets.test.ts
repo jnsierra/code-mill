@@ -4,11 +4,7 @@ import { schema } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decryptSecret, encryptSecret, parseMasterKey, secretHint } from './secrets/crypto.js';
-import {
-  assertMasterKeyMatches,
-  readProjectSecretValue,
-  readSecretValue,
-} from './secrets/store.js';
+import { assertMasterKeyMatches, readSecretValue } from './secrets/store.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
 const { agents, auditLog, secrets } = schema;
@@ -106,12 +102,12 @@ describe('API de secretos', () => {
     ]);
     const [row] = await ctx.database.db.select().from(secrets).where(eq(secrets.id, secret.id));
     expect(row?.encryptedValue.toString('latin1')).not.toContain('AAAAbbbb');
-    expect(await readSecretValue(ctx.database.db, key, secret.id)).toBe(VALUE);
+    expect(await readSecretValue(ctx.database.db, key, ctx.projectId, secret.id)).toBe(VALUE);
   });
 
   it('recorta espacios y saltos de línea al pegar', async () => {
     const secret = await create(nextName(), `  ${VALUE}\n`);
-    expect(await readSecretValue(ctx.database.db, key, secret.id)).toBe(VALUE);
+    expect(await readSecretValue(ctx.database.db, key, ctx.projectId, secret.id)).toBe(VALUE);
   });
 
   it('rotar cambia el valor y conserva el identificador', async () => {
@@ -127,7 +123,7 @@ describe('API de secretos', () => {
       id: secret.id,
       hint: 'hhhh',
     });
-    expect(await readSecretValue(ctx.database.db, key, secret.id)).toBe(ROTATED);
+    expect(await readSecretValue(ctx.database.db, key, ctx.projectId, secret.id)).toBe(ROTATED);
   });
 
   it('rechaza nombre repetido, nombre inválido y valor vacío', async () => {
@@ -181,7 +177,7 @@ describe('API de secretos', () => {
       (await admin.request({ method: 'DELETE', url: `${ctx.projectApi}/secrets/${free.id}` }))
         .statusCode,
     ).toBe(204);
-    expect(await readSecretValue(ctx.database.db, key, free.id)).toBeNull();
+    expect(await readSecretValue(ctx.database.db, key, ctx.projectId, free.id)).toBeNull();
   });
 
   it('audita crear, rotar y borrar con el nombre y sin el valor', async () => {
@@ -256,7 +252,7 @@ describe('API de secretos', () => {
       payload: { value: ROTATED },
     });
     expect(direct.statusCode).toBe(404);
-    expect(await readSecretValue(ctx.database.db, key, secret.id)).toBe(VALUE);
+    expect(await readSecretValue(ctx.database.db, key, ctx.projectId, secret.id)).toBe(VALUE);
 
     // El mismo nombre en el otro proyecto es otro secreto, con su propio valor.
     const twin = await foreign.request({
@@ -267,16 +263,10 @@ describe('API de secretos', () => {
     expect(twin.statusCode, twin.body).toBe(201);
     const twinId = secretResponseSchema.parse(twin.json()).secret.id;
     expect(twinId).not.toBe(secret.id);
-    expect(await readProjectSecretValue(ctx.database.db, key, ctx.otherProjectId, twinId)).toBe(
-      ROTATED,
-    );
-    // `readProjectSecretValue` no entrega el valor de un secreto de otro proyecto.
-    expect(
-      await readProjectSecretValue(ctx.database.db, key, ctx.otherProjectId, secret.id),
-    ).toBeNull();
-    expect(await readProjectSecretValue(ctx.database.db, key, ctx.projectId, secret.id)).toBe(
-      VALUE,
-    );
+    expect(await readSecretValue(ctx.database.db, key, ctx.otherProjectId, twinId)).toBe(ROTATED);
+    // `readSecretValue` no entrega el valor de un secreto de otro proyecto.
+    expect(await readSecretValue(ctx.database.db, key, ctx.otherProjectId, secret.id)).toBeNull();
+    expect(await readSecretValue(ctx.database.db, key, ctx.projectId, secret.id)).toBe(VALUE);
   });
 
   it('el arranque detecta una clave maestra distinta', async () => {
@@ -321,6 +311,18 @@ describe('API de secretos', () => {
     ]) {
       await admin.request({ method: 'GET', url });
     }
+    // Los canales y usuarios de Slack del proyecto, que ahora cambia su admin, y su detalle.
+    await admin.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/slack-channels`,
+      payload: { slackChannelId: 'C0FUGAS0001' },
+    });
+    await admin.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/slack-users`,
+      payload: { slackUserId: 'U0FUGAS0001' },
+    });
+    await admin.request({ method: 'GET', url: `/api/projects/${ctx.projectId}` });
     // Y lo que responde a quien lo busca desde otro proyecto, o como superadmin.
     const foreign = await ctx.loginAs('admin', { projectId: ctx.otherProjectId });
     const root = await ctx.loginAs('superadmin');

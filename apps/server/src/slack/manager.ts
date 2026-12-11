@@ -135,11 +135,18 @@ export class SlackManager {
     const handle = this.entries.get(agentId)?.handle;
     if (handle) return handle.api;
     const [agent] = await this.options.db
-      .select({ secretId: agents.slackBotTokenSecretId })
+      .select({ projectId: agents.projectId, secretId: agents.slackBotTokenSecretId })
       .from(agents)
       .where(eq(agents.id, agentId));
     if (agent?.secretId == null) return null;
-    const token = await readSecretValue(this.options.db, this.options.secretsKey, agent.secretId);
+    // El token se lee en el proyecto del agente, no en el de lo que se publica: así el agente de
+    // cara de una corrida vieja de otro proyecto sigue pudiendo publicar su final.
+    const token = await readSecretValue(
+      this.options.db,
+      this.options.secretsKey,
+      agent.projectId,
+      agent.secretId,
+    );
     return token === null ? null : this.options.createApi(token);
   }
 
@@ -187,8 +194,19 @@ export class SlackManager {
     const wanted = new Set<string>();
     for (const agent of rows) {
       if (agent.slackBotTokenSecretId === null || agent.slackAppTokenSecretId === null) continue;
-      const botToken = await readSecretValue(db, secretsKey, agent.slackBotTokenSecretId);
-      const appToken = await readSecretValue(db, secretsKey, agent.slackAppTokenSecretId);
+      // Los dos tokens se buscan solo en el proyecto del agente: uno de otro proyecto no existe.
+      const botToken = await readSecretValue(
+        db,
+        secretsKey,
+        agent.projectId,
+        agent.slackBotTokenSecretId,
+      );
+      const appToken = await readSecretValue(
+        db,
+        secretsKey,
+        agent.projectId,
+        agent.slackAppTokenSecretId,
+      );
       if (botToken === null || appToken === null) continue;
       wanted.add(agent.id);
 

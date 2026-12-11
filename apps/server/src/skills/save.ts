@@ -31,10 +31,17 @@ export interface SaveOptions {
   onSaved?: (tx: Tx, result: SkillSaveResponse) => Promise<void>;
 }
 
-/** Único camino por el que nace una versión: crear, editar, importar, restaurar y aplicar mejoras. */
-export function createSkillSaver(db: Db) {
+/** Quién guarda: una persona, o `null` cuando lo hace el sistema (el alta de un proyecto al arrancar). */
+export type SkillActor = Pick<User, 'id'> | null;
+
+/**
+ * Único camino por el que nace una versión: crear, editar, importar, restaurar, aplicar mejoras
+ * y el alta de un proyecto. Acepta la conexión o una transacción abierta (abre un punto de
+ * guardado), para que quien llama pueda guardar varias cosas como una sola operación.
+ */
+export function createSkillSaver(db: Pick<Db, 'transaction'>) {
   return async function saveSkill(
-    actor: User,
+    actor: SkillActor,
     build: (current: SkillContent | null) => SkillContent,
     options: SaveOptions,
   ): Promise<SkillSaveResponse> {
@@ -99,9 +106,9 @@ export function createSkillSaver(db: Db) {
         }
 
         const version = (previousRow?.version ?? 0) + 1;
-        await insertVersion(tx, skill.id, version, content, actor.id);
+        await insertVersion(tx, skill.id, version, content, actor?.id ?? null);
         await recordAudit(tx, {
-          actorUserId: actor.id,
+          actorUserId: actor?.id ?? null,
           projectId,
           action: options.action,
           entityType: 'skill',

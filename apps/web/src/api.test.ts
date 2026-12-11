@@ -145,7 +145,9 @@ describe('proyecto con el que trabaja el panel', () => {
     for (const global of [
       '/api/auth/session',
       '/api/projects',
-      `/api/projects/${A}/slack-users`,
+      `/api/projects/${A}`,
+      // Ya lleva su proyecto: los canales y usuarios de Slack de cualquier proyecto de la lista.
+      `/api/p/${A}/slack-users`,
       '/api/users',
       '/api/runners',
       '/api/settings',

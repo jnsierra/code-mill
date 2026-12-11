@@ -69,7 +69,7 @@ describe('proyectos', () => {
     const project = await createProject();
     await admin.request({
       method: 'POST',
-      url: `/api/projects/${project.id}/slack-channels`,
+      url: `${ctx.apiOf(project.id)}/slack-channels`,
       payload: { slackChannelId: 'C0LISTA0001' },
     });
     const list = projectListResponseSchema.parse(
@@ -365,7 +365,7 @@ describe('canales y usuarios de Slack', () => {
     const second = await createProject();
     const added = await admin.request({
       method: 'POST',
-      url: `/api/projects/${first.id}/slack-channels`,
+      url: `${ctx.apiOf(first.id)}/slack-channels`,
       payload: { slackChannelId: 'C0C9LQHURJS', name: 'agente-poc' },
     });
     expect(added.statusCode).toBe(201);
@@ -376,7 +376,7 @@ describe('canales y usuarios de Slack', () => {
 
     const stolen = await admin.request({
       method: 'POST',
-      url: `/api/projects/${second.id}/slack-channels`,
+      url: `${ctx.apiOf(second.id)}/slack-channels`,
       payload: { slackChannelId: 'C0C9LQHURJS' },
     });
     expect(stolen.statusCode).toBe(409);
@@ -385,13 +385,13 @@ describe('canales y usuarios de Slack', () => {
     const channelId = detail.slackChannels[0]?.id ?? '';
     const wrong = await admin.request({
       method: 'DELETE',
-      url: `/api/projects/${second.id}/slack-channels/${channelId}`,
+      url: `${ctx.apiOf(second.id)}/slack-channels/${channelId}`,
     });
     expect(wrong.statusCode).toBe(404);
 
     const removed = await admin.request({
       method: 'DELETE',
-      url: `/api/projects/${first.id}/slack-channels/${channelId}`,
+      url: `${ctx.apiOf(first.id)}/slack-channels/${channelId}`,
     });
     expect(projectDetailResponseSchema.parse(removed.json()).slackChannels).toHaveLength(0);
     expect((await audit(first.id)).map((entry) => entry.action)).toEqual([
@@ -403,7 +403,7 @@ describe('canales y usuarios de Slack', () => {
 
   it('permite y quita usuarios; no repite el mismo en un proyecto', async () => {
     const project = await createProject();
-    const url = `/api/projects/${project.id}/slack-users`;
+    const url = `${ctx.apiOf(project.id)}/slack-users`;
     const added = await admin.request({
       method: 'POST',
       url,
@@ -433,7 +433,7 @@ describe('canales y usuarios de Slack', () => {
     const project = await createProject();
     const response = await admin.request({
       method: 'POST',
-      url: `/api/projects/${project.id}/${path}`,
+      url: `${ctx.apiOf(project.id)}/${path}`,
       payload,
     });
 
@@ -450,18 +450,6 @@ describe('permisos de proyectos', () => {
       const attempts = [
         { method: 'POST', url: '/api/projects', payload: valid() },
         { method: 'PATCH', url: `/api/projects/${project.id}`, payload: { active: false } },
-        {
-          method: 'POST',
-          url: `/api/projects/${project.id}/slack-channels`,
-          payload: { slackChannelId: 'C0PERMISO01' },
-        },
-        {
-          method: 'POST',
-          url: `/api/projects/${project.id}/slack-users`,
-          payload: { slackUserId: 'U0PERMISO01' },
-        },
-        { method: 'DELETE', url: `/api/projects/${project.id}/slack-users/${project.id}` },
-        { method: 'DELETE', url: `/api/projects/${project.id}/slack-channels/${project.id}` },
       ] as const;
       for (const attempt of attempts) {
         const response = await session.request(attempt);
@@ -469,6 +457,84 @@ describe('permisos de proyectos', () => {
       }
     }
     expect(await audit(project.id)).toHaveLength(1);
+  });
+
+  it('los canales y usuarios de Slack los cambia el admin del proyecto, y solo del suyo', async () => {
+    const project = await createProject();
+    const projectAdmin = await ctx.loginAs('admin', { projectId: project.id });
+    const api = ctx.apiOf(project.id);
+
+    const channel = await projectAdmin.request({
+      method: 'POST',
+      url: `${api}/slack-channels`,
+      payload: { slackChannelId: 'C0PERMISO01', name: 'del-admin' },
+    });
+    expect(channel.statusCode, channel.body).toBe(201);
+    const user = await projectAdmin.request({
+      method: 'POST',
+      url: `${api}/slack-users`,
+      payload: { slackUserId: 'U0PERMISO01' },
+    });
+    expect(user.statusCode, user.body).toBe(201);
+    const detail = projectDetailResponseSchema.parse(user.json());
+    const channelRow = detail.slackChannels[0]?.id ?? '';
+    const userRow = detail.slackUsers[0]?.id ?? '';
+
+    // Operador y lector del mismo proyecto: 403. Quien no es miembro (aunque sea admin de otro):
+    // el 404 de un proyecto que no existe.
+    const attempts = [
+      {
+        method: 'POST',
+        url: `${api}/slack-channels`,
+        payload: { slackChannelId: 'C0PERMISO02' },
+      },
+      { method: 'POST', url: `${api}/slack-users`, payload: { slackUserId: 'U0PERMISO02' } },
+      { method: 'DELETE', url: `${api}/slack-channels/${channelRow}` },
+      { method: 'DELETE', url: `${api}/slack-users/${userRow}` },
+    ] as const;
+    const insiders = [
+      await ctx.loginAs('operador', { projectId: project.id }),
+      await ctx.loginAs('lector', { projectId: project.id }),
+    ];
+    for (const session of insiders) {
+      for (const attempt of attempts) {
+        const response = await session.request(attempt);
+        expect(response.statusCode, `${attempt.method} ${attempt.url}`).toBe(403);
+      }
+    }
+    const outsider = await ctx.loginAs('admin');
+    for (const attempt of attempts) {
+      const response = await outsider.request(attempt);
+      expect(response.statusCode, `${attempt.method} ${attempt.url}`).toBe(404);
+    }
+
+    // Un admin de otro proyecto tampoco quita lo de este usando su propia ruta.
+    for (const [path, row] of [
+      ['slack-channels', channelRow],
+      ['slack-users', userRow],
+    ] as const) {
+      const wrong = await outsider.request({
+        method: 'DELETE',
+        url: `${ctx.projectApi}/${path}/${row}`,
+      });
+      expect(wrong.statusCode, path).toBe(404);
+    }
+
+    expect(
+      (await projectAdmin.request({ method: 'DELETE', url: `${api}/slack-channels/${channelRow}` }))
+        .statusCode,
+    ).toBe(200);
+    expect(
+      (await projectAdmin.request({ method: 'DELETE', url: `${api}/slack-users/${userRow}` }))
+        .statusCode,
+    ).toBe(200);
+    expect((await audit(project.id)).map((entry) => entry.action)).toEqual([
+      'project.create',
+      'project.slack_channel_add',
+      'project.slack_user_add',
+      'project.slack_channel_remove',
+      'project.slack_user_remove',
+    ]);
   });
 
   it('cada persona ve solo sus proyectos; un superadmin, todos', async () => {

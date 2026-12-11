@@ -1,6 +1,4 @@
 import {
-  addSlackChannelRequestSchema,
-  addSlackUserRequestSchema,
   createProjectRequestSchema,
   gitAccountProblem,
   updateProjectRequestSchema,
@@ -11,16 +9,14 @@ import {
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { z } from 'zod';
 import { recordAudit } from '../audit.js';
 import { requireAuth } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
+import { bootstrapProject } from '../projects/bootstrap.js';
 import { idParamsSchema } from './params.js';
 
 const { projects, projectSlackChannels, projectSlackUsers } = schema;
-
-const childParamsSchema = z.object({ id: z.uuid(), childId: z.uuid() });
 
 /** Campos cuyo cambio se anota en auditoría con el valor anterior y el nuevo. */
 const TRACKED = [
@@ -41,29 +37,45 @@ function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+/** El proyecto con sus canales de Slack asociados y sus usuarios de Slack permitidos. */
+export async function loadProjectDetail(db: Db, id: string): Promise<ProjectDetailResponse> {
+  const [project] = await db.select().from(projects).where(eq(projects.id, id));
+  if (!project) throw new HttpError(404, 'not_found', 'El proyecto no existe');
+  const [slackChannels, slackUsers] = await Promise.all([
+    db
+      .select()
+      .from(projectSlackChannels)
+      .where(eq(projectSlackChannels.projectId, id))
+      .orderBy(asc(projectSlackChannels.createdAt), asc(projectSlackChannels.id)),
+    db
+      .select()
+      .from(projectSlackUsers)
+      .where(eq(projectSlackUsers.projectId, id))
+      .orderBy(asc(projectSlackUsers.createdAt), asc(projectSlackUsers.id)),
+  ]);
+  return { project, slackChannels, slackUsers };
+}
+
+export interface ProjectRouteOptions {
+  /**
+   * Carpeta de los datos iniciales. Con ella, un proyecto nuevo nace con sus agentes de sistema
+   * (`bootstrapProject`); sin ella (pruebas, o un servidor sin `SEEDS_DIR`) nace vacío.
+   */
+  seedsDir?: string | undefined;
+}
+
 /**
  * Proyectos: rutas globales. Cada persona ve solo los suyos (un superadmin, todos) y solo un
- * `superadmin` los crea, edita o desactiva, y cambia sus canales y usuarios de Slack. Los datos
- * de un proyecto (agentes, skills, ejecuciones…) no están aquí: van bajo `/api/p/:projectId`.
+ * `superadmin` los crea, edita o desactiva. Los datos de un proyecto (agentes, skills,
+ * ejecuciones…) no están aquí: van bajo `/api/p/:projectId`, y también sus canales y usuarios de
+ * Slack (`routes/project-slack.ts`), que administra el `admin` del proyecto.
  */
-export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
-  async function loadDetail(id: string): Promise<ProjectDetailResponse> {
-    const [project] = await db.select().from(projects).where(eq(projects.id, id));
-    if (!project) throw new HttpError(404, 'not_found', 'El proyecto no existe');
-    const [slackChannels, slackUsers] = await Promise.all([
-      db
-        .select()
-        .from(projectSlackChannels)
-        .where(eq(projectSlackChannels.projectId, id))
-        .orderBy(asc(projectSlackChannels.createdAt), asc(projectSlackChannels.id)),
-      db
-        .select()
-        .from(projectSlackUsers)
-        .where(eq(projectSlackUsers.projectId, id))
-        .orderBy(asc(projectSlackUsers.createdAt), asc(projectSlackUsers.id)),
-    ]);
-    return { project, slackChannels, slackUsers };
-  }
+export function registerProjectRoutes(
+  app: FastifyInstance,
+  db: Db,
+  options: ProjectRouteOptions = {},
+): void {
+  const loadDetail = (id: string) => loadProjectDetail(db, id);
 
   /** Proyectos que puede ver quien llama: los de su membresía, o todos si es superadmin. */
   function visibleTo(user: User): SQL | undefined {
@@ -117,6 +129,10 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
           entityId: row.id,
           details: { ...body },
         });
+        // En la misma transacción: el proyecto nace usable (mejorador y analista) o no nace.
+        if (options.seedsDir !== undefined) {
+          await bootstrapProject(tx, row.id, { seedsDir: options.seedsDir, actor });
+        }
         return row;
       });
     } catch (error) {
@@ -189,136 +205,4 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
     }
     return loadDetail(id);
   });
-
-  // ---------- Canales de Slack asociados ----------
-
-  app.post(
-    '/api/projects/:id/slack-channels',
-    { config: { access: 'superadmin' } },
-    async (request, reply) => {
-      const actor = requireAuth(request).user;
-      const { id } = idParamsSchema.parse(request.params);
-      const body = addSlackChannelRequestSchema.parse(request.body);
-
-      try {
-        await db.transaction(async (tx) => {
-          const [project] = await tx.select().from(projects).where(eq(projects.id, id));
-          if (!project) throw new HttpError(404, 'not_found', 'El proyecto no existe');
-          await tx.insert(projectSlackChannels).values({
-            projectId: id,
-            slackChannelId: body.slackChannelId,
-            name: body.name === undefined || body.name === '' ? null : body.name,
-          });
-          await recordAudit(tx, {
-            actorUserId: actor.id,
-            projectId: id,
-            action: 'project.slack_channel_add',
-            entityType: 'project',
-            entityId: id,
-            details: { name: project.name, slackChannelId: body.slackChannelId },
-          });
-        });
-      } catch (error) {
-        if (isUniqueViolation(error)) {
-          throw new HttpError(
-            409,
-            'conflict',
-            'Ese canal ya está asociado a un proyecto; un canal pertenece a uno solo',
-          );
-        }
-        throw error;
-      }
-      return reply.code(201).send(await loadDetail(id));
-    },
-  );
-
-  app.delete(
-    '/api/projects/:id/slack-channels/:childId',
-    { config: { access: 'superadmin' } },
-    async (request) => {
-      const actor = requireAuth(request).user;
-      const { id, childId } = childParamsSchema.parse(request.params);
-
-      await db.transaction(async (tx) => {
-        const [removed] = await tx
-          .delete(projectSlackChannels)
-          .where(and(eq(projectSlackChannels.id, childId), eq(projectSlackChannels.projectId, id)))
-          .returning();
-        if (!removed) throw new HttpError(404, 'not_found', 'Ese canal no está en el proyecto');
-        await recordAudit(tx, {
-          actorUserId: actor.id,
-          projectId: id,
-          action: 'project.slack_channel_remove',
-          entityType: 'project',
-          entityId: id,
-          details: { slackChannelId: removed.slackChannelId },
-        });
-      });
-      return loadDetail(id);
-    },
-  );
-
-  // ---------- Usuarios de Slack permitidos ----------
-
-  app.post(
-    '/api/projects/:id/slack-users',
-    { config: { access: 'superadmin' } },
-    async (request, reply) => {
-      const actor = requireAuth(request).user;
-      const { id } = idParamsSchema.parse(request.params);
-      const body = addSlackUserRequestSchema.parse(request.body);
-
-      try {
-        await db.transaction(async (tx) => {
-          const [project] = await tx.select().from(projects).where(eq(projects.id, id));
-          if (!project) throw new HttpError(404, 'not_found', 'El proyecto no existe');
-          await tx.insert(projectSlackUsers).values({
-            projectId: id,
-            slackUserId: body.slackUserId,
-            name: body.name === undefined || body.name === '' ? null : body.name,
-          });
-          await recordAudit(tx, {
-            actorUserId: actor.id,
-            projectId: id,
-            action: 'project.slack_user_add',
-            entityType: 'project',
-            entityId: id,
-            details: { name: project.name, slackUserId: body.slackUserId },
-          });
-        });
-      } catch (error) {
-        if (isUniqueViolation(error)) {
-          throw new HttpError(409, 'conflict', 'Ese usuario ya está permitido en el proyecto');
-        }
-        throw error;
-      }
-      return reply.code(201).send(await loadDetail(id));
-    },
-  );
-
-  app.delete(
-    '/api/projects/:id/slack-users/:childId',
-    { config: { access: 'superadmin' } },
-    async (request) => {
-      const actor = requireAuth(request).user;
-      const { id, childId } = childParamsSchema.parse(request.params);
-
-      await db.transaction(async (tx) => {
-        const [removed] = await tx
-          .delete(projectSlackUsers)
-          .where(and(eq(projectSlackUsers.id, childId), eq(projectSlackUsers.projectId, id)))
-          .returning();
-        if (!removed) throw new HttpError(404, 'not_found', 'Ese usuario no está en el proyecto');
-        await recordAudit(tx, {
-          actorUserId: actor.id,
-          projectId: id,
-          action: 'project.slack_user_remove',
-          entityType: 'project',
-          entityId: id,
-          details: { slackUserId: removed.slackUserId },
-        });
-      });
-      return loadDetail(id);
-    },
-  );
 }

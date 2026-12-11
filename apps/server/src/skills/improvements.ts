@@ -78,22 +78,32 @@ export function registerSkillImprovementRoutes(
   }
 
   async function loadView(projectId: string, id: string): Promise<SkillImprovementView> {
-    return buildView(await findImprovement(projectId, id));
+    return buildView(projectId, await findImprovement(projectId, id));
   }
 
+  /**
+   * La vista de una mejora. La skill y la ejecución del mejorador se leen dentro del proyecto:
+   * una mejora no muestra el contenido de una skill ni el artefacto de una ejecución de otro.
+   */
   async function buildView(
+    projectId: string,
     row: typeof skillImprovements.$inferSelect,
   ): Promise<SkillImprovementView> {
-    const [skill] = await db.select().from(skills).where(eq(skills.id, row.skillId));
+    const [skill] = await db
+      .select()
+      .from(skills)
+      .where(inProject(skills, projectId, eq(skills.id, row.skillId)));
     const [base] = await db
       .select()
       .from(skillVersions)
-      .where(eq(skillVersions.id, row.baseSkillVersionId));
+      .where(
+        and(eq(skillVersions.id, row.baseSkillVersionId), eq(skillVersions.skillId, row.skillId)),
+      );
     const current = await latestVersion(db, row.skillId);
     const [run] = await db
       .select({ status: runs.status, error: runs.error })
       .from(runs)
-      .where(eq(runs.id, row.improvementRunId));
+      .where(inProject(runs, projectId, eq(runs.id, row.improvementRunId)));
     if (!skill || !base || !current || !run)
       throw new Error(`la mejora ${row.id} quedó incompleta`);
 
@@ -242,19 +252,20 @@ export function registerSkillImprovementRoutes(
 
   app.get(`${P}/runs/:id/skill-improvements`, { config: { access: 'lector' } }, async (request) => {
     const { id } = idParamsSchema.parse(request.params);
+    const projectId = requireProject(request).id;
     // La ejecución tiene que ser del proyecto; la de otro, como si no existiera.
     const [run] = await db
       .select({ id: runs.id })
       .from(runs)
-      .where(inProject(runs, requireProject(request).id, eq(runs.id, id)));
+      .where(inProject(runs, projectId, eq(runs.id, id)));
     if (!run) throw new HttpError(404, 'not_found', 'La ejecución no existe');
     const rows = await db
       .select({ row: skillImprovements })
       .from(skillImprovements)
       .innerJoin(runs, eq(runs.id, skillImprovements.runId))
-      .where(inProject(runs, requireProject(request).id, eq(skillImprovements.runId, id)))
+      .where(inProject(runs, projectId, eq(skillImprovements.runId, id)))
       .orderBy(asc(skillImprovements.createdAt));
-    return { improvements: await Promise.all(rows.map(({ row }) => buildView(row))) };
+    return { improvements: await Promise.all(rows.map(({ row }) => buildView(projectId, row))) };
   });
 
   app.get(`${P}/skill-improvements/:id`, { config: { access: 'lector' } }, async (request) => {

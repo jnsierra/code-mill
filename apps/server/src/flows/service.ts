@@ -232,8 +232,16 @@ export async function createFlowRun(db: Db, input: NewFlowRun, now = new Date())
 
 async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<FlowRun> {
   return db.transaction(async (tx) => {
-    const [agent] = await tx.select().from(agents).where(eq(agents.id, input.agentId));
-    if (!agent) throw new HttpError(400, 'invalid_request', 'El agente no existe');
+    // El agente de cara tiene que ser del proyecto de la corrida. La base no lo impide (la clave
+    // compuesta se quitó para respetar las corridas viejas), así que se exige aquí para toda
+    // corrida nueva, venga del panel, de la API o de Slack. Uno de otro proyecto no existe.
+    const [agent] = await tx
+      .select()
+      .from(agents)
+      .where(and(eq(agents.projectId, input.projectId), eq(agents.id, input.agentId)));
+    if (!agent) {
+      throw new HttpError(400, 'invalid_request', 'El agente no existe en este proyecto');
+    }
     if (!agent.active) {
       throw new HttpError(409, 'conflict', `El agente ${agent.name} está inactivo`);
     }
@@ -244,7 +252,11 @@ async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<Flow
         `El agente ${agent.name} no tiene un flujo asignado`,
       );
     }
-    const [flow] = await tx.select().from(flows).where(eq(flows.id, agent.flowId));
+    // El flujo asignado, también en el proyecto (lo garantiza además `agents_project_flow_fk`).
+    const [flow] = await tx
+      .select()
+      .from(flows)
+      .where(and(eq(flows.projectId, agent.projectId), eq(flows.id, agent.flowId)));
     if (!flow) throw new Error(`el agente ${agent.id} apunta a un flujo que no existe`);
     if (!flow.active) throw new HttpError(409, 'conflict', `El flujo ${flow.name} está inactivo`);
     const [project] = await tx.select().from(projects).where(eq(projects.id, input.projectId));

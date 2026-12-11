@@ -13,7 +13,7 @@ import { recordAudit } from '../audit.js';
 import { requireAuth, requireProject } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
 import { checkAtlassianMcp } from '../mcp/check.js';
-import { readProjectSecretValue } from '../secrets/store.js';
+import { readSecretValue } from '../secrets/store.js';
 
 /** Un valor de encabezado HTTP: sin saltos de línea ni NUL, y con el mismo tope que el runner. */
 const HEADER_VALUE = /^[^\r\n\0]*$/;
@@ -44,7 +44,7 @@ export function registerMcpCheckRoutes(
 
     const headers: Record<string, string> = {};
     for (const header of body.headers) {
-      const value = await readProjectSecretValue(db, secretsKey, projectId, header.secretId);
+      const value = await readSecretValue(db, secretsKey, projectId, header.secretId);
       if (value === null) {
         throw new HttpError(
           400,

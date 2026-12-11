@@ -272,13 +272,13 @@ beforeAll(async () => {
   projectId = project.json<{ project: { id: string } }>().project.id;
   const channel = await root.request({
     method: 'POST',
-    url: `/api/projects/${projectId}/slack-channels`,
+    url: `${ctx.apiOf(projectId)}/slack-channels`,
     payload: { slackChannelId: CHANNEL, name: 'agente-poc' },
   });
   expect(channel.statusCode, channel.body).toBe(201);
   const user = await root.request({
     method: 'POST',
-    url: `/api/projects/${projectId}/slack-users`,
+    url: `${ctx.apiOf(projectId)}/slack-users`,
     payload: { slackUserId: USER, name: 'Usuaria' },
   });
   expect(user.statusCode, user.body).toBe(201);

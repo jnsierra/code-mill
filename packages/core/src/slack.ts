@@ -245,3 +245,15 @@ export function buildFlowProgressText(progress: FlowProgress): string {
   });
   return [`${SLACK_STATUS_PREFIX} ${facts.join(' · ')}`, ...lines, progress.url].join('\n');
 }
+
+/**
+ * Aviso para quien menciona a un agente en un canal que es de otro proyecto que el agente. Texto
+ * fijo: no lleva nada del mensaje ni nombra ningún proyecto (quien lo lee puede no ser miembro
+ * del otro).
+ */
+export function buildAgentOfAnotherProjectText(): string {
+  return (
+    'Este canal es de un proyecto distinto del mío, así que aquí no puedo atender pedidos. ' +
+    'Menciona a un agente del proyecto de este canal, o pide a un administrador que revise a qué proyecto está asociado.'
+  );
+}

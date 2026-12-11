@@ -16,6 +16,7 @@ import { registerDashboardRoutes } from './routes/dashboard.js';
 import { registerFlowRunFeedbackRoutes } from './flows/feedback.js';
 import { registerFlowRunRoutes } from './routes/flow-runs.js';
 import { registerFlowRoutes } from './routes/flows.js';
+import { registerProjectSlackRoutes } from './routes/project-slack.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRunnerProtocolRoutes } from './routes/runner-protocol.js';
 import { registerRunnerRoutes } from './routes/runners.js';
@@ -44,6 +45,11 @@ export interface AppOptions {
   pingDatabase: () => Promise<void>;
   /** Carpeta con el build del panel. Si falta, no se sirven archivos estáticos. */
   webDist?: string | undefined;
+  /**
+   * Carpeta de datos iniciales. Con ella, un proyecto nuevo nace con sus agentes de sistema; sin
+   * ella (la mayoría de las pruebas) nace vacío.
+   */
+  seedsDir?: string | undefined;
   /** Cuánto dura una sesión desde que se inicia. */
   sessionTtlMs?: number;
   /** Límite de intentos de inicio de sesión; las pruebas pasan el suyo. */
@@ -129,7 +135,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
     sessionTtlMs: options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS,
   });
   registerUserRoutes(app, options.db);
-  registerProjectRoutes(app, options.db);
+  registerProjectRoutes(app, options.db, { seedsDir: options.seedsDir });
+  registerProjectSlackRoutes(app, options.db);
   registerMemberRoutes(app, options.db);
   registerSkillRoutes(app, options.db);
   registerSecretRoutes(app, options.db, options.secretsKey, options.slack);

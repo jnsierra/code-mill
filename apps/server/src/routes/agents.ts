@@ -20,6 +20,7 @@ import type { SlackControl } from '../app.js';
 import { recordAudit } from '../audit.js';
 import { requireAuth, requireProject } from '../auth/access-control.js';
 import {
+  createAgent,
   describeAgentVersion,
   findAgentVersion,
   insertAgentVersion,
@@ -217,33 +218,9 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
     const { name, description, ...data } = createAgentRequestSchema.parse(request.body);
 
     try {
-      const result = await db.transaction(async (tx) => {
-        const [agent] = await tx
-          .insert(agents)
-          .values({ projectId, name, description })
-          .returning();
-        if (!agent) throw new Error('no se pudo crear el agente');
-        await insertAgentVersion(tx, projectId, agent.id, 1, data, actor.id);
-        await recordAudit(tx, {
-          actorUserId: actor.id,
-          projectId,
-          action: 'agent.create',
-          entityType: 'agent',
-          entityId: agent.id,
-          details: {
-            name,
-            version: 1,
-            engine: data.engine,
-            model: data.model,
-            skills: data.skills.length,
-            disallowedTools: data.disallowedTools,
-            mcpServers: data.mcpServers.map((server) => server.name),
-            externalApis: data.externalApis.map((api) => api.name),
-            parameters: data.parameters.map((parameter) => parameter.name),
-          },
-        });
-        return { agentId: agent.id, version: 1 };
-      });
+      const result = await db.transaction((tx) =>
+        createAgent(tx, projectId, { name, description }, data, actor.id),
+      );
       return await reply.code(201).send(result);
     } catch (error) {
       if (isUniqueViolation(error)) {
