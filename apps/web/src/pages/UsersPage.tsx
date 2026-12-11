@@ -3,11 +3,12 @@ import {
   userListResponseSchema,
   userResponseSchema,
   type CreateUserRequest,
+  type ResetPasswordRequest,
   type UpdateUserRequest,
   type User,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type SyntheticEvent } from 'react';
+import { Fragment, useState, type SyntheticEvent } from 'react';
 import { Icon } from '../icons.js';
 import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
@@ -62,6 +63,7 @@ function UsersTable({ users }: { users: User[] }) {
     onSettled: () => client.invalidateQueries({ queryKey: USERS_KEY }),
   });
   const busyId = update.isPending ? update.variables.id : undefined;
+  const [resettingId, setResettingId] = useState<string | undefined>();
 
   return (
     <>
@@ -83,55 +85,138 @@ function UsersTable({ users }: { users: User[] }) {
           </thead>
           <tbody>
             {users.map((user) => (
-              <tr key={user.id} className={user.active ? undefined : 'inactive'}>
-                <td>
-                  {user.email}
-                  {user.id === me.id && <span className="muted"> (tú)</span>}
-                </td>
-                <td>{user.name}</td>
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={`Superadmin: ${user.email}`}
-                    checked={user.isSuperadmin}
-                    disabled={busyId === user.id}
-                    onChange={(event) => {
-                      update.mutate({
-                        id: user.id,
-                        change: { isSuperadmin: event.target.checked },
-                      });
-                    }}
-                  />
-                </td>
-                <td>
-                  <span className={`badge ${user.active ? 'ok' : 'off'}`}>
-                    {user.active ? 'activo' : 'inactivo'}
-                  </span>
-                </td>
-                <td className="actions">
-                  <button
-                    type="button"
-                    className="button quiet"
-                    disabled={busyId === user.id}
-                    onClick={() => {
-                      if (
-                        user.active &&
-                        !window.confirm(`¿Desactivar a ${user.email}? Se cerrarán sus sesiones.`)
-                      ) {
-                        return;
-                      }
-                      update.mutate({ id: user.id, change: { active: !user.active } });
-                    }}
-                  >
-                    {user.active ? 'Desactivar' : 'Activar'}
-                  </button>
-                </td>
-              </tr>
+              <Fragment key={user.id}>
+                <tr className={user.active ? undefined : 'inactive'}>
+                  <td>
+                    {user.email}
+                    {user.id === me.id && <span className="muted"> (tú)</span>}
+                  </td>
+                  <td>{user.name}</td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`Superadmin: ${user.email}`}
+                      checked={user.isSuperadmin}
+                      disabled={busyId === user.id}
+                      onChange={(event) => {
+                        update.mutate({
+                          id: user.id,
+                          change: { isSuperadmin: event.target.checked },
+                        });
+                      }}
+                    />
+                  </td>
+                  <td>
+                    <span className={`badge ${user.active ? 'ok' : 'off'}`}>
+                      {user.active ? 'activo' : 'inactivo'}
+                    </span>
+                  </td>
+                  <td className="actions">
+                    <button
+                      type="button"
+                      className="button quiet"
+                      disabled={busyId === user.id}
+                      onClick={() => {
+                        if (
+                          user.active &&
+                          !window.confirm(`¿Desactivar a ${user.email}? Se cerrarán sus sesiones.`)
+                        ) {
+                          return;
+                        }
+                        update.mutate({ id: user.id, change: { active: !user.active } });
+                      }}
+                    >
+                      {user.active ? 'Desactivar' : 'Activar'}
+                    </button>{' '}
+                    <button
+                      type="button"
+                      className="button quiet"
+                      aria-expanded={resettingId === user.id}
+                      onClick={() => {
+                        setResettingId(resettingId === user.id ? undefined : user.id);
+                      }}
+                    >
+                      Restablecer contraseña
+                    </button>
+                  </td>
+                </tr>
+                {resettingId === user.id && (
+                  <tr key={`${user.id}-reset`}>
+                    <td colSpan={5}>
+                      <ResetPasswordForm
+                        key={user.id}
+                        user={user}
+                        onDone={() => {
+                          setResettingId(undefined);
+                        }}
+                      />
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
             ))}
           </tbody>
         </table>
       </div>
     </>
+  );
+}
+
+export function ResetPasswordForm({ user, onDone }: { user: User; onDone: () => void }) {
+  const [password, setPassword] = useState('');
+  const reset = useMutation({
+    mutationFn: (body: ResetPasswordRequest) =>
+      apiRequest(`/api/users/${user.id}/password`, { method: 'PUT', body }),
+    onSuccess: () => {
+      setPassword('');
+      onDone();
+    },
+  });
+
+  function submit(event: SyntheticEvent) {
+    event.preventDefault();
+    if (
+      !window.confirm(
+        `¿Restablecer la contraseña de ${user.email}? Se cerrarán sus sesiones abiertas.`,
+      )
+    ) {
+      return;
+    }
+    reset.mutate({ password });
+  }
+
+  return (
+    <form
+      className="form-row"
+      onSubmit={submit}
+      aria-label={`Restablecer contraseña de ${user.email}`}
+    >
+      <label>
+        Contraseña nueva
+        <input
+          type="password"
+          required
+          minLength={PASSWORD_MIN_LENGTH}
+          autoComplete="new-password"
+          value={password}
+          onChange={(event) => {
+            setPassword(event.target.value);
+          }}
+        />
+        <small className="muted">Mínimo {PASSWORD_MIN_LENGTH} caracteres.</small>
+      </label>
+      <button type="submit" className="button primary" disabled={reset.isPending}>
+        {reset.isPending ? 'Guardando…' : 'Guardar contraseña'}
+      </button>
+      <button type="button" className="button quiet" onClick={onDone}>
+        Cancelar
+      </button>
+      {reset.isError && (
+        <p className="notice error" role="alert">
+          {errorMessage(reset.error)}
+        </p>
+      )}
+    </form>
   );
 }
 

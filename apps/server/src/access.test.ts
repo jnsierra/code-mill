@@ -292,6 +292,7 @@ const GLOBAL_ROUTES = [
   'GET /api/users',
   'POST /api/users',
   'PATCH /api/users/:id',
+  'PUT /api/users/:id/password',
   'GET /api/projects',
   'GET /api/projects/:id',
   'POST /api/projects',

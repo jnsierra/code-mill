@@ -1,11 +1,12 @@
 import {
   createUserRequestSchema,
+  resetPasswordRequestSchema,
   updateUserRequestSchema,
   type User,
   type UserListResponse,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
@@ -148,4 +149,45 @@ export function registerUserRoutes(app: FastifyInstance, db: Db): void {
 
     return { user };
   });
+
+  app.put(
+    '/api/users/:id/password',
+    { config: { access: 'superadmin' } },
+    async (request, reply) => {
+      const auth = requireAuth(request);
+      const actor = auth.user;
+      const { id } = paramsSchema.parse(request.params);
+      const body = resetPasswordRequestSchema.parse(request.body);
+      const passwordHash = await hashPassword(body.password);
+
+      await db.transaction(async (tx) => {
+        const [target] = await tx
+          .update(users)
+          .set({ passwordHash })
+          .where(eq(users.id, id))
+          .returning({ id: users.id, email: users.email });
+        if (!target) throw new HttpError(404, 'not_found', 'El usuario no existe');
+
+        // Cierra todas sus sesiones; si quien cambia es el mismo superadmin, conserva la actual.
+        const own = actor.id === id;
+        const closed = await tx
+          .delete(sessions)
+          .where(
+            own
+              ? and(eq(sessions.userId, id), ne(sessions.id, auth.sessionId))
+              : eq(sessions.userId, id),
+          )
+          .returning({ id: sessions.id });
+        await recordAudit(tx, {
+          actorUserId: actor.id,
+          projectId: null,
+          action: 'user.reset_password',
+          entityType: 'user',
+          entityId: id,
+          details: { email: target.email, sessionsClosed: closed.length },
+        });
+      });
+      return reply.code(204).send();
+    },
+  );
 }

@@ -274,3 +274,89 @@ describe('último superadmin', () => {
     expect(results.filter((response) => response.statusCode === 200)).toHaveLength(1);
   });
 });
+
+describe('restablecer contraseña', () => {
+  const NEW_PASSWORD = 'otra-contraseña-muy-larga-1';
+  const reset = (session: LoggedIn, id: string, payload: Record<string, unknown>) =>
+    session.request({ method: 'PUT', url: `/api/users/${id}/password`, payload });
+
+  it('la cambia, cierra sus sesiones y deja auditoría sin la contraseña', async () => {
+    const target = await ctx.loginAs('lector');
+    const secondDevice = await ctx.login(target.user.email);
+
+    const response = await reset(admin, target.user.id, { password: NEW_PASSWORD });
+    expect(response.statusCode).toBe(204);
+    expect(response.body).toBe('');
+
+    for (const session of [target, secondDevice]) {
+      const after = await session.request({ method: 'GET', url: '/api/auth/session' });
+      expect(after.statusCode).toBe(401);
+    }
+    const old = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: target.user.email, password: TEST_PASSWORD },
+    });
+    expect(old.statusCode).toBe(401);
+    const fresh = await ctx.app.inject({
+      method: 'POST',
+      url: '/api/auth/login',
+      payload: { email: target.user.email, password: NEW_PASSWORD },
+    });
+    expect(fresh.statusCode).toBe(200);
+
+    const entries = await auditFor(target.user.id);
+    const entry = entries.find((e) => e.action === 'user.reset_password');
+    expect(entry).toMatchObject({
+      actorUserId: admin.user.id,
+      action: 'user.reset_password',
+      details: { email: target.user.email, sessionsClosed: 2 },
+    });
+    const dump = JSON.stringify(entry);
+    expect(dump).not.toContain(NEW_PASSWORD);
+    expect(dump).not.toMatch(/argon2/);
+  });
+
+  it('un superadmin que cambia la suya conserva la sesión actual', async () => {
+    const other = await ctx.login(admin.user.email);
+    const response = await reset(admin, admin.user.id, { password: NEW_PASSWORD });
+    expect(response.statusCode).toBe(204);
+
+    const mine = await admin.request({ method: 'GET', url: '/api/auth/session' });
+    expect(mine.statusCode).toBe(200);
+    const closed = await other.request({ method: 'GET', url: '/api/auth/session' });
+    expect(closed.statusCode).toBe(401);
+  });
+
+  it('guarda un hash argon2id nuevo', async () => {
+    const target = await ctx.createUser('lector');
+    await reset(admin, target.id, { password: NEW_PASSWORD });
+    const [row] = await ctx.database.db.select().from(users).where(eq(users.id, target.id));
+    expect(row?.passwordHash).toMatch(/^\$argon2id\$/);
+    expect(await verifyPassword(row?.passwordHash ?? '', NEW_PASSWORD)).toBe(true);
+  });
+
+  it('rechaza una contraseña corta con 400 y no cambia nada', async () => {
+    const target = await ctx.createUser('lector');
+    const response = await reset(admin, target.id, { password: 'corta' });
+    expect(response.statusCode).toBe(400);
+    await expect(ctx.login(target.email)).resolves.toBeDefined();
+  });
+
+  it('da 404 si el usuario no existe', async () => {
+    const response = await reset(admin, '00000000-0000-4000-8000-000000000000', {
+      password: NEW_PASSWORD,
+    });
+    expect(response.statusCode).toBe(404);
+  });
+
+  it('un admin de proyecto y un operador reciben 403', async () => {
+    const target = await ctx.createUser('lector');
+    for (const role of ['admin', 'operador'] as const) {
+      const session = await ctx.loginAs(role);
+      const response = await reset(session, target.id, { password: NEW_PASSWORD });
+      expect(response.statusCode).toBe(403);
+    }
+    await expect(ctx.login(target.email)).resolves.toBeDefined();
+  });
+});

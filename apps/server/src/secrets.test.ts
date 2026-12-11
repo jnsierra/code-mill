@@ -54,6 +54,7 @@ describe('cifrado', () => {
 describe('API de secretos', () => {
   const key = randomBytes(32);
   const VALUE = 'valor-de-prueba-1111-AAAAbbbbCCCCdddd';
+  const PASSWORD_FRAGMENT = 'clave-nueva-ZZZZyyyy-9999';
   const ROTATED = 'valor-de-prueba-2222-EEEEffffGGGGhhhh';
   let ctx: TestContext;
   let admin: LoggedIn;
@@ -370,9 +371,21 @@ describe('API de secretos', () => {
       slackAppTokenSecretId: null,
     });
 
+    // Restablecer una contraseña tampoco devuelve ni deja rastro de ella ni de su hash.
+    const superadmin = await ctx.loginAs('superadmin');
+    const target = await ctx.createUser('lector');
+    const reset = await superadmin.request({
+      method: 'PUT',
+      url: `/api/users/${target.id}/password`,
+      payload: { password: PASSWORD_FRAGMENT },
+    });
+    expect(reset.statusCode).toBe(204);
+
     expect(responses.length).toBeGreaterThan(40);
     const all = responses.join('\n');
+    expect(all).not.toMatch(/argon2/);
     for (const fragment of [
+      PASSWORD_FRAGMENT,
       VALUE,
       ROTATED,
       'AAAAbbbbCCCC',
@@ -387,5 +400,6 @@ describe('API de secretos', () => {
     const audit = JSON.stringify(await ctx.database.db.select().from(auditLog));
     expect(audit).not.toContain('AAAAbbbb');
     expect(audit).not.toContain('EEEEffff');
+    expect(audit).not.toContain(PASSWORD_FRAGMENT);
   });
 });

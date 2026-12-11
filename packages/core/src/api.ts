@@ -123,6 +123,10 @@ export const updateUserRequestSchema = z
   });
 export type UpdateUserRequest = z.infer<typeof updateUserRequestSchema>;
 
+/** Restablecer la contraseña de un usuario: la misma regla que al crearlo. */
+export const resetPasswordRequestSchema = z.object({ password: newPassword });
+export type ResetPasswordRequest = z.infer<typeof resetPasswordRequestSchema>;
+
 export const userResponseSchema = z.object({ user: userSchema });
 export const userListResponseSchema = z.object({ users: z.array(userSchema) });
 export type UserListResponse = z.infer<typeof userListResponseSchema>;

@@ -726,6 +726,21 @@ describe('App', () => {
     expect(html).toContain('Miembros');
   });
 
+  it('Usuarios ofrece restablecer la contraseña de cada usuario', () => {
+    const now = new Date();
+    const user = {
+      id: '66666666-6666-4666-8666-666666666666',
+      email: 'ana@example.com',
+      name: 'Ana',
+      isSuperadmin: false,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const html = render('/usuarios', session('admin'), undefined, [[['users'], { users: [user] }]]);
+    expect(html).toContain('Restablecer contraseña');
+  });
+
   describe('flujos', () => {
     const now = new Date();
     const flowId = '55555555-5555-4555-8555-555555555555';
