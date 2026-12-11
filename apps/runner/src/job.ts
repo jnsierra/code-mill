@@ -263,11 +263,12 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       }
       const source = profile[service];
       if (source === undefined) {
-        // Decisión de la M0: un servicio sin fuente en el perfil usa el login global del host.
-        events.push('log', {
-          level: 'warn',
-          text: `perfil de IA: «${profileName}» no tiene credencial de ${service}; el motor ${job.engine} usa el login global del host`,
-        });
+        // Un perfil existe para que el proyecto use su propia suscripción: caer al login global
+        // gastaría la de otro proyecto sin que nadie lo note. Falla antes de crear nada.
+        return {
+          status: 'failed',
+          error: `El perfil de IA «${profileName}» no tiene credencial de ${service}, que necesita el motor ${job.engine}: no se creó el sandbox. Agrega la fuente de ${service} a ese perfil en el host del runner (RUNNER_ENGINE_PROFILES) o quita el perfil del proyecto`,
+        };
       } else {
         try {
           credential = await readEngineCredential(source);

@@ -76,7 +76,7 @@ En la prueba de Anthropic no se dijo si la credencial era API key o de suscripci
 
 ### Decisión y formato propuesto
 
-Cada proyecto nombra un perfil (`projects.engine_profile`, solo el nombre) y el runner, antes de arrancar el motor, ejecuta `sbx secret set <servicio> --sandbox <n>` con el valor por stdin (igual que `setSecret` de las APIs externas) y lo limpia en `removeSandbox` con `clearSecrets`. Un servicio sin fuente en el perfil usa el login global (comportamiento de hoy).
+Cada proyecto nombra un perfil (`projects.engine_profile`, solo el nombre) y el runner, antes de arrancar el motor, ejecuta `sbx secret set <servicio> --sandbox <n>` con el valor por stdin (igual que `setSecret` de las APIs externas) y lo limpia en `removeSandbox` con `clearSecrets`. Un servicio sin fuente en el perfil usa el login global (comportamiento de hoy). _Nota (11 dic 2026): el usuario cambió esta decisión en la M4; ahora esa ejecución falla antes de crear el sandbox. Solo un proyecto sin perfil usa el login global._
 
 `RUNNER_ENGINE_PROFILES` apunta a un JSON, validado con Zod estricto al arrancar (rutas absolutas; si no vale, el runner no arranca; nunca se leen valores al validar):
 

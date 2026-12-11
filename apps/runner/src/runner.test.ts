@@ -1866,18 +1866,32 @@ describe('perfil de IA del proyecto (multi-proyecto M4)', () => {
     expectNoLeak(driver, job, logs);
   });
 
-  it('un perfil sin fuente para el motor del agente usa el login global, y lo dice', async () => {
-    const driver = new FakeSandboxDriver({ script: quickScript });
-    // `solo-codex` no tiene credencial de Anthropic y el agente es de Claude.
-    const job = profileJob('solo-codex');
-    await runJob(job, profileEnv(driver)).done;
-    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
-    expect(driver.calls.some((call) => call.startsWith('setEngineCredential'))).toBe(false);
-    const events = JSON.stringify(controlPlane.events.get(job.runId));
-    expect(events).toContain('«solo-codex» no tiene credencial de anthropic');
-    expect(events).toContain('login global');
-    expectNoLeak(driver, job);
-  });
+  it.each([
+    ['claude', 'solo-codex', 'anthropic'],
+    ['codex', 'solo-anthropic', 'openai'],
+  ] as const)(
+    'un perfil sin fuente para el motor (%s) falla sin crear el sandbox ni caer al login global',
+    async (engine, profile, service) => {
+      engineProfiles = new Map([
+        ...engineProfiles,
+        ['solo-anthropic', { anthropic: { file: anthropicFile } }],
+      ]);
+      const driver = new FakeSandboxDriver({ script: quickScript });
+      const job = profileJob(profile, { engine });
+      await runJob(job, profileEnv(driver)).done;
+      const finished = controlPlane.finished.get(job.runId);
+      expect(finished?.status).toBe('failed');
+      expect(finished?.error).toContain(`«${profile}»`);
+      expect(finished?.error).toContain(service);
+      expect(driver.calls.filter((call) => /^(create|exec|setEngine)/.test(call))).toEqual([]);
+      expect(driver.created).toEqual([]);
+      expect(await driver.secretScopes()).toEqual([]);
+      expect(JSON.stringify(controlPlane.events.get(job.runId) ?? [])).not.toContain(
+        'login global',
+      );
+      expectNoLeak(driver, job);
+    },
+  );
 
   it('si el motor falla o se cancela a mitad, no queda la credencial', async () => {
     const failing = new FakeSandboxDriver({ script: () => Promise.resolve(1) });

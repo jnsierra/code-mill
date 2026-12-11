@@ -20,7 +20,8 @@ import { z } from 'zod';
  *                     "openai":    { "file": "/Users/ana/.code-mill/banco.openai" } },
  *       "personal": { "anthropic": { "command": ["/usr/local/bin/mi-token", "personal"] } } } }
  *
- * Un servicio sin fuente en el perfil usa el login global del host.
+ * Un perfil sin fuente para el servicio del motor del agente hace fallar la ejecución: no cae al
+ * login global. Solo un proyecto sin perfil usa el login global.
  */
 
 // eslint-disable-next-line no-control-regex
@@ -248,7 +249,7 @@ export async function readEngineCredential(
  * Codex: solo decide qué mensaje se muestra, nunca si la ejecución falló.
  */
 export function looksLikeAuthFailure(text: string): boolean {
-  return /\b401\b|unauthori[sz]ed|authentication[_ ]error|invalid (x-)?api[-_ ]key|api_key_not_supported|invalid bearer token|invalid[_ ]grant|(token|credential)s? (has |have |is |are )?(expired|revoked|invalid)|please run \/login|not logged in/i.test(
+  return /\b401\b|unauthori[sz]ed|authentication[_ ]error|invalid (x-)?api[-_ ]key|api_key_not_supported|invalid bearer token|invalid[_ ]grant|(token|credential)s? (has |have |is |are )?(expired|revoked|invalid)|please run \/login|not logged in|couldn't verify your sign-in|sign in again|claude auth login/i.test(
     text,
   );
 }

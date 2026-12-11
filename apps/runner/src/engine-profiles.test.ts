@@ -207,6 +207,8 @@ describe('rechazo de la credencial por el motor', () => {
       'unexpected status 401 Unauthorized',
       'api_key_not_supported',
       'OAuth token has expired',
+      // Lo que Claude Code escribe por stderr con una credencial que no sirve (medido con sbx real).
+      "Claude Code couldn't verify your sign-in with Anthropic yet. Try again; if this persists, sign in again (claude auth login).",
     ]) {
       expect(looksLikeAuthFailure(text), text).toBe(true);
     }

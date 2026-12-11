@@ -77,12 +77,12 @@ Después de renovar, vuelve a lanzar lo que falló. No hace falta limpiar nada: 
 | El motor rechaza la credencial (401, caducada, revocada o de un tipo que no sirve) | La ejecución falla con «El motor rechazó la credencial del perfil de IA «banco» (anthropic): puede haber caducado o no servir para este motor…». El texto que dio el motor está en los eventos de la ejecución. | Renueva la fuente de ese perfil y ese servicio, y vuelve a lanzar. |
 | Ningún runner tiene el perfil | La ejecución se queda **en cola**, y en sus eventos hay un estado «en cola» con el motivo: «el runner X no tiene el perfil de IA «banco»: sigue en cola hasta que la pida un runner que lo declare». No vence sola. | Agrega el perfil al runner y reinícialo, corrige el nombre en el proyecto o cancela la ejecución. |
 | El runner declaró el perfil pero ya no puede leer la fuente (archivo borrado, permisos abiertos, programa que falla) | La ejecución falla sin crear el sandbox: «No se pudo obtener la credencial del perfil de IA «banco» (anthropic): …». | Arregla la fuente de ese perfil y ese servicio; el mismo motivo queda en el registro del runner. |
-| El perfil no trae fuente para el motor del agente | La ejecución corre con el **login global** y lo avisa en sus eventos: «perfil de IA: «banco» no tiene credencial de openai; el motor codex usa el login global del host». | Si no es lo que quieres, agrega esa fuente al perfil. |
+| El perfil no trae fuente para el motor del agente | La ejecución **falla** antes de crear el sandbox, sin usar el login global: «El perfil de IA «banco» no tiene credencial de openai, que necesita el motor codex…». | Agrega esa fuente al perfil, o quita el perfil del proyecto. |
 | El archivo de perfiles no vale | El runner no arranca. | Corrige lo que diga el mensaje. |
 
 El mensaje de un 401 se decide con una heurística sobre el texto del motor (`looksLikeAuthFailure`). Si el motor rechaza la credencial con un texto que no reconoce, la ejecución falla igual, con el error del motor tal cual.
 
-Los agentes de sistema de cada proyecto (`mejorador-de-skills` y `analista-de-corridas`) son de Claude: en un proyecto cuyo perfil solo trae `openai`, corren con el login global de Anthropic del host.
+Los agentes de sistema de cada proyecto (`mejorador-de-skills` y `analista-de-corridas`) son de Claude: en un proyecto cuyo perfil solo trae `openai`, fallan. El perfil debe traer también `anthropic`.
 
 ## Comprobar que no queda nada
 
