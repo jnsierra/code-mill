@@ -81,7 +81,7 @@ El usuario eligió la **opción 1**: `agente-fabric` se queda en `ejemplo`, pier
 
 Con pruebas que parten del esquema anterior (migraciones 0000–0017), lo llenan con SQL y aplican la 0018: un solo proyecto, varios con reparto, cada aborto (regla 1 con ejecuciones en dos proyectos y con corridas en dos sin ejecuciones, regla 2, 3, 4 y 5) con su mensaje y sin cambios, y el caso real (agente con ejecuciones en A, flujo asignado y corrida como agente de cara en B: agente en A, flujo en B, `flow_id` nulo, aviso que lo lista, corrida intacta).
 
-Y sobre una copia de la base real (`pg_dump` → base `codemill_m1_copia`, borrada al final; la real no se tocó: sigue con 18 migraciones), con `MIGRATION_DEFAULT_PROJECT=hnba-digitalapp`. La base tiene 3 proyectos (`ejemplo`, `hnba-digitalapp`, `grabacion-prueba` inactivo), 14 agentes, 12 skills, 1 flujo y 8 secretos. Reparto impreso (sin las líneas por entidad, que se resumen debajo; el aviso de flujos desasignados sale al final):
+Y sobre una copia de la base real (`pg_dump` → base `codemill_m1_copia`, borrada al final; en esa prueba la real no se tocó: se migró después, ver «Aplicación a la base real»), con `MIGRATION_DEFAULT_PROJECT=hnba-digitalapp`. La base tiene 3 proyectos (`ejemplo`, `hnba-digitalapp`, `grabacion-prueba` inactivo), 14 agentes, 12 skills, 1 flujo y 8 secretos. Reparto impreso (sin las líneas por entidad, que se resumen debajo; el aviso de flujos desasignados sale al final):
 
 ```
 multi_proyecto: reparto final por proyecto
