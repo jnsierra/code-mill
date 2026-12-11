@@ -49,6 +49,7 @@ export const PROJECT_SECTIONS = [
   { path: 'flujos', label: 'Flujos', minRole: 'lector' },
   { path: 'skills', label: 'Skills', minRole: 'lector' },
   { path: 'secretos', label: 'Secretos', minRole: 'admin' },
+  { path: 'miembros', label: 'Miembros', minRole: 'admin' },
   { path: 'ajustes', label: 'Ajustes del proyecto', minRole: 'lector' },
 ] as const satisfies readonly PanelSection[];
 

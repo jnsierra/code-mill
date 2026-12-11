@@ -6,6 +6,7 @@ import { Loading } from '../Loading.js';
 import { useProjectScope } from '../project.js';
 import { refreshSession, useCanAdminister, useIsSuperadmin } from '../session.js';
 import { Tabs } from '../Tabs.js';
+import { CloneFromProject } from './CloneFromProject.js';
 import {
   PROJECTS_KEY,
   ProjectForm,
@@ -22,7 +23,8 @@ import {
  *   activar o desactivar los guarda la ruta global `PATCH /api/projects/:id`, que es de
  *   superadmin. Los demás los ven de solo lectura.
  * - Los canales y los usuarios de Slack son del admin del proyecto
- *   (`/api/p/<proyecto>/slack-channels` y `slack-users`).
+ *   (`/api/p/<proyecto>/slack-channels` y `slack-users`), y también traer agentes, skills y
+ *   flujos de otro proyecto (`CloneFromProject`, `/api/p/<proyecto>/clone`).
  */
 export function ProjectSettingsPage() {
   const scope = useProjectScope();
@@ -179,6 +181,10 @@ export function ProjectSettingsPage() {
               />
             ),
           },
+          // Traer cosas a este proyecto es cambiarlo: solo su admin ve la pestaña.
+          ...(canAdminister
+            ? [{ id: 'clonar', label: 'Traer de otro proyecto', content: <CloneFromProject /> }]
+            : []),
         ]}
       />
     </section>

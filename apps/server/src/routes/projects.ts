@@ -196,6 +196,11 @@ export function registerProjectRoutes(
             entityId: id,
             details: { name: current.name },
           });
+          // Un proyecto que estuvo inactivo pudo perderse el alta de los agentes de sistema (el
+          // arranque solo atiende a los activos): al reactivarlo recibe los que le falten.
+          if (body.active === true && options.seedsDir !== undefined) {
+            await bootstrapProject(tx, id, { seedsDir: options.seedsDir, actor });
+          }
         }
       });
     } catch (error) {

@@ -103,6 +103,27 @@ export interface SeedResult {
   created: { projects: string[]; skills: string[]; agents: string[] };
 }
 
+/**
+ * Proyecto destino de `pnpm db:seed`, de sus argumentos (`--project <nombre>`) o de `SEED_PROJECT`;
+ * gana el argumento. `undefined`: no se dijo, y decide `seedDatabase`. Lanza si `--project` viene
+ * sin nombre: se comprueba antes de abrir la base.
+ */
+export function seedProjectFromArgs(
+  args: readonly string[],
+  env: { SEED_PROJECT?: string | undefined },
+): string | undefined {
+  const flag = args.indexOf('--project');
+  if (flag !== -1) {
+    const value = (args[flag + 1] ?? '').trim();
+    if (value === '' || value.startsWith('--')) {
+      throw new Error('Falta el nombre del proyecto después de --project.');
+    }
+    return value;
+  }
+  const fromEnv = env.SEED_PROJECT?.trim();
+  return fromEnv === undefined || fromEnv === '' ? undefined : fromEnv;
+}
+
 /** Crea las filas de ajustes que falten, con sus valores por defecto. No pisa las existentes. */
 export async function ensureDefaultSettings(db: Db): Promise<void> {
   const rows = Object.entries(DEFAULT_SETTINGS).map(([key, value]) => ({ key, value }));

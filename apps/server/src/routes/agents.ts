@@ -20,16 +20,15 @@ import type { SlackControl } from '../app.js';
 import { recordAudit } from '../audit.js';
 import { requireAuth, requireProject } from '../auth/access-control.js';
 import {
+  addAgentVersion,
   createAgent,
   describeAgentVersion,
   findAgentVersion,
-  insertAgentVersion,
   latestAgentVersion,
   loadAgentInfo,
   lockAgent,
   requireAgentInProject,
   resolveAgentSkills,
-  sameAgentVersion,
   skillFilePaths,
   type AgentVersionData,
 } from '../agents/service.js';
@@ -49,47 +48,14 @@ const P = PROJECT_API_PREFIX;
 
 /** Agentes de un proyecto: cualquier miembro los consulta; solo un `admin` del proyecto los cambia. */
 export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackControl): void {
-  /** Único camino por el que nace una versión de un agente que ya existe: editar y restaurar. */
-  async function addVersion(
+  const addVersion = (
     actor: User,
     projectId: string,
     agentId: string,
     data: AgentVersionData,
     action: 'agent.update' | 'agent.restore',
     details: Record<string, unknown> = {},
-  ): Promise<{ agentId: string; version: number }> {
-    return db.transaction(async (tx) => {
-      const agent = await lockAgent(tx, projectId, agentId);
-      const previous = await latestAgentVersion(tx, agentId);
-      if (previous && sameAgentVersion(await describeAgentVersion(tx, previous), data)) {
-        throw new HttpError(409, 'conflict', 'No hay cambios respecto a la versión vigente');
-      }
-      const version = (previous?.version ?? 0) + 1;
-      await insertAgentVersion(tx, projectId, agentId, version, data, actor.id);
-      await recordAudit(tx, {
-        actorUserId: actor.id,
-        projectId,
-        action,
-        entityType: 'agent',
-        entityId: agentId,
-        details: {
-          name: agent.name,
-          version,
-          engine: data.engine,
-          model: data.model,
-          skills: data.skills.length,
-          disallowedTools: data.disallowedTools,
-          // Solo los nombres de los servidores: nunca URL con datos ni referencias a secretos.
-          mcpServers: data.mcpServers.map((server) => server.name),
-          // De las APIs y los parámetros, también solo los nombres.
-          externalApis: data.externalApis.map((api) => api.name),
-          parameters: data.parameters.map((parameter) => parameter.name),
-          ...details,
-        },
-      });
-      return { agentId, version };
-    });
-  }
+  ) => addAgentVersion(db, actor.id, projectId, agentId, data, action, details);
 
   app.get(`${P}/agents`, { config: { access: 'lector' } }, async (request) => {
     const projectId = requireProject(request).id;

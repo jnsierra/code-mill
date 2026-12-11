@@ -28,7 +28,15 @@ Plan completo y razones: `/Users/jesussierra/.claude/plans/ayudame-con-lo-siguie
 | M2 | [M2-acceso-api.md](M2-acceso-api.md) | Control de acceso por proyecto y API bajo `/api/p/:projectId` | M1 | **Terminada** (11 dic); migración 0019 (quita `users.role`) sin aplicar a la base real; el panel trabaja con un solo proyecto hasta la M5 |
 | M3 | [M3-servicios-slack.md](M3-servicios-slack.md) | Ejecuciones, flujos y Slack con alcance de proyecto | M2 | **Terminada** (11 dic); sin migración; al arrancar el servidor de esta rama, cada proyecto activo recibe sus agentes de sistema; canales y usuarios de Slack pasan al admin del proyecto |
 | M4 | [M4-perfiles-ia.md](M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | M0, M1 | **Código terminado, falta prueba real** (11 dic); sin migración; pendiente con el usuario: `pnpm test:sbx`, dos credenciales distintas, `claude setup-token`, API key de OpenAI y refresco de una fuente `command` |
-| M5 | [M5-panel.md](M5-panel.md) | Selector de proyecto y vistas por proyecto | M2, M3 | **Terminada; falta revisar en navegador los dos temas** (11 dic); sin migración ni cambios en el servidor; los enlaces de Slack al panel siguen siendo los viejos y el panel los redirige |
-| M6 | [M6-miembros-cierre.md](M6-miembros-cierre.md) | Miembros, clonado entre proyectos, prueba manual y documentación | M3, M4, M5 | Pendiente |
+| M5 | [M5-panel.md](M5-panel.md) | Selector de proyecto y vistas por proyecto | M2, M3 | **Terminada; falta revisar en navegador los dos temas** (11 dic); sin migración ni cambios en el servidor; desde la M6 el servidor arma los enlaces de Slack con el proyecto y el panel redirige solo los de mensajes viejos |
+| M6 | [M6-miembros-cierre.md](M6-miembros-cierre.md) | Miembros, clonado entre proyectos, prueba manual y documentación | M3, M4, M5 | **Código terminado, falta prueba real** (11 dic); sin migración; hechos: miembros por correo, clonado, enlaces de Slack con proyecto, aviso de tokens de Slack repetidos, agentes de sistema al reactivar un proyecto y la documentación; pendiente con el usuario: toda la prueba manual (lista en su archivo) |
 
 Orden: M0 y M1 pueden ir en paralelo; M4 puede correr junto a M2 y M3.
+
+## Estado del conjunto (11 dic 2026)
+
+Todo el código está en la rama `multi-proyecto`, con `pnpm lint`, `pnpm typecheck`, `pnpm test` y `pnpm build` en verde. **El trabajo no está cerrado**: nada de la rama corrió todavía contra la base real ni con un runner, `sbx` o Slack de verdad, y el panel no se abrió en un navegador.
+
+- La base real está en la migración 0018. La 0019 (borra `users.role`, sin vuelta) se aplica sola al arrancar el servidor de esta rama: antes, un volcado.
+- El contenedor `app` sigue con la imagen anterior a la 0018: hay que reconstruirlo. Al arrancar, además, crea en cada proyecto activo sus agentes de sistema.
+- La lista completa de lo que falta hacer con el usuario (prueba manual con dos proyectos y lo heredado de M1 a M5) y la de pendientes para después están en [M6-miembros-cierre.md](M6-miembros-cierre.md).

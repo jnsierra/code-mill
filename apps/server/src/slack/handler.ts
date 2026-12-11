@@ -7,6 +7,7 @@ import {
   buildAgentOfAnotherProjectText,
   isTerminalRunStatus,
   matchQuestionOption,
+  projectPanelPath,
   questionStepInputSchema,
   slackRequestText,
   type FlowRunStep,
@@ -74,12 +75,18 @@ export type SlackOutcome =
   | { result: 'empty' }
   | { result: 'rejected'; reason: string };
 
-export function runUrl(panelUrl: string, runId: string): string {
-  return `${panelUrl.replace(/\/+$/, '')}/ejecuciones/${runId}`;
+/**
+ * Dirección de una ejecución en el panel, dentro de su proyecto: `/p/<proyecto>/ejecuciones/<id>`.
+ * Los mensajes publicados antes de multi-proyecto llevan `/ejecuciones/<id>`, sin proyecto: el
+ * panel los sigue abriendo (busca en los proyectos de la persona), pero aquí ya no se arman.
+ */
+export function runUrl(panelUrl: string, projectId: string, runId: string): string {
+  return `${panelUrl.replace(/\/+$/, '')}${projectPanelPath(projectId)}/ejecuciones/${runId}`;
 }
 
-export function flowRunUrl(panelUrl: string, flowRunId: string): string {
-  return `${panelUrl.replace(/\/+$/, '')}/ejecuciones/flujos/${flowRunId}`;
+/** Dirección de una corrida de un flujo en el panel, dentro de su proyecto. */
+export function flowRunUrl(panelUrl: string, projectId: string, flowRunId: string): string {
+  return `${panelUrl.replace(/\/+$/, '')}${projectPanelPath(projectId)}/ejecuciones/flujos/${flowRunId}`;
 }
 
 async function isAllowedUser(db: Db, projectId: string, slackUserId: string): Promise<boolean> {
@@ -470,7 +477,7 @@ export async function handleSlackEvent(
     // en el hilo.
     if (event.type === 'app_mention') {
       await reply(
-        `Ya tengo un flujo en curso en este hilo: ${flowRunUrl(context.panelUrl, activeFlow.id)}\n` +
+        `Ya tengo un flujo en curso en este hilo: ${flowRunUrl(context.panelUrl, channel.projectId, activeFlow.id)}\n` +
           'Espera a que termine o responde `cancelar` para detenerlo.',
       );
     }
@@ -481,7 +488,7 @@ export async function handleSlackEvent(
     // Sin mención, la gente puede estar conversando en el hilo: no se interrumpe.
     if (event.type === 'app_mention') {
       await reply(
-        `Ya tengo una ejecución en curso en este hilo: ${runUrl(context.panelUrl, active.id)}\n` +
+        `Ya tengo una ejecución en curso en este hilo: ${runUrl(context.panelUrl, channel.projectId, active.id)}\n` +
           'Espera a que termine o responde `cancelar` para detenerla.',
       );
     }
@@ -551,8 +558,8 @@ export async function handleSlackEvent(
   }
   await reply(
     started.result === 'flow_created'
-      ? `Recibido. Puedes seguir el flujo aquí: ${flowRunUrl(context.panelUrl, started.flowRunId)}`
-      : `Recibido. Puedes seguir la ejecución aquí: ${runUrl(context.panelUrl, started.runId)}`,
+      ? `Recibido. Puedes seguir el flujo aquí: ${flowRunUrl(context.panelUrl, channel.projectId, started.flowRunId)}`
+      : `Recibido. Puedes seguir la ejecución aquí: ${runUrl(context.panelUrl, channel.projectId, started.runId)}`,
   );
   return started;
 }

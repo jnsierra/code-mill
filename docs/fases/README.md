@@ -57,6 +57,20 @@ Ajustes tras las pruebas (resueltos, migración `0009_ajustes_tras_pruebas`): ca
 
 Las fases 17, 20, 21 y 24 necesitan a la persona dueña del Slack y del Mac: no se pueden cerrar solo con pruebas automáticas. La 18 pide además una prueba real con dos agentes, y la 19, subir archivos reales a un hilo.
 
+## Multi-proyecto
+
+Cada proyecto (un repo) pasa a ser un espacio independiente: agentes, skills, flujos, secretos, ejecuciones, Slack, auditoría, miembros y suscripción de IA. Decisiones, reglas y detalle de cada fase, en [`multi-proyecto/README.md`](multi-proyecto/README.md). El código está en la rama `multi-proyecto`; **falta la prueba manual con el usuario** (lista completa en «Pendiente con el usuario» de la M6), así que el trabajo no está cerrado.
+
+| Fase | Archivo | Entrega | Estado |
+|---|---|---|---|
+| M0 | [M0-viabilidad.md](multi-proyecto/M0-viabilidad.md) | Qué credencial sirve por motor y por proyecto con `sbx` | Terminada (11 dic 2026) |
+| M1 | [M1-modelo-datos.md](multi-proyecto/M1-modelo-datos.md) | Esquema, migración 0018 con reparto y esquemas Zod | Terminada (11 dic 2026); 0018 aplicada a la base real |
+| M2 | [M2-acceso-api.md](multi-proyecto/M2-acceso-api.md) | Control de acceso por proyecto y API bajo `/api/p/:projectId` | Terminada (11 dic 2026); la migración 0019 no está aplicada a la base real |
+| M3 | [M3-servicios-slack.md](multi-proyecto/M3-servicios-slack.md) | Ejecuciones, flujos y Slack con alcance de proyecto | Terminada (11 dic 2026); sin prueba con Slack real |
+| M4 | [M4-perfiles-ia.md](multi-proyecto/M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | Código terminado, falta prueba real (`pnpm test:sbx` y dos credenciales) |
+| M5 | [M5-panel.md](multi-proyecto/M5-panel.md) | Selector de proyecto y vistas por proyecto | Terminada; falta revisar en navegador los dos temas |
+| M6 | [M6-miembros-cierre.md](multi-proyecto/M6-miembros-cierre.md) | Miembros, clonado entre proyectos, pruebas de aislamiento y documentación | Código terminado, falta prueba real (la prueba manual con el usuario) |
+
 ## Aplazada
 
 | Fase | Archivo | Entrega | Estado |

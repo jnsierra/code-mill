@@ -8,7 +8,7 @@ Para corregir **una sola skill** a partir de una ejecución ya existe otra vía,
 
 ## Herramientas
 
-Viven en `.claude/skills/revisar-corrida/` (skill local de Claude Code, junto a `crear-flujo`; `.claude/` no se versiona en este repo). Usan la API del panel, con `app` arriba y sesión iniciada con `cm-api.sh login`.
+Viven en `.claude/skills/revisar-corrida/` (skill local de Claude Code, junto a `crear-flujo`; `.claude/` no se versiona en este repo). Usan la API del panel, con `app` arriba, sesión iniciada con `cm-api.sh login` y el proyecto del flujo elegido con `cm-api.sh proyecto <nombre>`: agentes, skills, flujos y corridas son de un proyecto (`/api/p/<id>/…`; en una ruta se escribe `@` y el script pone el id), y con otro proyecto elegido la corrida no se encuentra y `guardar-version.py` guardaría en el agente homónimo de ese otro proyecto.
 
 | Para | Comando |
 |---|---|
@@ -44,7 +44,7 @@ No se relanza un flujo real sin que la persona lo pida: gasta tokens y sube un b
 
 - **El texto de un rol o una skill nunca se escribe dentro de un comando.** Un heredoc sin comillas (`<<E`) ejecuta lo que va entre comillas invertidas y lo borra: así quedaron cuatro versiones vivas con una frase dañada. Siempre desde el archivo, con `guardar-version.py`, que además compara lo vivo con el archivo después de guardar.
 - **Lo vivo y el repo se separan en silencio.** Los seeds solo cargan lo que falta: editar `seeds/` no cambia un agente que ya existe, y editar un agente en el panel no cambia el repo. `guardar-version.py` se detiene si lo vivo no es lo que hay en HEAD.
-- **Los agentes toman la última versión de cada skill.** Cambiar una skill cambia a todos los agentes que la usan (`leer-figma` es del refinador): mira quién la usa (`GET /api/skills/<id>`, campo `agents`) o crea otra.
+- **Los agentes toman la última versión de cada skill.** Cambiar una skill cambia a todos los agentes que la usan (`leer-figma` es del refinador): mira quién la usa (`GET /api/p/@/skills/<id>`, campo `agents`) o crea otra. Solo dentro del proyecto: la skill con el mismo nombre de otro proyecto es otra, y clonarla no la enlaza.
 - **En zsh**, `$B:ruta` aplica un modificador a la variable (escribe `"${B}:ruta"`), y una variable con espacios no se parte en argumentos.
 - **"Sin rastro" no es "no lo vio" cuando el motor es Codex**: su adaptador no deja evento al mirar una imagen. Vale como prueba solo con Claude (herramienta Read).
 - **No adivinar columnas con SQL.** Lo que hace falta de una corrida está en la API y en el volcado.

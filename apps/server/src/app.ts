@@ -9,6 +9,7 @@ import { LoginThrottle } from './auth/login-throttle.js';
 import { HttpError } from './http-error.js';
 import { ArtifactStore } from './runs/artifacts.js';
 import { registerAgentRoutes } from './routes/agents.js';
+import { registerCloneRoutes } from './routes/clone.js';
 import { registerMcpCheckRoutes } from './routes/mcp-check.js';
 import { registerMemberRoutes } from './routes/members.js';
 import { registerAuthRoutes } from './routes/auth.js';
@@ -143,6 +144,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerAgentRoutes(app, options.db, options.slack);
   registerMcpCheckRoutes(app, options.db, options.secretsKey, options.fetch ?? fetch);
   registerFlowRoutes(app, options.db);
+  registerCloneRoutes(app, options.db);
   const artifacts = new ArtifactStore(options.artifactsDir);
   registerRunnerRoutes(app, options.db);
   registerRunRoutes(app, options.db, artifacts);

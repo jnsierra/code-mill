@@ -11,13 +11,13 @@ import {
   type ExternalApi,
   type McpServer,
 } from '@code-mill/core';
-import { schema } from '@code-mill/db';
+import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
 import type { agentVersionInputSchema } from '@code-mill/core';
 import { recordAudit } from '../audit.js';
-import { HttpError } from '../http-error.js';
+import { HttpError, NoChangesError } from '../http-error.js';
 import { inProject } from '../projects/scope.js';
 import type { DbOrTx } from '../skills/service.js';
 
@@ -364,9 +364,10 @@ export async function insertAgentVersion(
 
 /**
  * Crea un agente con su versión 1 y deja la auditoría. Es el único camino por el que nace un
- * agente: lo usan la ruta de crear y el alta de un proyecto (`bootstrapProject`). Las versiones
- * siguientes nacen en `addVersion` (`routes/agents.ts`); las dos pasan por `insertAgentVersion`.
- * Un nombre repetido en el proyecto sale como violación de unicidad: la atrapa quien llama.
+ * agente: lo usan la ruta de crear, el alta de un proyecto (`bootstrapProject`) y el clonado
+ * entre proyectos. Las versiones siguientes nacen en `addAgentVersion`; las dos pasan por
+ * `insertAgentVersion`. Un nombre repetido en el proyecto sale como violación de unicidad: la
+ * atrapa quien llama.
  */
 export async function createAgent(
   tx: DbOrTx,
@@ -501,4 +502,51 @@ export async function lockAgent(tx: DbOrTx, projectId: string, agentId: string) 
     .for('update');
   if (!row) throw new HttpError(404, 'not_found', 'El agente no existe');
   return row;
+}
+
+/**
+ * Único camino por el que nace una versión de un agente que ya existe: editar, restaurar y el
+ * clonado sobre un agente que ya está en el destino. Acepta la conexión o una transacción
+ * abierta (abre un punto de guardado). Guardar sin cambios da 409.
+ */
+export async function addAgentVersion(
+  db: Pick<Db, 'transaction'>,
+  actorUserId: string,
+  projectId: string,
+  agentId: string,
+  data: AgentVersionData,
+  action: 'agent.update' | 'agent.restore',
+  details: Record<string, unknown> = {},
+): Promise<{ agentId: string; version: number }> {
+  return db.transaction(async (tx) => {
+    const agent = await lockAgent(tx, projectId, agentId);
+    const previous = await latestAgentVersion(tx, agentId);
+    if (previous && sameAgentVersion(await describeAgentVersion(tx, previous), data)) {
+      throw new NoChangesError();
+    }
+    const version = (previous?.version ?? 0) + 1;
+    await insertAgentVersion(tx, projectId, agentId, version, data, actorUserId);
+    await recordAudit(tx, {
+      actorUserId,
+      projectId,
+      action,
+      entityType: 'agent',
+      entityId: agentId,
+      details: {
+        name: agent.name,
+        version,
+        engine: data.engine,
+        model: data.model,
+        skills: data.skills.length,
+        disallowedTools: data.disallowedTools,
+        // Solo los nombres de los servidores: nunca URL con datos ni referencias a secretos.
+        mcpServers: data.mcpServers.map((server) => server.name),
+        // De las APIs y los parámetros, también solo los nombres.
+        externalApis: data.externalApis.map((api) => api.name),
+        parameters: data.parameters.map((parameter) => parameter.name),
+        ...details,
+      },
+    });
+    return { agentId, version };
+  });
 }

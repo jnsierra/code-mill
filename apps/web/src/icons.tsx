@@ -19,6 +19,8 @@ const PATHS = {
   secretos: 'M6 11h12v9H6zM8 11V8a4 4 0 0 1 8 0v3',
   usuarios:
     'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM3 21a6 6 0 0 1 12 0M16 3.500a4 4 0 0 1 0 7.500M21 21a6 6 0 0 0-4-5.600',
+  miembros:
+    'M12 10a3.500 3.500 0 1 0 0-7 3.500 3.500 0 0 0 0 7zM5.500 20a6.500 6.500 0 0 1 13 0M19 7v6M16 10h6',
   ajustes: 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0M16 4v4M10 10v4M18 16v4',
   // Estados de una ejecución
   clock: `${CIRCLE}M12 7v5l3 2`,

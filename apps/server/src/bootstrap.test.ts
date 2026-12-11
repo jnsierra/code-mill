@@ -319,6 +319,47 @@ describe('bootstrapProject', () => {
   });
 });
 
+describe('reactivar un proyecto', () => {
+  it('recibe los agentes de sistema que le falten, a nombre de quien lo reactiva', async () => {
+    // Inactivo desde antes de que existiera el alta: el arranque no lo atiende.
+    const projectId = await insertProject(false);
+    await bootstrapProjects(db(), REPO_SEEDS, quiet);
+    expect(await systemContent(projectId)).toEqual([]);
+
+    const activated = await root.request({
+      method: 'PATCH',
+      url: `/api/projects/${projectId}`,
+      payload: { active: true },
+    });
+    expect(activated.statusCode, activated.body).toBe(200);
+    expect((await systemContent(projectId)).map((agent) => agent.name)).toEqual([
+      FLOW_ANALYST_AGENT_NAME,
+      SKILL_IMPROVER_AGENT_NAME,
+    ]);
+    const audit = await auditOf(projectId);
+    expect(audit.map((entry) => entry.action)).toEqual([
+      'project.activate',
+      'skill.create',
+      'agent.create',
+      'skill.create',
+      'agent.create',
+    ]);
+    expect(audit.every((entry) => entry.actorUserId === root.user.id)).toBe(true);
+
+    // Desactivar y volver a activar no crea ni versiona nada más.
+    for (const active of [false, true]) {
+      await root.request({
+        method: 'PATCH',
+        url: `/api/projects/${projectId}`,
+        payload: { active },
+      });
+    }
+    expect(
+      (await auditOf(projectId)).filter((entry) => entry.action.endsWith('.create')),
+    ).toHaveLength(4);
+  });
+});
+
 describe('al arrancar el servidor', () => {
   it('los proyectos activos que no los tenían los reciben; los inactivos y los completos, no', async () => {
     const missing = await insertProject();

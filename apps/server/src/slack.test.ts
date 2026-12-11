@@ -50,6 +50,8 @@ const BOT = 'U0AGENTE01';
 const CHANNEL = 'C0C9LQHURJS';
 const USER = 'U0USUARIA1';
 const PANEL = 'http://panel.test';
+/** Raíz del panel dentro del proyecto de las pruebas: ahí apuntan los enlaces que se publican. */
+const panel = () => `${PANEL}/p/${ctx.projectId}`;
 
 interface RawEnvelope {
   event_id: string;
@@ -322,7 +324,7 @@ describe('mención en un canal', () => {
       {
         channel: CHANNEL,
         threadTs: '1796321000.000100',
-        text: `⚙️ Recibido. Puedes seguir la ejecución aquí: ${PANEL}/ejecuciones/${run?.id}`,
+        text: `⚙️ Recibido. Puedes seguir la ejecución aquí: ${panel()}/ejecuciones/${run?.id}`,
       },
     ]);
     const [audit] = await ctx.database.db
@@ -516,7 +518,7 @@ describe('respuestas en el hilo', () => {
     );
     expect(mentioned).toEqual({ result: 'busy', runId: active?.id });
     expect(slack.posts[0]?.text).toContain('Ya tengo una ejecución en curso en este hilo');
-    expect(slack.posts[0]?.text).toContain(`${PANEL}/ejecuciones/${active?.id}`);
+    expect(slack.posts[0]?.text).toContain(`${panel()}/ejecuciones/${active?.id}`);
     expect(await threadRuns()).toHaveLength(1);
   });
 
@@ -729,10 +731,10 @@ describe('publicar el final en el hilo', () => {
     expect(post).toMatchObject({ channel: CHANNEL, threadTs: '1796321000.000100' });
     expect(post?.text).toMatch(
       new RegExp(
-        `^El repo es un \\*\\*ejemplo\\*\\*\\.\\n\\n⚙️ Terminada · \\d+ s · US\\$ 0\\.13 · ${PANEL}/ejecuciones/${runId}$`,
+        `^El repo es un \\*\\*ejemplo\\*\\*\\.\\n\\n⚙️ Terminada · \\d+ s · US\\$ 0\\.13 · ${panel()}/ejecuciones/${runId}$`,
       ),
     );
-    expect(post?.markdown).toContain(`[ver detalle](${PANEL}/ejecuciones/${runId})`);
+    expect(post?.markdown).toContain(`[ver detalle](${panel()}/ejecuciones/${runId})`);
     expect(slack.uploads).toEqual([{ filename: 'informe.md', content: '# Informe\n' }]);
 
     // Ya quedó publicado: otra pasada no repite nada.
@@ -932,7 +934,7 @@ describe('flujos desde Slack', () => {
       {
         channel: CHANNEL,
         threadTs: THREAD,
-        text: `⚙️ Recibido. Puedes seguir el flujo aquí: ${PANEL}/ejecuciones/flujos/${flowRun?.id}`,
+        text: `⚙️ Recibido. Puedes seguir el flujo aquí: ${panel()}/ejecuciones/flujos/${flowRun?.id}`,
       },
     ]);
 
@@ -998,7 +1000,7 @@ describe('flujos desde Slack', () => {
     expect(again).toEqual({ result: 'flow_busy', flowRunId });
     expect(slack.posts).toHaveLength(1);
     expect(slack.posts[0]?.text).toContain('Ya tengo un flujo en curso en este hilo');
-    expect(slack.posts[0]?.text).toContain(`${PANEL}/ejecuciones/flujos/${flowRunId}`);
+    expect(slack.posts[0]?.text).toContain(`${panel()}/ejecuciones/flujos/${flowRunId}`);
     expect(await threadFlows()).toHaveLength(1);
     expect(await ctx.database.db.select().from(runs)).toHaveLength(1);
   });
@@ -1033,7 +1035,7 @@ describe('flujos desde Slack', () => {
     await reportToSlack(notifier());
     expect(slack.posts).toHaveLength(1);
     expect(slack.posts[0]?.text).toMatch(
-      new RegExp(`^⚙️ Flujo cancelado · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`),
+      new RegExp(`^⚙️ Flujo cancelado · \\d+ s · ${panel()}/ejecuciones/flujos/${flowRunId}$`),
     );
 
     // Ya sin flujo en curso, otro "cancelar" lo dice.
@@ -1108,11 +1110,11 @@ describe('flujos desde Slack', () => {
     expect(flowRun?.branchName).toMatch(/^code-mill\//);
     expect(slack.posts[2]?.text).toMatch(
       new RegExp(
-        `^⚙️ Flujo terminado · \\d+ s · US\\$ 0\\.75 · ${PANEL}/ejecuciones/flujos/${flowRunId}$`,
+        `^⚙️ Flujo terminado · \\d+ s · US\\$ 0\\.75 · ${panel()}/ejecuciones/flujos/${flowRunId}$`,
       ),
     );
     expect(slack.posts[2]?.markdown).toContain(
-      `[ver detalle](${PANEL}/ejecuciones/flujos/${flowRunId})`,
+      `[ver detalle](${panel()}/ejecuciones/flujos/${flowRunId})`,
     );
     expect(slack.posts.every((post) => post.channel === CHANNEL && post.threadTs === THREAD)).toBe(
       true,
@@ -1158,7 +1160,7 @@ describe('flujos desde Slack', () => {
     );
     // El motivo ya se dijo: el final solo lleva estado, duración y enlace.
     expect(slack.posts[1]?.text).toMatch(
-      new RegExp(`^⚙️ Flujo fallido · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`),
+      new RegExp(`^⚙️ Flujo fallido · \\d+ s · ${panel()}/ejecuciones/flujos/${flowRunId}$`),
     );
     // Ninguna entrega llegó a correr.
     const rows = await ctx.database.db.select().from(flowRunSteps);
@@ -1233,7 +1235,7 @@ describe('flujos desde Slack', () => {
         {
           channel: CHANNEL,
           threadTs: THREAD,
-          text: `⚙️ Avance · 6 min · 0 pasos terminados\n• responder · 6 min · en cola, esperando un runner\n${PANEL}/ejecuciones/flujos/${flowRunId}`,
+          text: `⚙️ Avance · 6 min · 0 pasos terminados\n• responder · 6 min · en cola, esperando un runner\n${panel()}/ejecuciones/flujos/${flowRunId}`,
         },
       ]);
 
@@ -1254,7 +1256,7 @@ describe('flujos desde Slack', () => {
 
       expect(await reportFlowProgress(notifier())).toBe(1);
       expect(slack.posts[0]?.text).toBe(
-        `⚙️ Avance · 7 min · 0 pasos terminados\n• responder · 7 min · «Leo el repo y aviso a &lt;!channel&gt; &amp; &lt;@U0OTRA&gt;»\n${PANEL}/ejecuciones/flujos/${flowRunId}`,
+        `⚙️ Avance · 7 min · 0 pasos terminados\n• responder · 7 min · «Leo el repo y aviso a &lt;!channel&gt; &amp; &lt;@U0OTRA&gt;»\n${panel()}/ejecuciones/flujos/${flowRunId}`,
       );
 
       // Sin tokens no informa ni gasta el turno; con tokens y otro intervalo cumplido, sí.
@@ -1327,7 +1329,7 @@ describe('flujos desde Slack', () => {
     expect(slack.posts).toHaveLength(1);
     expect(slack.posts[0]?.text).toMatch(
       new RegExp(
-        `^El flujo superó su tiempo máximo\\n\\n⚙️ Flujo: tiempo agotado · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`,
+        `^El flujo superó su tiempo máximo\\n\\n⚙️ Flujo: tiempo agotado · \\d+ s · ${panel()}/ejecuciones/flujos/${flowRunId}$`,
       ),
     );
   });
@@ -2331,7 +2333,7 @@ describe('flujos desde Slack', () => {
       expect(slack.posts[0]?.text).toBe('⚙️ La pregunta "preguntar" venció sin respuesta.');
       expect(slack.posts[1]?.text).toMatch(
         new RegExp(
-          `^⚙️ Flujo: tiempo agotado · \\d+ s · ${PANEL}/ejecuciones/flujos/${flowRunId}$`,
+          `^⚙️ Flujo: tiempo agotado · \\d+ s · ${panel()}/ejecuciones/flujos/${flowRunId}$`,
         ),
       );
       expect(await press('si')).toEqual({ result: 'answer_rejected', flowRunId });

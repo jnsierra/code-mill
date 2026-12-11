@@ -28,6 +28,7 @@ import { LoginPage } from './LoginPage.js';
 import { AgentsPage } from './pages/AgentsPage.js';
 import { DashboardPage } from './pages/DashboardPage.js';
 import { FlowsPage } from './pages/FlowsPage.js';
+import { MembersPage } from './pages/MembersPage.js';
 import { Message } from './pages/Message.js';
 import { ProjectSettingsPage } from './pages/ProjectSettingsPage.js';
 import { ProjectsPage } from './pages/ProjectsPage.js';
@@ -55,6 +56,7 @@ const PROJECT_PAGES: Record<ProjectSectionPath, ReactNode> = {
   flujos: <FlowsPage />,
   skills: <SkillsPage />,
   secretos: <SecretsPage />,
+  miembros: <MembersPage />,
   ajustes: <ProjectSettingsPage />,
 };
 

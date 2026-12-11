@@ -32,6 +32,7 @@ describe('pantallas del panel', () => {
       'flujos',
       'skills',
       'secretos',
+      'miembros',
       'ajustes',
     ]);
     expect(global).toEqual(['proyectos', 'usuarios', 'runners', 'ajustes']);
@@ -44,6 +45,7 @@ describe('pantallas del panel', () => {
       const seen = paths(projectSectionsForRole(role));
       expect(seen).toEqual(['tablero', 'ejecuciones', 'agentes', 'flujos', 'skills', 'ajustes']);
       expect(seen).not.toContain('secretos');
+      expect(seen).not.toContain('miembros');
     }
   });
 

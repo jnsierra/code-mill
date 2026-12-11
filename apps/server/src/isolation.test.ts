@@ -592,6 +592,56 @@ describe('un id de otro proyecto en el cuerpo tampoco existe', () => {
     expect((await ctx.database.db.select({ id: runs.id }).from(runs)).length).toBe(before);
   });
 
+  it('no se clona desde un proyecto del que no se es miembro, ni con ids que no son del origen', async () => {
+    const before = await snapshot(b);
+    const clone = (session: LoggedIn, payload: object) =>
+      session.request({ method: 'POST', url: `${b.api}/clone`, payload });
+    // El admin de B no es miembro de A: el origen no existe para él, igual que uno inventado.
+    const foreign = await clone(b.admin, { sourceProjectId: a.projectId, agents: [a.agentId] });
+    const missing = await clone(b.admin, { sourceProjectId: MISSING, agents: [a.agentId] });
+    expect(foreign.statusCode).toBe(404);
+    expect(foreign.body).toBe(missing.body);
+    expect(foreign.body).not.toMatch(/trabajador|compartid|proyecto-de-pruebas/);
+
+    // Con acceso a los dos (superadmin), un id del destino o de ninguna parte no es del origen.
+    for (const payload of [
+      { agents: [b.agentId] },
+      { skills: [b.skillId] },
+      { flows: [b.flowId] },
+      { agents: [MISSING] },
+      // Un secreto no es clonable: su id no es de ninguna de las tres clases.
+      { agents: [a.secretId] },
+      { skills: [a.secretId] },
+    ]) {
+      const response = await clone(root, { sourceProjectId: a.projectId, ...payload });
+      expect(response.statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect(await snapshot(b)).toBe(before);
+  });
+
+  it('agregar un miembro por correo es del proyecto de la ruta: el admin de otro no entra así', async () => {
+    const add = (session: LoggedIn, api: string, email: string) =>
+      session.request({
+        method: 'POST',
+        url: `${api}/members`,
+        payload: { email, role: 'admin' },
+      });
+    // El admin de B no puede agregarse a A (ni a nadie): A no existe para él.
+    expect((await add(b.admin, a.api, b.admin.user.email)).statusCode).toBe(404);
+    // Agregar en B a alguien de A le da B, no cambia nada de A.
+    const membersOfA = await a.admin.request({ method: 'GET', url: `${a.api}/members` });
+    const added = await add(b.admin, b.api, a.lector.user.email);
+    expect(added.statusCode, added.body).toBe(201);
+    expect((await a.admin.request({ method: 'GET', url: `${a.api}/members` })).body).toBe(
+      membersOfA.body,
+    );
+    const removed = await b.admin.request({
+      method: 'DELETE',
+      url: `${b.api}/members/${a.lector.user.id}`,
+    });
+    expect(removed.statusCode).toBe(204);
+  });
+
   it('la prueba de conexión MCP no lee un secreto de otro proyecto', async () => {
     fetchCalls = 0;
     const check = (secretId: string) =>

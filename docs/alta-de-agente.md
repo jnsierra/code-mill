@@ -1,6 +1,6 @@
 # Dar de alta un agente
 
-Un agente nuevo se crea desde el panel y desde Slack, sin tocar código ni reiniciar nada. Hace falta ser `admin` en el panel y poder crear apps en el espacio de Slack. Lleva unos diez minutos.
+Un agente nuevo se crea desde el panel y desde Slack, sin tocar código ni reiniciar nada. Hace falta ser `admin` del proyecto en el que va a vivir (elígelo en el selector de arriba) y poder crear apps en el espacio de Slack. Lleva unos diez minutos.
 
 ## 1. Crear el agente en el panel
 
@@ -8,6 +8,8 @@ Un agente nuevo se crea desde el panel y desde Slack, sin tocar código ni reini
 2. **Agentes** → nuevo agente: nombre (por ejemplo `agente-revisor`), motor, modelo, prompt de rol y skills.
 
 Desde este momento ya se puede usar en **Ejecuciones → Nueva ejecución**. En su pantalla dirá "Slack: sin tokens".
+
+Si el agente ya existe en otro proyecto del que eres miembro, no hace falta escribirlo de nuevo: en **Ajustes del proyecto → Traer de otro proyecto** se copia su versión vigente con sus skills (elígelas también). Llega sin tokens de Slack, sin los secretos de sus MCP y APIs y sin flujo asignado; la pantalla dice qué falta configurar. Su app de Slack tampoco se comparte: sigue con el paso 2.
 
 ## 2. Crear su app de Slack
 
@@ -25,6 +27,8 @@ Cada agente tiene su propia app: así Slack entrega cada mención solo al agente
 3. En Slack, invita al bot a cada canal donde vaya a trabajar: `/invite @<agente>`.
 
 Si dice "error", el motivo aparece debajo. Lo habitual es haber cruzado los dos tokens.
+
+Si el motivo es "Estos tokens de Slack ya los usa otro agente", pegaste los tokens de una app que ya atiende a otro agente, de este proyecto o de otro (cada proyecto guarda sus propios secretos, así que nada impide repetirlos). Dos agentes no pueden compartir una app: conecta solo el más antiguo. Crea una app nueva para este agente (paso 2) y guarda sus tokens.
 
 El nombre que aparece tras "conectado como" es el nombre de usuario interno del bot. Slack no lo cambia al renombrar la app y le quita los guiones (`@agentefabric`). En el canal se ve el nombre correcto.
 

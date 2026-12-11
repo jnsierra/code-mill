@@ -20,6 +20,7 @@ const PROJECT_ICONS: Record<ProjectSectionPath, IconName> = {
   flujos: 'flujos',
   skills: 'skills',
   secretos: 'secretos',
+  miembros: 'miembros',
   ajustes: 'ajustes',
 };
 

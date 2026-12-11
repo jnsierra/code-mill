@@ -8,6 +8,7 @@ import {
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
+import { Icon } from '../icons.js';
 import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
 import { useCurrentUser } from '../session.js';
@@ -27,6 +28,16 @@ export function UsersPage() {
         Quién puede entrar al panel. Un superadmin crea proyectos y usuarios y entra como admin a
         todos los proyectos; los demás ven solo los proyectos de los que son miembros, con el rol
         que tengan en cada uno. Cada cambio queda en el registro de auditoría.
+      </p>
+      <p className="notice with-icon" role="note">
+        <Icon name="info" />
+        <span>
+          Una cuenta nueva no pertenece a ningún proyecto.{' '}
+          <span className="muted">
+            Después de crearla, agrégala con su correo en la pantalla Miembros de cada proyecto que
+            deba ver (la tienes en el menú del proyecto; también la usa su admin).
+          </span>
+        </span>
       </p>
 
       <CreateUserForm />

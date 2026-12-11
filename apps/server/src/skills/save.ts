@@ -2,7 +2,7 @@ import type { Skill, SkillSaveResponse, User } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import { recordAudit } from '../audit.js';
-import { HttpError } from '../http-error.js';
+import { HttpError, NoChangesError } from '../http-error.js';
 import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import type { SkillContent } from './archive.js';
@@ -86,7 +86,7 @@ export function createSkillSaver(db: Pick<Db, 'transaction'>) {
           );
         }
         if (previous && sameContent(previous, content)) {
-          throw new HttpError(409, 'conflict', 'No hay cambios respecto a la versión vigente');
+          throw new NoChangesError();
         }
 
         const created = skill === undefined;

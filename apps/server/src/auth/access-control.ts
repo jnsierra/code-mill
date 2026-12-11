@@ -119,6 +119,35 @@ export function requireProject(request: FastifyRequest): ProjectContext {
   return request.project;
 }
 
+/**
+ * Qué puede hacer una persona en un proyecto: su rol de miembro, o `admin` si es superadmin.
+ * `null` para un id mal formado, un proyecto que no existe y uno del que no es miembro: los tres
+ * son lo mismo para quien llama.
+ *
+ * Es la única consulta de membresía de la API. La usa el gancho de abajo para el proyecto de la
+ * ruta, y una ruta que además lee **otro** proyecto nombrado en el cuerpo (el origen de un
+ * clonado) la llama para ese: así no hay una segunda manera de decidir quién entra a un proyecto.
+ */
+export async function findProjectAccess(
+  db: Pick<Db, 'select'>,
+  user: Pick<User, 'id' | 'isSuperadmin'>,
+  projectId: unknown,
+): Promise<ProjectContext | null> {
+  if (typeof projectId !== 'string' || !UUID.test(projectId)) return null;
+  const [found] = await db
+    .select({ id: projects.id, name: projects.name, role: projectMembers.role })
+    .from(projects)
+    .leftJoin(
+      projectMembers,
+      and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, user.id)),
+    )
+    .where(eq(projects.id, projectId))
+    .limit(1);
+  const role = user.isSuperadmin ? 'admin' : found?.role;
+  if (!found || role === undefined || role === null) return null;
+  return { id: found.id, name: found.name, role };
+}
+
 /** El mismo 404 para un id mal formado, un proyecto que no existe y uno del que no se es miembro. */
 function projectNotFound(): HttpError {
   return new HttpError(404, 'not_found', 'No encontrado');
@@ -216,22 +245,12 @@ export function installAccessControl(app: FastifyInstance, db: Db): void {
     if (!isProjectRoute(request.routeOptions.url ?? '')) return; // global, cualquier sesión
 
     const { projectId } = request.params as { projectId?: string };
-    if (projectId === undefined || !UUID.test(projectId)) throw projectNotFound();
-    const [found] = await db
-      .select({ id: projects.id, name: projects.name, role: projectMembers.role })
-      .from(projects)
-      .leftJoin(
-        projectMembers,
-        and(eq(projectMembers.projectId, projects.id), eq(projectMembers.userId, session.user.id)),
-      )
-      .where(eq(projects.id, projectId))
-      .limit(1);
-    const role = session.user.isSuperadmin ? 'admin' : found?.role;
-    if (!found || role === undefined || role === null) throw projectNotFound();
-    if (!roleAtLeast(role, access)) {
+    const project = await findProjectAccess(db, session.user, projectId);
+    if (!project) throw projectNotFound();
+    if (!roleAtLeast(project.role, access)) {
       throw new HttpError(403, 'forbidden', 'Tu rol en este proyecto no permite esta acción');
     }
-    request.project = { id: found.id, name: found.name, role };
+    request.project = project;
   });
 }
 

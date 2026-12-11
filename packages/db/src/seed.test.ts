@@ -30,6 +30,7 @@ import {
   parseSkillFrontmatter,
   seedDatabase,
   seedDatabaseIfEmpty,
+  seedProjectFromArgs,
 } from './seed.js';
 import { createTestDatabase, type TestDatabase } from './testing.js';
 
@@ -375,6 +376,26 @@ describe('carga de una carpeta de datos iniciales', () => {
     expect(skill?.name).toBe('con-archivos');
     // La skill ya existía en `base`: el mismo nombre en otro proyecto no es un conflicto.
     expect(await database.db.select().from(skills)).toHaveLength(2);
+  });
+});
+
+describe('seedProjectFromArgs', () => {
+  it('toma el proyecto de --project o de SEED_PROJECT, y gana el argumento', () => {
+    expect(seedProjectFromArgs(['--project', 'uno'], {})).toBe('uno');
+    expect(seedProjectFromArgs([], { SEED_PROJECT: ' dos ' })).toBe('dos');
+    expect(seedProjectFromArgs(['--project', 'uno'], { SEED_PROJECT: 'dos' })).toBe('uno');
+  });
+
+  it('sin ninguno no decide nada: lo resuelve la carga', () => {
+    expect(seedProjectFromArgs([], {})).toBeUndefined();
+    expect(seedProjectFromArgs([], { SEED_PROJECT: '  ' })).toBeUndefined();
+    expect(seedProjectFromArgs(['otra-cosa'], {})).toBeUndefined();
+  });
+
+  it('rechaza --project sin nombre, antes de tocar la base', () => {
+    for (const args of [['--project'], ['--project', ''], ['--project', '--otro']]) {
+      expect(() => seedProjectFromArgs(args, { SEED_PROJECT: 'dos' })).toThrow(/--project/);
+    }
   });
 });
 

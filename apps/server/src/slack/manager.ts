@@ -1,7 +1,7 @@
 import type { SlackConnection } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { createHash } from 'node:crypto';
-import { and, eq, isNotNull, lt } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, lt } from 'drizzle-orm';
 import type { ArtifactStore } from '../runs/artifacts.js';
 import { readSecretValue } from '../secrets/store.js';
 import type { SlackAction, SlackApi, SlackEnvelope } from './api.js';
@@ -66,6 +66,10 @@ interface Entry {
 }
 
 const EVENT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Estado de un agente cuyos tokens ya usa otro. Texto fijo: no dice cuál ni de qué proyecto. */
+export const DUPLICATE_TOKENS_ERROR =
+  'Estos tokens de Slack ya los usa otro agente (puede ser de otro proyecto). Cada agente necesita su propia app de Slack: crea una y guarda aquí sus dos tokens.';
 
 const blank = (state: SlackConnection['state']): SlackConnection => ({
   state,
@@ -189,9 +193,14 @@ export class SlackManager {
           isNotNull(agents.slackBotTokenSecretId),
           isNotNull(agents.slackAppTokenSecretId),
         ),
-      );
+      )
+      // Orden fijo: de dos agentes con los mismos tokens, conecta siempre el más antiguo.
+      .orderBy(asc(agents.createdAt), asc(agents.id));
 
     const wanted = new Set<string>();
+    /** Huella de cada token ya tomado por un agente en esta pasada. Solo vive en memoria. */
+    const taken = new Set<string>();
+    const digest = (token: string) => createHash('sha256').update(token).digest('hex');
     for (const agent of rows) {
       if (agent.slackBotTokenSecretId === null || agent.slackAppTokenSecretId === null) continue;
       // Los dos tokens se buscan solo en el proyecto del agente: uno de otro proyecto no existe.
@@ -211,6 +220,32 @@ export class SlackManager {
       wanted.add(agent.id);
 
       const fingerprint = createHash('sha256').update(`${botToken}\n${appToken}`).digest('hex');
+      // Una app de Slack por agente. Los mismos tokens en dos agentes (del mismo proyecto o de
+      // dos: cada proyecto guarda sus secretos y nada impide pegar el mismo par) serían dos
+      // conexiones de una misma app, y Slack repartiría los eventos entre ellas. El segundo no
+      // conecta y lo dice en su estado, sin nombrar al otro agente ni a su proyecto. Se mira
+      // aquí, con los valores ya descifrados, porque cubre todos los caminos: asignar los
+      // secretos, rotar su valor y activar el agente.
+      const tokens = [digest(botToken), digest(appToken)];
+      if (tokens.some((token) => taken.has(token))) {
+        const duplicated = `duplicado:${fingerprint}`;
+        if (this.entries.get(agent.id)?.fingerprint !== duplicated) {
+          await this.disconnect(agent.id);
+          this.entries.set(agent.id, {
+            fingerprint: duplicated,
+            handle: null,
+            status: { ...blank('error'), error: DUPLICATE_TOKENS_ERROR },
+            failedAt: null,
+          });
+          this.options.log.warn(
+            { agent: agent.name },
+            'slack: sus tokens ya los usa otro agente, no se conecta',
+          );
+        }
+        continue;
+      }
+      for (const token of tokens) taken.add(token);
+
       const entry = this.entries.get(agent.id);
       if (entry?.fingerprint === fingerprint) {
         const retryMs = this.options.retryMs ?? 60_000;

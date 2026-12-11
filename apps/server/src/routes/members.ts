@@ -1,5 +1,6 @@
 import {
   PROJECT_API_PREFIX,
+  addProjectMemberRequestSchema,
   auditListQuerySchema,
   putProjectMemberRequestSchema,
   type AuditListResponse,
@@ -7,7 +8,7 @@ import {
   type ProjectMemberView,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, desc, eq, lt } from 'drizzle-orm';
+import { and, asc, desc, eq, lt, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
@@ -86,7 +87,64 @@ export function registerMemberRoutes(app: FastifyInstance, db: Db): void {
     }
   }
 
-  // Agrega a una persona al proyecto o le cambia el rol.
+  /**
+   * Agrega a alguien por su correo exacto. Es la puerta de un admin de proyecto, que no ve la
+   * lista global de usuarios (`GET /api/users` es de superadmin): no hay búsqueda ni
+   * autocompletado, solo "esta dirección, con este rol".
+   *
+   * Si nadie tiene ese correo responde 404 y lo dice. No se disimula con una respuesta uniforme
+   * porque no serviría: quien agrega ve después en la lista de miembros si la persona entró. Lo
+   * que un admin de proyecto puede averiguar es si **una** dirección concreta tiene cuenta, una
+   * por petición y con el alta auditada; nunca el directorio. No crea usuarios: eso es de un
+   * superadmin.
+   *
+   * A quien ya es miembro no le cambia el rol (409): cambiarlo es el `PUT` de abajo, que protege
+   * al último admin.
+   */
+  app.post(`${P}/members`, { config: { access: 'admin' } }, async (request, reply) => {
+    const actor = requireAuth(request).user;
+    const projectId = requireProject(request).id;
+    const { email, role } = addProjectMemberRequestSchema.parse(request.body);
+
+    const userId = await db.transaction(async (tx) => {
+      // Igual que al iniciar sesión: el correo no distingue mayúsculas.
+      const [user] = await tx
+        .select({ id: users.id, email: users.email })
+        .from(users)
+        .where(sql`lower(${users.email}) = ${email.toLowerCase()}`)
+        .orderBy(asc(users.createdAt))
+        .limit(1);
+      if (!user) {
+        throw new HttpError(
+          404,
+          'not_found',
+          'No hay ninguna cuenta con ese correo. Pídele a un superadmin que la cree en Usuarios',
+        );
+      }
+      const inserted = await tx
+        .insert(projectMembers)
+        .values({ projectId, userId: user.id, role })
+        .onConflictDoNothing({ target: [projectMembers.projectId, projectMembers.userId] })
+        .returning({ userId: projectMembers.userId });
+      if (inserted.length === 0) {
+        throw new HttpError(409, 'conflict', 'Esa persona ya es miembro del proyecto');
+      }
+      await recordAudit(tx, {
+        actorUserId: actor.id,
+        projectId,
+        action: 'member.add',
+        entityType: 'user',
+        entityId: user.id,
+        details: { email: user.email, role },
+      });
+      return user.id;
+    });
+    const member = await findMember(db, projectId, userId);
+    if (!member) throw new Error('el miembro no quedó guardado');
+    return reply.code(201).send({ member });
+  });
+
+  // Agrega a una persona al proyecto (por su id) o le cambia el rol.
   app.put(`${P}/members/:userId`, { config: { access: 'admin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const projectId = requireProject(request).id;

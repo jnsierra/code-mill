@@ -12,7 +12,7 @@ import {
 import { schema, type Db } from '@code-mill/db';
 import { and, desc, eq } from 'drizzle-orm';
 import { recordAudit } from '../audit.js';
-import { HttpError } from '../http-error.js';
+import { HttpError, NoChangesError } from '../http-error.js';
 import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import type { DbOrTx } from '../skills/service.js';
@@ -92,12 +92,13 @@ export interface SaveFlowOptions {
 }
 
 /**
- * Único camino por el que nace una versión de un flujo: crear, editar y restaurar pasan por
- * aquí. Valida la definición, rechaza un guardado sin cambios y deja la auditoría.
+ * Único camino por el que nace una versión de un flujo: crear, editar, restaurar y el clonado
+ * entre proyectos pasan por aquí. Valida la definición, rechaza un guardado sin cambios y deja la
+ * auditoría. Acepta la conexión o una transacción abierta (abre un punto de guardado).
  */
 export async function saveFlow(
-  db: Db,
-  actor: User,
+  db: Pick<Db, 'transaction'>,
+  actor: Pick<User, 'id'>,
   definition: unknown,
   options: SaveFlowOptions,
 ): Promise<FlowSaveResponse> {
@@ -125,7 +126,7 @@ export async function saveFlow(
         // Se compara con la vigente leída con el esquema de hoy, por si ganó valores por defecto.
         const current = flowDefinitionSchema.safeParse(previous.definition);
         if (sameFlowDefinition(current.success ? current.data : previous.definition, next)) {
-          throw new HttpError(409, 'conflict', 'No hay cambios respecto a la versión vigente');
+          throw new NoChangesError();
         }
       }
 

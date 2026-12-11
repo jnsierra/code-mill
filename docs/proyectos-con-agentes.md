@@ -58,7 +58,7 @@ Hay tres en `seeds/agents/`: `padre-orquestador-web`, `padre-orquestador-movil` 
 
 En la prueba, el mismo pedido recorrió las siete fases de la skill, con seis skills de spec-kit y cuatro agentes del proyecto, y dejó seis commits: 9 minutos y 1,50 USD.
 
-Los dos agentes están en `seeds/agents/` y se cargan en una base nueva. En una base que ya tiene datos, `pnpm db:seed` crea los que falten.
+Los dos agentes están en `seeds/agents/` y se cargan en una base nueva. En una base que ya tiene datos, `pnpm db:seed --project <nombre>` crea en ese proyecto los que falten (sin `--project` ni `SEED_PROJECT` solo vale si la base tiene un único proyecto).
 
 ## Qué debe decir el prompt de rol
 

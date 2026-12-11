@@ -65,7 +65,7 @@ async function finalMessage(
   context: NotifierContext,
   run: Run,
 ): Promise<{ text: string; markdown: string }> {
-  const url = runUrl(context.panelUrl, run.id);
+  const url = runUrl(context.panelUrl, run.projectId, run.id);
   const facts = [
     STATUS_TEXT[run.status] ?? run.status,
     seconds(run),
@@ -129,7 +129,7 @@ async function report(context: NotifierContext, run: Run, api: SlackApi): Promis
     await api.postMessage({
       channel,
       threadTs,
-      text: `${SLACK_STATUS_PREFIX} No pude adjuntar ${failed.join(', ')}. Están en el panel: ${runUrl(context.panelUrl, run.id)}`,
+      text: `${SLACK_STATUS_PREFIX} No pude adjuntar ${failed.join(', ')}. Están en el panel: ${runUrl(context.panelUrl, run.projectId, run.id)}`,
     });
   }
 }
@@ -593,7 +593,7 @@ export async function reportFlowProgress(context: NotifierContext): Promise<numb
           finishedSteps: rows.filter(({ step }) => step.status === 'succeeded').length,
           costUsd: flowRun.costUsd,
           steps,
-          url: flowRunUrl(context.panelUrl, flowRun.id),
+          url: flowRunUrl(context.panelUrl, flowRun.projectId, flowRun.id),
         }),
       });
       reported += 1;
@@ -624,7 +624,7 @@ async function flowFinalMessage(
   context: NotifierContext,
   flowRun: FlowRun,
 ): Promise<{ text: string; markdown: string }> {
-  const url = flowRunUrl(context.panelUrl, flowRun.id);
+  const url = flowRunUrl(context.panelUrl, flowRun.projectId, flowRun.id);
   const facts = [
     FLOW_STATUS_TEXT[flowRun.status] ?? flowRun.status,
     elapsed(flowRun.createdAt, flowRun.finishedAt),

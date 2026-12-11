@@ -339,6 +339,37 @@ describe('API de secretos', () => {
       }
     }
 
+    // Miembros por correo y clonado: lo que responden, también cuando rechazan. El agente clonado
+    // tenía sus tokens de Slack en el origen; al destino no llega ni su referencia.
+    for (const email of [foreign.user.email, 'nadie@example.com']) {
+      await admin.request({
+        method: 'POST',
+        url: `${ctx.projectApi}/members`,
+        payload: { email, role: 'lector' },
+      });
+    }
+    for (const session of [foreign, root]) {
+      for (const ifExists of ['skip', 'new-version']) {
+        const cloned = await session.request({
+          method: 'POST',
+          url: `${ctx.otherProjectApi}/clone`,
+          payload: { sourceProjectId: ctx.projectId, agents: [agentId], ifExists },
+        });
+        expect(cloned.statusCode, cloned.body).toBe(200);
+      }
+    }
+    await root.request({ method: 'GET', url: `${ctx.otherProjectApi}/audit` });
+    await root.request({ method: 'GET', url: `${ctx.otherProjectApi}/agents` });
+    const [copy] = await ctx.database.db
+      .select()
+      .from(agents)
+      .where(eq(agents.projectId, ctx.otherProjectId));
+    expect(copy).toMatchObject({
+      name: 'agente-fugas',
+      slackBotTokenSecretId: null,
+      slackAppTokenSecretId: null,
+    });
+
     expect(responses.length).toBeGreaterThan(40);
     const all = responses.join('\n');
     for (const fragment of [

@@ -83,8 +83,11 @@ const PROJECT_LABELS = [
   'Flujos',
   'Skills',
   'Secretos',
+  'Miembros',
   'Ajustes del proyecto',
 ];
+/** Las que solo ve el admin del proyecto. */
+const ADMIN_ONLY_LABELS = ['Secretos', 'Miembros'];
 const GLOBAL_LABELS = ['Proyectos', 'Usuarios', 'Runners', 'Ajustes globales'];
 /** El enlace de una pantalla en la barra lateral, con su destino. */
 const link = (label: string, href?: string) =>
@@ -162,10 +165,12 @@ describe('App', () => {
   it.each(['operador', 'lector'] as const)('%s no ve Secretos ni nada global', (role) => {
     const html = render(`${P}/tablero`, session(role));
 
-    for (const label of PROJECT_LABELS.filter((item) => item !== 'Secretos')) {
+    for (const label of PROJECT_LABELS.filter((item) => !ADMIN_ONLY_LABELS.includes(item))) {
       expect(html).toMatch(link(label));
     }
-    for (const label of ['Secretos', ...GLOBAL_LABELS]) expect(html).not.toMatch(link(label));
+    for (const label of [...ADMIN_ONLY_LABELS, ...GLOBAL_LABELS]) {
+      expect(html).not.toMatch(link(label));
+    }
   });
 
   it.each(['operador', 'lector'] as const)(
@@ -592,7 +597,133 @@ describe('App', () => {
         expect(html).toContain('<h1>Ajustes del proyecto</h1>');
         expect(html).toContain('aria-busy="true"');
       });
+
+      describe('traer de otro proyecto', () => {
+        const tab = 'id="tab-clonar"';
+
+        it('el admin del proyecto elige el origen entre sus otros proyectos, con cualquier rol en ellos', () => {
+          // Admin aquí y solo lector en el otro: le basta para copiar de allá.
+          const html = render(path, sessionInTwo('admin', 'lector'), undefined, seed);
+
+          expect(html).toContain(tab);
+          expect(html).toContain('Traer de otro proyecto');
+          expect(html).toContain('Nunca se copia un secreto');
+          expect(html).toContain(`<option value="${OTHER_PROJECT}">otro-proyecto</option>`);
+          // El proyecto actual no se ofrece como origen de sí mismo (sí está en el selector de arriba).
+          const panel = html.slice(html.indexOf('id="panel-clonar"'));
+          expect(panel).not.toContain(`<option value="${SESSION_PROJECT}"`);
+          // Hasta elegir el origen no hay nada que enviar.
+          expect(panel).not.toContain('a este proyecto</button>');
+        });
+
+        it('quien no tiene otro proyecto lo ve explicado, no un selector vacío', () => {
+          const html = render(path, session('admin', false), undefined, seed);
+
+          expect(html).toContain(tab);
+          expect(html).toContain('No tienes otro proyecto del que copiar');
+          expect(html).not.toContain('Proyecto de origen');
+        });
+
+        it.each([
+          ['operador', sessionInTwo('operador', 'admin')],
+          ['lector', sessionInTwo('lector', 'admin')],
+        ] as const)('%s de este proyecto no la ve, aunque administre otro', (_role, person) => {
+          const html = render(path, person, undefined, seed);
+
+          expect(html).toContain('<h1>Ajustes del proyecto');
+          expect(html).not.toContain(tab);
+          expect(html).not.toContain('Traer de otro proyecto');
+        });
+      });
     });
+  });
+
+  describe('miembros', () => {
+    const path = `${P}/miembros`;
+    const me = session('admin').user;
+    const member = (userId: string, email: string, role: UserRole, active = true) => ({
+      userId,
+      email,
+      name: `Nombre de ${email}`,
+      active,
+      role,
+      createdAt: new Date(),
+    });
+    const OTHER_ADMIN = member('11111111-1111-4111-8111-111111111111', 'otra@example.com', 'admin');
+    const OPERATOR = member('22222222-2222-4222-8222-222222222222', 'ope@example.com', 'operador');
+    const GONE = member(
+      '33333333-3333-4333-8333-333333333333',
+      'baja@example.com',
+      'lector',
+      false,
+    );
+    const seedOf = (...others: ReturnType<typeof member>[]): [readonly unknown[], unknown][] => [
+      [['members'], { members: [member(me.id, me.email, 'admin'), ...others] }],
+    ];
+    const roleSelect = (email: string) =>
+      new RegExp(`<select[^>]*aria-label="Rol de ${email.replace('.', '\\.')}"[^>]*>`);
+
+    it('el admin del proyecto ve a los miembros con su rol y puede agregar por correo', () => {
+      const html = render(path, session('admin', false), undefined, seedOf(OPERATOR, GONE));
+
+      expect(html).toContain('<h1>Miembros</h1>');
+      expect(html).toContain(TEST_PROJECT.name);
+      expect(html).toContain('aria-label="Agregar miembro"');
+      expect(html).toContain('Correo de su cuenta');
+      for (const email of [me.email, OPERATOR.email, GONE.email]) expect(html).toContain(email);
+      expect(html).toContain('(tú)');
+      expect(html).toMatch(roleSelect(OPERATOR.email));
+      // El rol vigente de cada quien, marcado en su selector.
+      expect(html).toMatch(
+        /aria-label="Rol de ope@example\.com"[^>]*>(?:<option[^>]*>[a-z]+<\/option>)*<option value="operador" selected="">/,
+      );
+      // Una cuenta desactivada sigue siendo miembro, y se ve que lo está.
+      expect(html).toContain('<span class="badge off">desactivada</span>');
+    });
+
+    it('al último admin no se le ofrece bajarse ni quitarse', () => {
+      const alone = render(path, session('admin', false), undefined, seedOf(OPERATOR));
+      const mine = alone.slice(alone.indexOf('(tú)'), alone.indexOf(OPERATOR.email));
+      expect(mine).toContain('último admin');
+      expect(mine).toMatch(/<select[^>]*disabled=""/);
+      expect(mine).toMatch(/<button[^>]*disabled=""[^>]*>Quitar<\/button>/);
+      // Al operador sí.
+      const theirs = alone.slice(alone.indexOf(OPERATOR.email));
+      expect(theirs).not.toMatch(/<select[^>]*disabled=""/);
+
+      // Con dos admins, ninguno está bloqueado.
+      const two = render(path, session('admin', false), undefined, seedOf(OTHER_ADMIN));
+      expect(two).not.toContain('último admin');
+      expect(two.slice(two.indexOf('<table'))).not.toContain('disabled=""');
+    });
+
+    it('un proyecto sin miembros lo dice: solo entra un superadmin', () => {
+      const html = render(path, session('admin'), undefined, [[['members'], { members: [] }]]);
+      expect(html).toContain('Este proyecto todavía no tiene miembros');
+      expect(html).toContain('aria-label="Agregar miembro"');
+    });
+
+    it.each(['operador', 'lector'] as const)('%s no entra, ni escribiendo la dirección', (role) => {
+      const html = render(path, session(role), undefined, seedOf(OPERATOR));
+      expect(html).toContain('Sin permiso');
+      expect(html).not.toContain('Agregar miembro');
+      expect(html).not.toContain(OPERATOR.email);
+    });
+
+    it('el rol que cuenta es el de este proyecto: admin de otro no administra los miembros de este', () => {
+      const html = render(path, sessionInTwo('operador', 'admin'), undefined, seedOf(OPERATOR));
+      expect(html).toContain('Sin permiso');
+      expect(html).not.toMatch(link('Miembros'));
+      // En el proyecto donde sí es admin, la pantalla está en su navegación.
+      const other = render(`/p/${OTHER_PROJECT}/tablero`, sessionInTwo('operador', 'admin'));
+      expect(other).toMatch(link('Miembros', `/p/${OTHER_PROJECT}/miembros`));
+    });
+  });
+
+  it('Usuarios explica que una cuenta nueva no tiene proyectos y dónde se le dan', () => {
+    const html = render('/usuarios', session('admin'), undefined, [[['users'], { users: [] }]]);
+    expect(html).toContain('Una cuenta nueva no pertenece a ningún proyecto');
+    expect(html).toContain('Miembros');
   });
 
   describe('flujos', () => {

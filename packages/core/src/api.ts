@@ -150,6 +150,13 @@ export const projectMemberResponseSchema = z.object({ member: projectMemberViewS
 export const putProjectMemberRequestSchema = z.object({ role: userRoleSchema });
 export type PutProjectMemberRequest = z.infer<typeof putProjectMemberRequestSchema>;
 
+/**
+ * Agregar a alguien por su correo exacto: es la manera en que un admin de proyecto, que no ve la
+ * lista global de usuarios, suma a una persona que ya tiene cuenta.
+ */
+export const addProjectMemberRequestSchema = z.object({ email, role: userRoleSchema });
+export type AddProjectMemberRequest = z.infer<typeof addProjectMemberRequestSchema>;
+
 // ---------- Auditoría de un proyecto ----------
 
 export const AUDIT_PAGE_SIZE = 100;

@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
-const { auditLog, projectMembers } = schema;
+const { auditLog, projectMembers, users } = schema;
 
 let ctx: TestContext;
 let admin: LoggedIn;
@@ -168,6 +168,99 @@ describe('miembros de un proyecto', () => {
     const members = await listMembers(root);
     expect(members.map((member) => member.userId)).not.toContain(root.user.id);
     expect(members.find((member) => member.userId === target.id)?.role).toBe('admin');
+  });
+});
+
+describe('agregar por correo', () => {
+  const add = (session: LoggedIn, email: unknown, role: unknown = 'lector', api = ctx.projectApi) =>
+    session.request({ method: 'POST', url: `${api}/members`, payload: { email, role } });
+
+  it('agrega a quien ya tiene cuenta, sin distinguir mayúsculas, y lo audita en el proyecto', async () => {
+    const outsider = await ctx.loginAs('lector', { projectId: ctx.otherProjectId });
+    const agents = { method: 'GET' as const, url: `${ctx.projectApi}/agents` };
+    expect((await outsider.request(agents)).statusCode).toBe(404);
+
+    const added = await add(admin, `  ${outsider.user.email.toUpperCase()} `, 'operador');
+    expect(added.statusCode, added.body).toBe(201);
+    expect(projectMemberResponseSchema.parse(added.json()).member).toMatchObject({
+      userId: outsider.user.id,
+      email: outsider.user.email,
+      role: 'operador',
+    });
+    expect((await outsider.request(agents)).statusCode).toBe(200);
+    expect((await auditOf(outsider.user.id)).at(-1)).toMatchObject({
+      action: 'member.add',
+      projectId: ctx.projectId,
+      actorUserId: admin.user.id,
+      details: { email: outsider.user.email, role: 'operador' },
+    });
+  });
+
+  it('un correo sin cuenta responde 404, no crea al usuario ni deja rastro', async () => {
+    const usersBefore = await ctx.database.db.select({ id: users.id }).from(users);
+    const auditBefore = await ctx.database.db.select({ id: auditLog.id }).from(auditLog);
+
+    const response = await add(admin, 'nadie@example.com');
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toMatchObject({ code: 'not_found' });
+
+    expect(await ctx.database.db.select({ id: users.id }).from(users)).toEqual(usersBefore);
+    expect(await ctx.database.db.select({ id: auditLog.id }).from(auditLog)).toEqual(auditBefore);
+    expect(await listMembers()).toHaveLength(1);
+  });
+
+  it('a quien ya es miembro no le cambia el rol: 409, y el último admin sigue protegido', async () => {
+    const operador = await ctx.createUser('operador');
+    const again = await add(admin, operador.email, 'admin');
+    expect(again.statusCode).toBe(409);
+    expect(again.json()).toMatchObject({ code: 'conflict' });
+    // Tampoco sirve para bajarse a uno mismo, que es el último admin.
+    expect((await add(admin, admin.user.email, 'lector')).statusCode).toBe(409);
+    expect((await listMembers()).map((member) => [member.userId, member.role]).sort()).toEqual(
+      [
+        [admin.user.id, 'admin'],
+        [operador.id, 'operador'],
+      ].sort(),
+    );
+  });
+
+  it('rechaza un correo mal formado y un rol que no es de proyecto', async () => {
+    const target = await ctx.createUser('lector', { projectId: ctx.otherProjectId });
+    for (const [email, role] of [
+      ['no-es-un-correo', 'lector'],
+      ['', 'lector'],
+      [target.email, 'superadmin'],
+      [target.email, 'root'],
+      [{ $ne: '' }, 'lector'],
+    ]) {
+      expect((await add(admin, email, role)).statusCode).toBe(400);
+    }
+    expect(await listMembers()).toHaveLength(1);
+  });
+
+  it('solo el admin del proyecto agrega; la respuesta no trae nada más del usuario', async () => {
+    const target = await ctx.createUser('lector', { projectId: ctx.otherProjectId });
+    for (const role of ['operador', 'lector'] as const) {
+      expect((await add(await ctx.loginAs(role), target.email)).statusCode).toBe(403);
+    }
+    // El admin de otro proyecto no puede meterse (ni meter a nadie) en este.
+    const foreignAdmin = await ctx.loginAs('admin', { projectId: ctx.otherProjectId });
+    expect((await add(foreignAdmin, foreignAdmin.user.email, 'admin')).statusCode).toBe(404);
+
+    const added = await add(admin, target.email);
+    expect(Object.keys(added.json<{ member: object }>().member).sort()).toEqual([
+      'active',
+      'createdAt',
+      'email',
+      'name',
+      'role',
+      'userId',
+    ]);
+    expect(added.body).not.toMatch(/password|hash|argon2|superadmin/i);
+    // Un superadmin también agrega, sin ser miembro.
+    const root = await ctx.loginAs('superadmin');
+    const other = await ctx.createUser('lector', { projectId: ctx.otherProjectId });
+    expect((await add(root, other.email, 'admin')).statusCode).toBe(201);
   });
 });
 
