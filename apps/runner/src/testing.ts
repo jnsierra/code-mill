@@ -12,6 +12,8 @@ export class FakeControlPlane implements ControlPlane {
   queue: AnyRunnerJob[] = [];
   /** Tipos que pidió el runner en cada reclamo. */
   claims: RunKind[][] = [];
+  /** Perfiles de IA que declaró el runner en cada reclamo. */
+  claimedProfiles: string[][] = [];
   registeredWith: RunnerRegistration | null = null;
   events = new Map<string, RunnerEvent[]>();
   finished = new Map<string, RunnerFinishRequest>();
@@ -35,8 +37,9 @@ export class FakeControlPlane implements ControlPlane {
     this.heartbeats.push(activeRunIds);
     return Promise.resolve(this.stopOrders.filter((id) => activeRunIds.includes(id)));
   }
-  claim(kinds: readonly RunKind[] = ['agent']) {
+  claim(kinds: readonly RunKind[] = ['agent'], engineProfiles: readonly string[] = []) {
     this.claims.push([...kinds]);
+    this.claimedProfiles.push([...engineProfiles]);
     const index = this.queue.findIndex((job) => kinds.includes(job.kind ?? 'agent'));
     if (index < 0) return Promise.resolve(null);
     const [job] = this.queue.splice(index, 1);

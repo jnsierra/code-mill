@@ -535,3 +535,115 @@ describe('spawnProcess', () => {
     expect(Date.now() - started).toBeGreaterThanOrEqual(250);
   });
 });
+
+describe('SbxDriver: credencial de un motor por sandbox (perfiles de IA)', () => {
+  const name = spec.name;
+  /** Valor inventado: no es una credencial de nadie. */
+  const value = 'cred-inventada-para-pruebas-0001';
+  // La forma de `sbx secret ls --json` (v0.55.0): los de servicio van en `secrets`.
+  const listing = JSON.stringify({
+    secrets: [
+      { scope: 'global', type: 'service', name: 'anthropic' },
+      { scope: 'global', type: 'service', name: 'openai' },
+      { scope: name, type: 'service', name: 'anthropic' },
+      { scope: name, type: 'service', name: 'openai' },
+      { scope: name, type: 'service', name: 'github' },
+      { scope: 'cm-otro', type: 'service', name: 'openai' },
+      { scope: 'vigia-1', type: 'service', name: '--all' },
+    ],
+    custom_secrets: [{ scope: name, placeholder: 'cm-api-aaaa', secret: 'figd_v****' }],
+  });
+
+  it('la registra solo para ese sandbox, con el valor por la entrada estándar', async () => {
+    const calls: string[][] = [];
+    const inputs: (string | undefined)[] = [];
+    const driver = new SbxDriver({
+      run: (command, args, options) => {
+        calls.push([command, ...args]);
+        inputs.push(options?.input);
+        return Promise.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      },
+    });
+    await driver.setEngineCredential(name, { service: 'anthropic', value });
+    await driver.setEngineCredential(name, { service: 'openai', value });
+    expect(calls).toEqual([
+      ['sbx', '--no-input', 'secret', 'set', 'anthropic', '--sandbox', name],
+      ['sbx', '--no-input', 'secret', 'set', 'openai', '--sandbox', name],
+    ]);
+    expect(inputs).toEqual([value, value]);
+    expect(calls.flat().join(' ')).not.toContain(value);
+  });
+
+  it('si sbx falla, el error no copia su salida', async () => {
+    const { driver } = recorder(() => ({
+      exitCode: 1,
+      stdout: value,
+      stderr: `${value} rechazado`,
+    }));
+    const error = await driver
+      .setEngineCredential(name, { service: 'openai', value })
+      .catch((e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain(value);
+    expect((error as Error).message).toContain('openai');
+  });
+
+  it('rechaza un servicio fuera de la lista, un valor vacío o de varias líneas y un nombre inválido', async () => {
+    const { calls, driver } = recorder();
+    await expect(
+      driver.setEngineCredential(name, { service: '--global' as 'openai', value }),
+    ).rejects.toThrow(/servicio/);
+    await expect(
+      driver.setEngineCredential(name, { service: 'openai', value: '' }),
+    ).rejects.toThrow(/vacía/);
+    await expect(
+      driver.setEngineCredential(name, { service: 'openai', value: 'a\nb' }),
+    ).rejects.toThrow(/saltos/);
+    await expect(
+      driver.setEngineCredential('--global', { service: 'openai', value }),
+    ).rejects.toThrow(/nombre de sandbox/);
+    expect(calls).toEqual([]);
+  });
+
+  it('borra las de ese sandbox con --force y --sandbox, y nunca las globales ni las de otro', async () => {
+    const { calls, driver } = recorder((args) => (args.includes('ls') ? { stdout: listing } : {}));
+    await driver.clearSecrets(name);
+    expect(calls).toEqual([
+      ['sbx', '--no-input', 'secret', 'ls', '--json'],
+      ['sbx', '--no-input', 'secret', 'rm', 'anthropic', '--sandbox', name, '--force'],
+      ['sbx', '--no-input', 'secret', 'rm', 'openai', '--sandbox', name, '--force'],
+      [
+        'sbx',
+        '--no-input',
+        'secret',
+        'rm',
+        '--force',
+        '--sandbox',
+        name,
+        '--placeholder',
+        'cm-api-aaaa',
+      ],
+    ]);
+    // Todo borrado lleva `--sandbox` (sin él se borraría el login global) y `--force` (sin él
+    // `sbx` imprime un prefijo del valor).
+    for (const call of calls.filter((args) => args.includes('rm'))) {
+      expect(call).toContain('--sandbox');
+      expect(call).toContain('--force');
+      expect(call).not.toContain('global');
+    }
+  });
+
+  it('si el borrado falla, el error no copia la salida de sbx', async () => {
+    const { driver } = recorder((args) =>
+      args.includes('ls') ? { stdout: listing } : { exitCode: 1, stderr: 'sk-ant********* no' },
+    );
+    const error = await driver.clearSecrets(name).catch((e: unknown) => e as Error);
+    expect((error as Error).message).toMatch(/sbx secret rm falló \(código 1\) para anthropic/);
+    expect((error as Error).message).not.toContain('sk-ant');
+  });
+
+  it('cuenta los sandboxes con credencial de motor entre los que tienen secretos', async () => {
+    const { driver } = recorder(() => ({ stdout: listing }));
+    expect(await driver.secretScopes()).toEqual([name, 'cm-otro']);
+  });
+});

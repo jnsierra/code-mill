@@ -1,12 +1,15 @@
 import { spawn } from 'node:child_process';
 import { posix } from 'node:path';
-import type {
-  ExecOptions,
-  ExecResult,
-  SandboxDriver,
-  SandboxInfo,
-  SandboxSecret,
-  SandboxSpec,
+import {
+  ENGINE_CREDENTIAL_SERVICE_NAMES,
+  type EngineCredential,
+  type EngineCredentialServiceName,
+  type ExecOptions,
+  type ExecResult,
+  type SandboxDriver,
+  type SandboxInfo,
+  type SandboxSecret,
+  type SandboxSpec,
 } from './driver.js';
 
 /** Resultado de un proceso del host. */
@@ -450,9 +453,49 @@ export class SbxDriver implements SandboxDriver {
     }
   }
 
+  async setEngineCredential(name: string, credential: EngineCredential): Promise<void> {
+    assertName(name);
+    // El servicio acaba como argumento: solo uno de la lista cerrada.
+    if (!ENGINE_CREDENTIAL_SERVICE_NAMES.includes(credential.service)) {
+      throw new Error('servicio de credencial de motor inválido');
+    }
+    if (credential.value === '' || /[\0\r\n]/.test(credential.value)) {
+      throw new Error('la credencial del motor está vacía o tiene saltos de línea');
+    }
+    const result = await this.run(
+      this.binary,
+      // El valor va por la entrada estándar: nunca en un argumento. Siempre con `--sandbox`: sin
+      // él se pisaría el login global del host.
+      ['--no-input', 'secret', 'set', credential.service, '--sandbox', name],
+      { timeoutMs: SHORT_TIMEOUT_MS, input: credential.value },
+    );
+    // La salida de `sbx secret` puede traer parte del valor: no se copia a ningún error.
+    if (result.exitCode !== 0) {
+      throw new Error(
+        `sbx secret set falló (código ${String(result.exitCode)}) para ${credential.service}`,
+      );
+    }
+  }
+
   async clearSecrets(name: string): Promise<void> {
     assertName(name);
-    for (const secret of await this.customSecrets()) {
+    const listed = await this.listedSecrets();
+    for (const secret of listed.services) {
+      if (secret.scope !== name) continue;
+      const result = await this.run(
+        this.binary,
+        // Siempre con `--force` (sin él imprime un prefijo del valor) y con `--sandbox` (sin él
+        // borraría el login global).
+        ['--no-input', 'secret', 'rm', secret.service, '--sandbox', name, '--force'],
+        { timeoutMs: SHORT_TIMEOUT_MS },
+      );
+      if (result.exitCode !== 0) {
+        throw new Error(
+          `sbx secret rm falló (código ${String(result.exitCode)}) para ${secret.service} en ${name}`,
+        );
+      }
+    }
+    for (const secret of listed.custom) {
       if (secret.scope !== name || !SECRET_PLACEHOLDER.test(secret.placeholder)) continue;
       const result = await this.run(
         this.binary,
@@ -475,11 +518,18 @@ export class SbxDriver implements SandboxDriver {
   }
 
   async secretScopes(): Promise<string[]> {
-    return [...new Set((await this.customSecrets()).map((secret) => secret.scope))];
+    const listed = await this.listedSecrets();
+    return [...new Set([...listed.custom, ...listed.services].map((secret) => secret.scope))];
   }
 
-  /** Secretos a medida con alcance de sandbox: de cada uno, solo el sandbox y el marcador. */
-  private async customSecrets(): Promise<{ scope: string; placeholder: string }[]> {
+  /**
+   * Secretos con alcance de sandbox: de los de API externa, el sandbox y el marcador; de los de
+   * motor, el sandbox y el servicio. Nunca los globales.
+   */
+  private async listedSecrets(): Promise<{
+    custom: { scope: string; placeholder: string }[];
+    services: { scope: string; service: EngineCredentialServiceName }[];
+  }> {
     const result = await this.run(this.binary, ['--no-input', 'secret', 'ls', '--json'], {
       timeoutMs: SHORT_TIMEOUT_MS,
     });
@@ -493,16 +543,30 @@ export class SbxDriver implements SandboxDriver {
     } catch {
       throw new Error('sbx secret ls --json no devolvió JSON');
     }
-    const list = (parsed as { custom_secrets?: unknown }).custom_secrets;
-    if (!Array.isArray(list)) return [];
-    return list.flatMap((item): { scope: string; placeholder: string }[] => {
-      const entry = item as { scope?: unknown; placeholder?: unknown };
-      if (typeof entry.scope !== 'string' || typeof entry.placeholder !== 'string') return [];
-      // Los globales (`sbx` los lista con el alcance `global`) no son de ningún sandbox y no se
-      // tocan.
-      if (entry.scope === 'global' || !SANDBOX_NAME.test(entry.scope)) return [];
-      return [{ scope: entry.scope, placeholder: entry.placeholder }];
-    });
+    // Los globales (`sbx` los lista con el alcance `global`) no son de ningún sandbox y no se
+    // tocan: el login de los motores del host es uno de ellos.
+    const scoped = (scope: unknown): scope is string =>
+      typeof scope === 'string' && scope !== 'global' && SANDBOX_NAME.test(scope);
+    const { custom_secrets: customList, secrets: serviceList } = parsed as {
+      custom_secrets?: unknown;
+      secrets?: unknown;
+    };
+    const custom = (Array.isArray(customList) ? customList : []).flatMap(
+      (item): { scope: string; placeholder: string }[] => {
+        const entry = item as { scope?: unknown; placeholder?: unknown };
+        if (!scoped(entry.scope) || typeof entry.placeholder !== 'string') return [];
+        return [{ scope: entry.scope, placeholder: entry.placeholder }];
+      },
+    );
+    const services = (Array.isArray(serviceList) ? serviceList : []).flatMap(
+      (item): { scope: string; service: EngineCredentialServiceName }[] => {
+        const entry = item as { scope?: unknown; name?: unknown };
+        const service = ENGINE_CREDENTIAL_SERVICE_NAMES.find((known) => known === entry.name);
+        if (!scoped(entry.scope) || service === undefined) return [];
+        return [{ scope: entry.scope, service }];
+      },
+    );
+    return { custom, services };
   }
 
   private async sbx(

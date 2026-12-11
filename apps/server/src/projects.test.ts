@@ -192,6 +192,58 @@ describe('proyectos', () => {
     ]);
   });
 
+  it('nace sin perfil de IA; se pone, se cambia y se quita, y se audita solo el nombre', async () => {
+    const project = await createProject();
+    const detail = async () =>
+      projectDetailResponseSchema.parse(
+        (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+      ).project;
+    expect((await detail()).engineProfile).toBeNull();
+
+    const patch = (payload: Record<string, unknown>) =>
+      admin.request({ method: 'PATCH', url: `/api/projects/${project.id}`, payload });
+    expect((await patch({ engineProfile: 'banco' })).statusCode).toBe(200);
+    expect((await detail()).engineProfile).toBe('banco');
+    // Editar otro campo no lo toca.
+    expect((await patch({ defaultBranch: 'develop' })).statusCode).toBe(200);
+    expect((await detail()).engineProfile).toBe('banco');
+    expect((await patch({ engineProfile: null })).statusCode).toBe(200);
+    expect((await detail()).engineProfile).toBeNull();
+
+    const entries = await audit(project.id);
+    expect(entries.map((entry) => entry.details)).toMatchObject([
+      { engineProfile: null },
+      { changes: { engineProfile: { from: null, to: 'banco' } } },
+      { changes: { defaultBranch: { to: 'develop' } } },
+      { changes: { engineProfile: { from: 'banco', to: null } } },
+    ]);
+
+    const created = await createProject({ engineProfile: 'personal' });
+    expect(
+      (await admin.request({ method: 'GET', url: `/api/projects/${created.id}` })).json<{
+        project: { engineProfile: string | null };
+      }>().project.engineProfile,
+    ).toBe('personal');
+  });
+
+  it('rechaza un perfil de IA que no sea un nombre, al crear y al editar', async () => {
+    const project = await createProject();
+    for (const engineProfile of ['--global', 'Banco', 'a b', '', 'x'.repeat(33), '/etc/passwd']) {
+      const created = await admin.request({
+        method: 'POST',
+        url: '/api/projects',
+        payload: { ...valid(), engineProfile },
+      });
+      expect(created.statusCode, engineProfile).toBe(400);
+      const patched = await admin.request({
+        method: 'PATCH',
+        url: `/api/projects/${project.id}`,
+        payload: { engineProfile },
+      });
+      expect(patched.statusCode, engineProfile).toBe(400);
+    }
+  });
+
   it('crea con cuenta de git y la deja en la auditoría', async () => {
     const project = await createProject({
       repoUrl: 'ssh://git@github.com/example/demo.git',

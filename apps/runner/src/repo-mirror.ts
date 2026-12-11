@@ -242,6 +242,8 @@ export class RepoMirror implements RepoSource {
         protectedPaths: [],
         forbiddenCommitPrefixes: [],
         gitAuthor: { name: 'code-mill', email: 'code-mill@localhost' },
+        // Una grabación no usa motor: no lleva perfil de IA.
+        engineProfile: null,
         ...project,
       },
     };

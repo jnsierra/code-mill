@@ -27,3 +27,11 @@ export type RunnerDriver = z.infer<typeof runnerDriverSchema>;
 export const RUN_KINDS = ['agent', 'recording'] as const;
 export const runKindSchema = z.enum(RUN_KINDS);
 export type RunKind = z.infer<typeof runKindSchema>;
+
+/**
+ * Nombre de un perfil de suscripción de IA del runner (`RUNNER_ENGINE_PROFILES`). Como la cuenta
+ * de git, es solo un nombre: la credencial de cada motor vive en el host del runner y nunca pasa
+ * por el plano de control ni por la base. Misma regla que `GIT_ACCOUNT_PATTERN`: empieza por una
+ * letra minúscula, así que no se lee como opción.
+ */
+export const ENGINE_PROFILE_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;

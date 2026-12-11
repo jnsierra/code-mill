@@ -7,6 +7,7 @@ import {
 import type { SandboxDriver } from '@code-mill/sandbox';
 import { ControlPlaneError, type ControlPlane } from './control-plane.js';
 import { runJob, type RunningJob } from './job.js';
+import type { EngineProfiles } from './engine-profiles.js';
 import type { RepoSource } from './repo-mirror.js';
 
 export interface RunnerOptions {
@@ -19,6 +20,12 @@ export interface RunnerOptions {
   sandbox: { memory: string; cpus: number };
   /** Carpeta de evidencias del host (`RUNNER_EVIDENCE_DIR`), o `null`. */
   evidenceDir?: string | null;
+  /**
+   * Perfiles de suscripción de IA de este host (`RUNNER_ENGINE_PROFILES`). Sus nombres se
+   * declaran en cada reclamo: el plano de control solo da ejecuciones de proyectos sin perfil o
+   * con uno de estos.
+   */
+  engineProfiles?: EngineProfiles;
   /** Espera entre dos consultas a la cola cuando no hay trabajo. */
   pollMs: number;
   /** Cada cuánto late. Si falta, lo dice el plano de control al registrarse. */
@@ -95,7 +102,8 @@ export class Runner {
       this.log(`eliminando sandbox huérfano ${name}`);
       await this.options.driver.remove(name);
     }
-    // Y los secretos de APIs externas que dejó un runner muerto, tenga o no sandbox.
+    // Y los secretos (de APIs externas y de perfiles de IA) que dejó un runner muerto, tenga o
+    // no sandbox.
     try {
       const scopes = (await this.options.driver.secretScopes()).filter((name) =>
         name.startsWith(SANDBOX_NAME_PREFIX),
@@ -154,7 +162,9 @@ export class Runner {
       const kinds = this.freeKinds();
       if (kinds.length > 0) {
         try {
-          const job = await this.options.controlPlane.claim(kinds);
+          const job = await this.options.controlPlane.claim(kinds, [
+            ...(this.options.engineProfiles?.keys() ?? []),
+          ]);
           if (job && this.isStopping()) {
             await this.options.controlPlane.release(job.runId);
           } else if (job?.kind === 'recording') {
@@ -177,6 +187,7 @@ export class Runner {
               workDir: this.options.workDir,
               sandbox: this.options.sandbox,
               evidenceDir: this.options.evidenceDir ?? null,
+              engineProfiles: this.options.engineProfiles,
               log: this.log,
             });
             this.track(job.runId, running, false);

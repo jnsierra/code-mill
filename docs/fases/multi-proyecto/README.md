@@ -27,7 +27,7 @@ Plan completo y razones: `/Users/jesussierra/.claude/plans/ayudame-con-lo-siguie
 | M1 | [M1-modelo-datos.md](M1-modelo-datos.md) | Esquema, migración con backfill y esquemas Zod | — | **Terminada** (11 dic); 0018 aplicada a la base real, `agente-fabric` con la opción 1 |
 | M2 | [M2-acceso-api.md](M2-acceso-api.md) | Control de acceso por proyecto y API bajo `/api/p/:projectId` | M1 | **Terminada** (11 dic); migración 0019 (quita `users.role`) sin aplicar a la base real; el panel trabaja con un solo proyecto hasta la M5 |
 | M3 | [M3-servicios-slack.md](M3-servicios-slack.md) | Ejecuciones, flujos y Slack con alcance de proyecto | M2 | **Terminada** (11 dic); sin migración; al arrancar el servidor de esta rama, cada proyecto activo recibe sus agentes de sistema; canales y usuarios de Slack pasan al admin del proyecto |
-| M4 | [M4-perfiles-ia.md](M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | M0, M1 | Pendiente |
+| M4 | [M4-perfiles-ia.md](M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | M0, M1 | **Código terminado, falta prueba real** (11 dic); sin migración; pendiente con el usuario: `pnpm test:sbx`, dos credenciales distintas, `claude setup-token`, API key de OpenAI y refresco de una fuente `command` |
 | M5 | [M5-panel.md](M5-panel.md) | Selector de proyecto y vistas por proyecto | M2, M3 | Pendiente |
 | M6 | [M6-miembros-cierre.md](M6-miembros-cierre.md) | Miembros, clonado entre proyectos, prueba manual y documentación | M3, M4, M5 | Pendiente |
 

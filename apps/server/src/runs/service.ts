@@ -745,6 +745,8 @@ async function buildAgentJob(
       forbiddenCommitPrefixes: row.project.forbiddenCommitPrefixes,
       gitAuthor: { name: row.project.gitAuthorName, email: row.project.gitAuthorEmail },
       gitAccount: row.project.gitAccount,
+      // Solo el nombre: la credencial vive en el host del runner.
+      engineProfile: row.project.engineProfile,
     },
     repoAccess: run.repoAccess,
     workBranch: run.workBranch,
@@ -774,6 +776,62 @@ async function buildAgentJob(
   };
 }
 
+/** Clave del evento `status` que dice qué perfil de IA espera una ejecución en cola. */
+export const WAITING_ENGINE_PROFILE_EVENT_KEY = 'waitingEngineProfile';
+
+/**
+ * Deja dicho, en las ejecuciones de agente en cola que este runner no puede tomar porque no
+ * tiene el perfil de IA de su proyecto, por qué siguen en cola: un evento `status` (`queued`)
+ * con el motivo. Una sola vez por estancia en la cola: si el último evento de la ejecución ya
+ * lo dice para ese perfil, no se repite (un runner pregunta cada pocos segundos). La fila se
+ * bloquea, como pide `appendEvents`; una que otro tiene tomada (la están cancelando) se deja
+ * para el reclamo siguiente. Solo nombra
+ * el perfil y el runner; el plano de control no conoce nada más de un perfil.
+ */
+async function noteRunsWaitingForProfile(
+  tx: DbOrTx,
+  runner: AuthenticatedRunner,
+  engineProfiles: readonly string[],
+): Promise<void> {
+  const has =
+    engineProfiles.length === 0
+      ? sql`false`
+      : sql`p.engine_profile in (${sql.join(
+          engineProfiles.map((name) => sql`${name}`),
+          sql`, `,
+        )})`;
+  const waiting = await tx.execute<{ id: string; profile: string }>(sql`
+    select r.id, p.engine_profile as profile
+    from runs r
+    join projects p on p.id = r.project_id
+    where r.status = 'queued'
+      and r.kind = 'agent'
+      and p.engine_profile is not null
+      and not (${has})
+      and not exists (
+        select 1 from run_events e
+        where e.run_id = r.id
+          and e.seq = (select max(l.seq) from run_events l where l.run_id = r.id)
+          and e.payload->>${WAITING_ENGINE_PROFILE_EVENT_KEY} = p.engine_profile
+      )
+    order by r.created_at, r.id
+    limit 50
+    for update of r skip locked
+  `);
+  for (const run of waiting.rows) {
+    await appendEvents(tx, run.id, [
+      {
+        type: 'status',
+        payload: {
+          status: 'queued',
+          reason: `el runner ${runner.name} no tiene el perfil de IA «${run.profile}»: sigue en cola hasta que la pida un runner que lo declare`,
+          [WAITING_ENGINE_PROFILE_EVENT_KEY]: run.profile,
+        },
+      },
+    ]);
+  }
+}
+
 /**
  * Entrega a un runner la ejecución más antigua en cola de los tipos que pide, o `null` si no le
  * toca ninguna: pausa general, cupo lleno o cola vacía.
@@ -783,13 +841,18 @@ async function buildAgentJob(
  * sandbox: solo las toma un runner con cupo de grabación, una a la vez por runner (un
  * simulador). Cada tipo se busca por separado, así que una grabación en cola no frena a los
  * agentes ni al revés.
+ *
+ * `engineProfiles` son los perfiles de IA que el runner declara tener: de las ejecuciones de
+ * agente solo recibe las de proyectos sin perfil o con uno de esos. Las grabaciones no usan
+ * motor y no se filtran.
  */
 export async function claimRun(
   db: Db,
   runner: AuthenticatedRunner,
   kinds: readonly RunKind[] = ['agent'],
-  options: { secretsKey?: Buffer } = {},
+  options: { secretsKey?: Buffer | undefined; engineProfiles?: readonly string[] } = {},
 ): Promise<AnyRunnerJob | null> {
+  const engineProfiles = [...new Set(options.engineProfiles ?? [])];
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${CLAIM_LOCK_ID})`);
 
@@ -817,12 +880,31 @@ export async function claimRun(
       open.push('agent');
     }
 
+    // Una ejecución de agente de un proyecto con perfil de IA solo va a un runner que lo tiene:
+    // la credencial vive en ese host. Las que este runner no puede tomar se saltan (no frenan a
+    // las de detrás) y quedan en cola con el motivo a la vista.
+    const servable = tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(
+        engineProfiles.length === 0
+          ? isNull(projects.engineProfile)
+          : or(isNull(projects.engineProfile), inArray(projects.engineProfile, engineProfiles)),
+      );
+    if (open.includes('agent')) await noteRunsWaitingForProfile(tx, runner, engineProfiles);
+
     let next: Run | undefined;
     for (const kind of open) {
       [next] = await tx
         .select()
         .from(runs)
-        .where(and(eq(runs.status, 'queued'), eq(runs.kind, kind)))
+        .where(
+          and(
+            eq(runs.status, 'queued'),
+            eq(runs.kind, kind),
+            kind === 'agent' ? inArray(runs.projectId, servable) : undefined,
+          ),
+        )
         .orderBy(asc(runs.createdAt), asc(runs.id))
         .limit(1)
         .for('update', { skipLocked: true });

@@ -23,8 +23,14 @@ export interface ControlPlane {
   register(info: RunnerRegistration): Promise<{ name: string; heartbeatSeconds: number }>;
   /** Devuelve las ejecuciones que hay que detener. */
   heartbeat(activeRunIds: string[]): Promise<string[]>;
-  /** Pide trabajo de los tipos que el runner tiene libres. */
-  claim(kinds?: readonly RunKind[]): Promise<AnyRunnerJob | null>;
+  /**
+   * Pide trabajo de los tipos que el runner tiene libres. `engineProfiles`: los nombres de los
+   * perfiles de IA que tiene este host; de otros perfiles no recibe ejecuciones.
+   */
+  claim(
+    kinds?: readonly RunKind[],
+    engineProfiles?: readonly string[],
+  ): Promise<AnyRunnerJob | null>;
   started(runId: string): Promise<RunState>;
   sendEvents(runId: string, firstIndex: number, events: RunnerEvent[]): Promise<RunState>;
   uploadArtifact(runId: string, name: string, content: Buffer): Promise<void>;
@@ -75,8 +81,10 @@ export class HttpControlPlane implements ControlPlane {
     return runnerHeartbeatResponseSchema.parse(body).stop;
   }
 
-  async claim(kinds: readonly RunKind[] = ['agent']) {
-    return runnerClaimResponseSchema.parse(await this.post('/api/runner/claim', { kinds })).job;
+  async claim(kinds: readonly RunKind[] = ['agent'], engineProfiles: readonly string[] = []) {
+    return runnerClaimResponseSchema.parse(
+      await this.post('/api/runner/claim', { kinds, engineProfiles }),
+    ).job;
   }
 
   async started(runId: string) {

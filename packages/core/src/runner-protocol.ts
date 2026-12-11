@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { DEFAULT_GIT_AUTHOR, repoAccessSchema } from './branches.js';
 import {
+  ENGINE_PROFILE_PATTERN,
   engineSchema,
   runKindSchema,
   runOriginSchema,
   runnerDriverSchema,
+  type Engine,
   type RunnerDriver,
 } from './enums.js';
 import { runnerExternalApiSchema } from './external-apis.js';
@@ -119,9 +121,31 @@ export const RECORDING_LIMITS = {
 export const MAX_NATIVE_CHANGES = 200;
 export const MAX_NATIVE_CHANGE_CHARS = 300;
 
+/** Tope de perfiles de IA que un runner puede tener y declarar al reclamar. */
+export const MAX_ENGINE_PROFILES = 64;
+
+/**
+ * Servicio de `sbx` que lleva la credencial de cada motor: el nombre con que se registra el
+ * secreto (`sbx secret set <servicio>`) y la clave de cada fuente en un perfil de IA.
+ */
+export const ENGINE_CREDENTIAL_SERVICES = {
+  claude: 'anthropic',
+  codex: 'openai',
+} as const satisfies Record<Engine, string>;
+export type EngineCredentialService = (typeof ENGINE_CREDENTIAL_SERVICES)[Engine];
+
 /** Lo que el runner puede reclamar: qué tipos de ejecución tiene libres ahora. */
 export const runnerClaimRequestSchema = z.object({
   kinds: z.array(runKindSchema).min(1).max(2).default(['agent']),
+  /**
+   * Nombres de los perfiles de IA que este runner tiene (`RUNNER_ENGINE_PROFILES`). Solo recibe
+   * ejecuciones de agente de proyectos sin perfil o con uno de estos. Un runner que no lo envía
+   * no tiene ninguno.
+   */
+  engineProfiles: z
+    .array(z.string().regex(ENGINE_PROFILE_PATTERN))
+    .max(MAX_ENGINE_PROFILES)
+    .default([]),
 });
 export type RunnerClaimRequest = z.infer<typeof runnerClaimRequestSchema>;
 
@@ -147,6 +171,12 @@ export const runnerJobSchema = z.object({
      * la llave vive en el host del runner (`RUNNER_GIT_ACCOUNTS`). `null`: la config del host.
      */
     gitAccount: z.string().nullable().default(null),
+    /**
+     * Perfil de suscripción de IA del runner (`RUNNER_ENGINE_PROFILES`). Solo el nombre: la
+     * credencial vive en el host del runner, que la registra en el proxy de `sbx` para este
+     * sandbox. `null`: el login global del host.
+     */
+    engineProfile: z.string().nullable().default(null),
   }),
   /** `write`: al terminar el motor, el runner trae el branch del sandbox y lo sube. */
   repoAccess: repoAccessSchema,

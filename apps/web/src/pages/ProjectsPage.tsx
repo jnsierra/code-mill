@@ -137,6 +137,8 @@ interface FormValues {
   gitAuthorEmail: string;
   /** Vacío: sin cuenta propia. */
   gitAccount: string;
+  /** Vacío: sin perfil de IA, el login global del host del runner. */
+  engineProfile: string;
 }
 
 const EMPTY: FormValues = {
@@ -151,6 +153,7 @@ const EMPTY: FormValues = {
   gitAuthorName: DEFAULT_GIT_AUTHOR.name,
   gitAuthorEmail: DEFAULT_GIT_AUTHOR.email,
   gitAccount: '',
+  engineProfile: '',
 };
 
 /** La cuenta de git del formulario: vacía es `null`, que quita la cuenta. */
@@ -183,6 +186,7 @@ function toRequest(values: FormValues): CreateProjectRequest {
     gitAuthorName: values.gitAuthorName,
     gitAuthorEmail: values.gitAuthorEmail,
     gitAccount: gitAccountOf(values),
+    engineProfile: values.engineProfile.trim() === '' ? null : values.engineProfile.trim(),
   };
 }
 
@@ -325,6 +329,25 @@ function ProjectForm(props: {
           />
           <small className="muted">
             Uno por línea. Un push con un commit cuyo asunto empiece así se rechaza.
+          </small>
+        </label>
+        <h2>Suscripción de IA</h2>
+        <label>
+          Perfil de IA del runner
+          <input
+            className="mono"
+            placeholder="banco"
+            value={values.engineProfile}
+            onChange={(event) => {
+              set('engineProfile')(event.target.value);
+            }}
+          />
+          <small className="muted">
+            Nombre de un perfil del archivo <span className="mono">RUNNER_ENGINE_PROFILES</span> del
+            runner. Las ejecuciones de este proyecto usan la credencial de Claude o de Codex de ese
+            perfil; la credencial vive en el host del runner y nunca pasa por el panel ni por la
+            base. Vacío: el login global del host. Solo las toma un runner que tenga el perfil; si
+            ninguno lo tiene, se quedan en cola.
           </small>
         </label>
         <h2>Cuenta de git</h2>
@@ -511,6 +534,7 @@ function ProjectDetail() {
                     gitAuthorName: project.gitAuthorName,
                     gitAuthorEmail: project.gitAuthorEmail,
                     gitAccount: project.gitAccount ?? '',
+                    engineProfile: project.engineProfile ?? '',
                   }}
                   disabled={!canEdit}
                   pending={update.isPending}

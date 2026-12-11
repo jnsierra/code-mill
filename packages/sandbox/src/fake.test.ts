@@ -59,6 +59,20 @@ describe('FakeSandboxDriver', () => {
     await expect(driver.create(spec('cm-3'))).rejects.toThrow(/ya existe/);
   });
 
+  it('la credencial de un motor se registra aunque el sandbox no exista, sobrevive a eliminarlo y no queda en el historial', async () => {
+    const driver = new FakeSandboxDriver();
+    const credential = { service: 'anthropic' as const, value: 'cred-inventada-0001' };
+    await driver.setEngineCredential('cm-nunca-creado', credential);
+    await driver.create(spec('cm-5'));
+    await driver.setEngineCredential('cm-5', credential);
+    await driver.remove('cm-5');
+    expect(await driver.secretScopes()).toEqual(['cm-nunca-creado', 'cm-5']);
+    expect(driver.calls.join(' ')).not.toContain(credential.value);
+    await driver.clearSecrets('cm-5');
+    await driver.clearSecrets('cm-nunca-creado');
+    expect(await driver.secretScopes()).toEqual([]);
+  });
+
   it('devuelve el código de salida del guion', async () => {
     const driver = new FakeSandboxDriver({ script: () => Promise.resolve(3) });
     await driver.create(spec('cm-4'));

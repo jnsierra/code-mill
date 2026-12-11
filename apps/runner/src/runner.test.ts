@@ -1,4 +1,5 @@
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -24,6 +25,7 @@ import { unpackBundle } from './bundle-archive.js';
 import { FAKE_BRANCH_COMMIT } from './recording/fake.js';
 import { fakeEngineScript, outputSchemaInPrompt } from './fake-engine.js';
 import { ControlPlaneError, RunNotOwnedError } from './control-plane.js';
+import type { EngineProfile, EngineProfiles } from './engine-profiles.js';
 import { runJob } from './job.js';
 import {
   NoRepo,
@@ -47,6 +49,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
       gitAccount: null,
+      engineProfile: null,
       defaultBranch: 'main',
       allowedNetworkHosts: [],
       forbiddenBranches: [],
@@ -1683,5 +1686,409 @@ describe('carpeta de evidencias (evidencias del host)', () => {
     await runJob(job, { ...env(driver), evidenceDir: root }).done;
     expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
     expect(logs(job.runId).join('\n')).toMatch(/enlace simbólico.*queda vacía/);
+  });
+});
+
+describe('perfil de IA del proyecto (multi-proyecto M4)', () => {
+  /** Valores inventados: no son credenciales de nadie. */
+  const ANTHROPIC_VALUE = 'cred-inventada-anthropic-0001';
+  const OPENAI_VALUE = 'cred-inventada-openai-0002';
+  let profilesDir: string;
+  let anthropicFile: string;
+  let openaiFile: string;
+  let engineProfiles: EngineProfiles;
+
+  beforeEach(async () => {
+    profilesDir = await mkdtemp(join(tmpdir(), 'code-mill-perfiles-'));
+    anthropicFile = join(profilesDir, 'banco.anthropic');
+    openaiFile = join(profilesDir, 'banco.openai');
+    await writeFile(anthropicFile, `${ANTHROPIC_VALUE}\n`, { mode: 0o600 });
+    await writeFile(openaiFile, `${OPENAI_VALUE}\n`, { mode: 0o600 });
+    engineProfiles = new Map<string, EngineProfile>([
+      ['banco', { anthropic: { file: anthropicFile }, openai: { file: openaiFile } }],
+      ['solo-codex', { openai: { command: ['/bin/cat', openaiFile] } }],
+    ]);
+  });
+  afterEach(async () => {
+    await rm(profilesDir, { recursive: true, force: true });
+  });
+
+  const profileJob = (engineProfile: string | null, overrides: Partial<RunnerJob> = {}) =>
+    makeJob({ project: { ...makeJob().project, engineProfile }, ...overrides });
+  const profileEnv = (driver: FakeSandboxDriver) => ({ ...env(driver), engineProfiles });
+  /** Nada de lo que sale del runner lleva el valor: ni el driver, ni los eventos, ni el cierre. */
+  const expectNoLeak = (driver: FakeSandboxDriver, job: RunnerJob, logs: string[] = []) => {
+    for (const value of [ANTHROPIC_VALUE, OPENAI_VALUE]) {
+      expect(driver.calls.join('\n')).not.toContain(value);
+      expect(JSON.stringify(driver.created)).not.toContain(value);
+      expect(JSON.stringify(controlPlane.events.get(job.runId) ?? [])).not.toContain(value);
+      expect(JSON.stringify(controlPlane.finished.get(job.runId) ?? {})).not.toContain(value);
+      expect(JSON.stringify(controlPlane.artifacts)).not.toContain(value);
+      expect(logs.join('\n')).not.toContain(value);
+    }
+  };
+
+  it('registra la credencial del motor solo para su sandbox, antes del motor, y la borra antes de informar', async () => {
+    let seenArgv: readonly string[] = [];
+    let seenEnv: Readonly<Record<string, string>> = {};
+    let registeredDuringEngine: unknown;
+    const driver = new FakeSandboxDriver({
+      rootDir: sandboxRoot,
+      script: (context) => {
+        seenArgv = context.argv;
+        seenEnv = context.env;
+        registeredDuringEngine = driver.engineCredentials.get(context.sandbox);
+        return quickScript(context);
+      },
+    });
+    let scopesAtFinish = -1;
+    const finish = controlPlane.finish.bind(controlPlane);
+    controlPlane.finish = async (...args) => {
+      scopesAtFinish = (await driver.secretScopes()).length;
+      return finish(...args);
+    };
+    const logs: string[] = [];
+    const job = profileJob('banco');
+    await runJob(job, { ...profileEnv(driver), log: (line) => logs.push(line) }).done;
+
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    // El valor llegó al proxy (driver), sin el salto de línea del archivo, y solo el de Claude.
+    expect(registeredDuringEngine).toEqual([{ service: 'anthropic', value: ANTHROPIC_VALUE }]);
+    const created = driver.calls.indexOf(`create ${job.sandboxName}`);
+    const registered = driver.calls.indexOf(`setEngineCredential ${job.sandboxName} anthropic`);
+    const engine = driver.calls.indexOf(`exec ${job.sandboxName} claude`);
+    expect(created).toBeGreaterThanOrEqual(0);
+    expect(registered).toBeGreaterThan(created);
+    expect(engine).toBeGreaterThan(registered);
+    // Ni en los argumentos ni en el entorno del motor, ni en nada que se informe.
+    expect(seenArgv.join(' ')).not.toContain(ANTHROPIC_VALUE);
+    expect(JSON.stringify(seenEnv)).not.toContain(ANTHROPIC_VALUE);
+    expectNoLeak(driver, job, logs);
+    const events = JSON.stringify(controlPlane.events.get(job.runId) ?? []);
+    expect(events).toContain('perfil de IA: banco (anthropic)');
+    // Borrada después de eliminar el sandbox y antes de informar el final.
+    expect(scopesAtFinish).toBe(0);
+    expect(driver.calls.indexOf(`clearSecrets ${job.sandboxName}`)).toBeGreaterThan(
+      driver.calls.indexOf(`remove ${job.sandboxName}`),
+    );
+    expect(await driver.secretScopes()).toEqual([]);
+  });
+
+  it('con Codex registra la de openai, también desde una fuente de programa', async () => {
+    const driver = new FakeSandboxDriver({ script: () => Promise.resolve(0) });
+    let registered: unknown;
+    const set = driver.setEngineCredential.bind(driver);
+    driver.setEngineCredential = (name, credential) => {
+      registered = credential;
+      return set(name, credential);
+    };
+    const job = profileJob('solo-codex', { engine: 'codex' });
+    await runJob(job, profileEnv(driver)).done;
+    expect(registered).toEqual({ service: 'openai', value: OPENAI_VALUE });
+    expect(driver.calls).toContain(`setEngineCredential ${job.sandboxName} openai`);
+    expectNoLeak(driver, job);
+    expect(await driver.secretScopes()).toEqual([]);
+  });
+
+  it('dos proyectos con perfiles distintos: cada sandbox recibe solo la suya', async () => {
+    const otherFile = join(profilesDir, 'personal.anthropic');
+    await writeFile(otherFile, 'cred-inventada-personal-0003', { mode: 0o600 });
+    engineProfiles = new Map([...engineProfiles, ['personal', { anthropic: { file: otherFile } }]]);
+    const seen = new Map<string, unknown>();
+    const driver = new FakeSandboxDriver({
+      script: async (context) => {
+        await context.sleep(20);
+        seen.set(context.sandbox, driver.engineCredentials.get(context.sandbox));
+        return quickScript(context);
+      },
+    });
+    const first = profileJob('banco');
+    const second = profileJob('personal');
+    await Promise.all([
+      runJob(first, profileEnv(driver)).done,
+      runJob(second, profileEnv(driver)).done,
+    ]);
+    expect(seen.get(first.sandboxName)).toEqual([{ service: 'anthropic', value: ANTHROPIC_VALUE }]);
+    expect(seen.get(second.sandboxName)).toEqual([
+      { service: 'anthropic', value: 'cred-inventada-personal-0003' },
+    ]);
+    expect(await driver.secretScopes()).toEqual([]);
+  });
+
+  it('sin perfil en el proyecto no registra ni borra nada: el login global de siempre', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = profileJob(null);
+    await runJob(job, profileEnv(driver)).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(driver.calls.some((call) => /Secret|Credential/.test(call))).toBe(false);
+    expect(JSON.stringify(controlPlane.events.get(job.runId))).not.toContain('perfil de IA');
+  });
+
+  it('un perfil que el runner no tiene: falla antes de crear el sandbox y nombra el perfil', async () => {
+    for (const profiles of [engineProfiles, undefined]) {
+      const driver = new FakeSandboxDriver({ script: quickScript });
+      const job = profileJob('otro-banco');
+      await runJob(job, { ...env(driver), engineProfiles: profiles }).done;
+      const finished = controlPlane.finished.get(job.runId);
+      expect(finished?.status).toBe('failed');
+      expect(finished?.error).toMatch(
+        /no tiene el perfil de IA «otro-banco».*RUNNER_ENGINE_PROFILES/,
+      );
+      expect(driver.calls.filter((call) => /^(create|exec|setEngine)/.test(call))).toEqual([]);
+      expect(driver.created).toEqual([]);
+      expect(await driver.secretScopes()).toEqual([]);
+      expectNoLeak(driver, job);
+    }
+  });
+
+  it('un nombre de perfil que no cumple la regla no se busca ni se repite', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = profileJob('--force');
+    await runJob(job, profileEnv(driver)).done;
+    const finished = controlPlane.finished.get(job.runId);
+    expect(finished).toEqual({
+      status: 'failed',
+      error: 'El proyecto trae un nombre de perfil de IA inválido',
+    });
+    expect(driver.created).toEqual([]);
+  });
+
+  it('si la fuente no se puede leer, falla sin crear el sandbox y sin el valor en el error', async () => {
+    await chmod(anthropicFile, 0o644);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const logs: string[] = [];
+    const job = profileJob('banco');
+    await runJob(job, { ...profileEnv(driver), log: (line) => logs.push(line) }).done;
+    const finished = controlPlane.finished.get(job.runId);
+    expect(finished?.status).toBe('failed');
+    expect(finished?.error).toMatch(/credencial del perfil de IA «banco» \(anthropic\).*0600/);
+    expect(driver.created).toEqual([]);
+    expectNoLeak(driver, job, logs);
+  });
+
+  it('un perfil sin fuente para el motor del agente usa el login global, y lo dice', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    // `solo-codex` no tiene credencial de Anthropic y el agente es de Claude.
+    const job = profileJob('solo-codex');
+    await runJob(job, profileEnv(driver)).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(driver.calls.some((call) => call.startsWith('setEngineCredential'))).toBe(false);
+    const events = JSON.stringify(controlPlane.events.get(job.runId));
+    expect(events).toContain('«solo-codex» no tiene credencial de anthropic');
+    expect(events).toContain('login global');
+    expectNoLeak(driver, job);
+  });
+
+  it('si el motor falla o se cancela a mitad, no queda la credencial', async () => {
+    const failing = new FakeSandboxDriver({ script: () => Promise.resolve(1) });
+    const failed = profileJob('banco');
+    await runJob(failed, profileEnv(failing)).done;
+    expect(controlPlane.finished.get(failed.runId)?.status).toBe('failed');
+    expect(await failing.secretScopes()).toEqual([]);
+    expectNoLeak(failing, failed);
+
+    const slow = new FakeSandboxDriver({ script: slowScript });
+    const cancelled = profileJob('banco');
+    const running = runJob(cancelled, profileEnv(slow));
+    await until(() =>
+      slow.calls.some((call) => call.startsWith(`exec ${cancelled.sandboxName} claude`)),
+    );
+    expect(await slow.secretScopes()).toEqual([cancelled.sandboxName]);
+    running.stop('cancel');
+    await running.done;
+    expect(controlPlane.finished.get(cancelled.runId)).toEqual({ status: 'cancelled' });
+    expect(await slow.secretScopes()).toEqual([]);
+    expect(await slow.list()).toEqual([]);
+    expectNoLeak(slow, cancelled);
+  });
+
+  it('cancelar mientras el sandbox se prepara: no arranca el motor y no queda la credencial', async () => {
+    // Se cancela mientras `create` sigue en marcha: la credencial ya se leyó y no se registra.
+    const creating = new FakeSandboxDriver({ script: quickScript, createDelayMs: 60 });
+    const early = profileJob('banco');
+    const first = runJob(early, profileEnv(creating));
+    await until(() => creating.calls.includes(`create ${early.sandboxName}`));
+    first.stop('cancel');
+    await first.done;
+    expect(controlPlane.finished.get(early.runId)).toEqual({ status: 'cancelled' });
+    expect(creating.calls.some((call) => call.startsWith('setEngineCredential'))).toBe(false);
+    expect(creating.calls.some((call) => call.startsWith(`exec ${early.sandboxName} claude`))).toBe(
+      false,
+    );
+    expect(await creating.secretScopes()).toEqual([]);
+    expect(await creating.list()).toEqual([]);
+
+    // Se cancela justo mientras se registra: la limpieza del final se la lleva igual.
+    const registering = new FakeSandboxDriver({ script: quickScript });
+    const set = registering.setEngineCredential.bind(registering);
+    let release: () => void = () => undefined;
+    let entered = false;
+    registering.setEngineCredential = async (name, credential) => {
+      entered = true;
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return set(name, credential);
+    };
+    const late = profileJob('banco');
+    const second = runJob(late, profileEnv(registering));
+    await until(() => entered);
+    second.stop('cancel');
+    // El borrado que dispara la cancelación corre antes de que el registro termine.
+    await until(() => registering.calls.includes(`clearSecrets ${late.sandboxName}`));
+    release();
+    await second.done;
+    expect(controlPlane.finished.get(late.runId)).toEqual({ status: 'cancelled' });
+    expect(
+      registering.calls.some((call) => call.startsWith(`exec ${late.sandboxName} claude`)),
+    ).toBe(false);
+    expect(await registering.secretScopes()).toEqual([]);
+    expect(await registering.list()).toEqual([]);
+    expectNoLeak(registering, late);
+  });
+
+  it('un sandbox que no llegó a existir: la credencial registrada se borra igual', async () => {
+    // El peor caso que midió la M0: `sbx secret set --sandbox` vale para un sandbox inexistente
+    // y `sbx rm` no borra ese secreto. Aquí el sandbox desaparece antes de registrar.
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const create = driver.create.bind(driver);
+    driver.create = async (spec) => {
+      await create(spec);
+      await driver.remove(spec.name);
+    };
+    driver.copyIn = () => Promise.reject(new Error("sbx cp falló: sandbox 'cm-x' not found"));
+    const job = profileJob('banco');
+    let scopesAtFinish: string[] = ['sin mirar'];
+    const finish = controlPlane.finish.bind(controlPlane);
+    controlPlane.finish = async (...args) => {
+      scopesAtFinish = await driver.secretScopes();
+      return finish(...args);
+    };
+    await runJob(job, profileEnv(driver)).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('failed');
+    // Se registró para un sandbox que ya no existía…
+    expect(driver.calls).toContain(`setEngineCredential ${job.sandboxName} anthropic`);
+    // …y aun así no quedó nada al informar el final.
+    expect(scopesAtFinish).toEqual([]);
+    expect(await driver.secretScopes()).toEqual([]);
+    expectNoLeak(driver, job);
+  });
+
+  it('si el registro falla, la ejecución falla sin arrancar el motor y sin el valor en el error', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    driver.setEngineCredential = () =>
+      Promise.reject(new Error('sbx secret set falló (código 1) para anthropic'));
+    const job = profileJob('banco');
+    await runJob(job, profileEnv(driver)).done;
+    const finished = controlPlane.finished.get(job.runId);
+    expect(finished?.status).toBe('failed');
+    expect(finished?.error).toContain('sbx secret set falló');
+    expect(driver.calls.some((call) => call.startsWith(`exec ${job.sandboxName} claude`))).toBe(
+      false,
+    );
+    expect(driver.calls).toContain(`clearSecrets ${job.sandboxName}`);
+    expect(await driver.list()).toEqual([]);
+    expectNoLeak(driver, job);
+  });
+
+  describe('cuando el motor rechaza la credencial (401)', () => {
+    const rejected: FakeExecScript = ({ stdout }) => {
+      stdout(
+        `${JSON.stringify({ type: 'result', subtype: 'success', is_error: true, num_turns: 0, result: 'API Error: 401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key sk-ant****"}}', total_cost_usd: 0, usage: {} })}\n`,
+      );
+      return Promise.resolve(1);
+    };
+
+    it('con perfil, el error nombra el perfil y el servicio y no repite el texto del motor', async () => {
+      const driver = new FakeSandboxDriver({ script: rejected });
+      const job = profileJob('banco');
+      await runJob(job, profileEnv(driver)).done;
+      const finished = controlPlane.finished.get(job.runId);
+      expect(finished?.status).toBe('failed');
+      expect(finished?.error).toMatch(
+        /rechazó la credencial del perfil de IA «banco» \(anthropic\)/,
+      );
+      expect(finished?.error).toContain('RUNNER_ENGINE_PROFILES');
+      expect(finished?.error).not.toContain('sk-ant');
+      expectNoLeak(driver, job);
+      expect(await driver.secretScopes()).toEqual([]);
+    });
+
+    it('también si el motor solo lo dice por la salida de error', async () => {
+      const driver = new FakeSandboxDriver({
+        script: ({ stderr }) => {
+          stderr('unexpected status 401 Unauthorized\n');
+          return Promise.resolve(1);
+        },
+      });
+      const job = profileJob('banco', { engine: 'codex' });
+      await runJob(job, profileEnv(driver)).done;
+      expect(controlPlane.finished.get(job.runId)?.error).toMatch(
+        /perfil de IA «banco» \(openai\)/,
+      );
+    });
+
+    it('sin perfil, o con otro fallo, el error es el del motor', async () => {
+      const driver = new FakeSandboxDriver({ script: rejected });
+      const global = profileJob(null);
+      await runJob(global, profileEnv(driver)).done;
+      expect(controlPlane.finished.get(global.runId)?.error).not.toContain('perfil de IA');
+
+      const other = new FakeSandboxDriver({ script: () => Promise.resolve(1) });
+      const job = profileJob('banco');
+      await runJob(job, profileEnv(other)).done;
+      expect(controlPlane.finished.get(job.runId)?.error).not.toContain('perfil de IA');
+    });
+  });
+
+  describe('el runner', () => {
+    const makeRunner = (driver: FakeSandboxDriver, profiles?: EngineProfiles) =>
+      new Runner({
+        controlPlane,
+        driver,
+        driverName: 'fake',
+        capacity: 2,
+        workDir,
+        repos: new NoRepo('/srv/repos'),
+        sandbox: { memory: '4g', cpus: 2 },
+        pollMs: 10,
+        heartbeatMs: 15,
+        ...(profiles === undefined ? {} : { engineProfiles: profiles }),
+      });
+
+    it('declara en cada reclamo los nombres de sus perfiles, nunca las fuentes', async () => {
+      const driver = new FakeSandboxDriver({ script: quickScript });
+      const job = profileJob('banco');
+      controlPlane.queue.push(job);
+      const runner = makeRunner(driver, engineProfiles);
+      await runner.start();
+      await until(() => controlPlane.finished.has(job.runId));
+      await runner.stop();
+      expect(controlPlane.claimedProfiles[0]).toEqual(['banco', 'solo-codex']);
+      expect(JSON.stringify(controlPlane.claimedProfiles)).not.toContain(profilesDir);
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+      expect(await driver.secretScopes()).toEqual([]);
+    });
+
+    it('sin archivo de perfiles declara una lista vacía', async () => {
+      const runner = makeRunner(new FakeSandboxDriver());
+      await runner.start();
+      await until(() => controlPlane.claimedProfiles.length > 0);
+      await runner.stop();
+      expect(controlPlane.claimedProfiles[0]).toEqual([]);
+    });
+
+    it('al arrancar borra las credenciales de perfil que dejó un runner muerto, solo las suyas', async () => {
+      const driver = new FakeSandboxDriver();
+      const credential = { service: 'anthropic' as const, value: ANTHROPIC_VALUE };
+      driver.addOrphan('cm-viejo-1');
+      driver.engineCredentials.set('cm-viejo-1', [credential]);
+      driver.engineCredentials.set('cm-nunca-creado', [credential]);
+      driver.engineCredentials.set('otro-proyecto', [credential]);
+      const runner = makeRunner(driver, engineProfiles);
+      await runner.start();
+      expect(await driver.secretScopes()).toEqual(['otro-proyecto']);
+      await runner.stop();
+    });
   });
 });

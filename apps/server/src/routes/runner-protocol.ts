@@ -66,9 +66,15 @@ export function registerRunnerProtocolRoutes(
 
   app.post('/api/runner/claim', access, async (request) => {
     // La capacidad vigente es la que el runner declaró al registrarse. El cuerpo dice qué tipos
-    // tiene libres; sin él, un runner anterior a la fase 20, solo ejecuciones de agente.
+    // tiene libres (sin él, un runner anterior a la fase 20, solo ejecuciones de agente) y qué
+    // perfiles de IA tiene: sin ellos solo recibe las de proyectos sin perfil.
     const body = runnerClaimRequestSchema.parse(request.body ?? {});
-    return { job: await claimRun(db, requireRunner(request), body.kinds, { secretsKey }) };
+    return {
+      job: await claimRun(db, requireRunner(request), body.kinds, {
+        secretsKey,
+        engineProfiles: body.engineProfiles,
+      }),
+    };
   });
 
   app.post('/api/runner/runs/:id/started', access, async (request) => {

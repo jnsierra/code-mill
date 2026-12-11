@@ -1,6 +1,7 @@
 import { cp, mkdir, readdir, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type {
+  EngineCredential,
   ExecOptions,
   ExecResult,
   SandboxDriver,
@@ -77,6 +78,12 @@ export class FakeSandboxDriver implements SandboxDriver {
   /** Secretos registrados por sandbox. Sobreviven a `remove`, como en `sbx`, hasta `clearSecrets`. */
   readonly secrets = new Map<string, SandboxSecret[]>();
 
+  /**
+   * Credenciales de motor registradas por sandbox. Como en `sbx`, se pueden registrar para un
+   * sandbox que no existe y sobreviven a `remove` hasta `clearSecrets`.
+   */
+  readonly engineCredentials = new Map<string, EngineCredential[]>();
+
   constructor(private readonly options: FakeDriverOptions = {}) {}
 
   /** Cambia el guion de las ejecuciones siguientes. */
@@ -97,14 +104,24 @@ export class FakeSandboxDriver implements SandboxDriver {
     return Promise.resolve();
   }
 
+  setEngineCredential(name: string, credential: EngineCredential): Promise<void> {
+    // El valor no se anota en el historial. Como en `sbx`, no hace falta que el sandbox exista.
+    this.calls.push(`setEngineCredential ${name} ${credential.service}`);
+    this.engineCredentials.set(name, [...(this.engineCredentials.get(name) ?? []), credential]);
+    return Promise.resolve();
+  }
+
   clearSecrets(name: string): Promise<void> {
     this.calls.push(`clearSecrets ${name}`);
     this.secrets.delete(name);
+    this.engineCredentials.delete(name);
     return Promise.resolve();
   }
 
   secretScopes(): Promise<string[]> {
-    return Promise.resolve([...this.secrets.keys()]);
+    return Promise.resolve([
+      ...new Set([...this.secrets.keys(), ...this.engineCredentials.keys()]),
+    ]);
   }
 
   /** Simula un sandbox que quedó de una corrida anterior del runner. */

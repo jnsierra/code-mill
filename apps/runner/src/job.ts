@@ -4,6 +4,8 @@ import { dirname, join, resolve, sep } from 'node:path';
 import {
   ARTIFACT_NAME_PATTERN,
   BUNDLE_ARTIFACT_NAME,
+  ENGINE_CREDENTIAL_SERVICES,
+  ENGINE_PROFILE_PATTERN,
   FLOW_LIMITS,
   FLOW_STEP_KEY_PATTERN,
   MAX_STEP_OUTPUT_BYTES,
@@ -28,6 +30,13 @@ import type { SandboxDriver } from '@code-mill/sandbox';
 import { MAX_ARTIFACT_BYTES, collectArtifacts } from './artifacts.js';
 import { packBundle, readBundleDir } from './bundle-archive.js';
 import { ControlPlaneError, RunNotOwnedError, type ControlPlane } from './control-plane.js';
+import {
+  EngineCredentialError,
+  engineAuthFailureMessage,
+  looksLikeAuthFailure,
+  readEngineCredential,
+  type EngineProfiles,
+} from './engine-profiles.js';
 import { EventSender } from './event-sender.js';
 import { projectEvidenceDir } from './evidence.js';
 import type { PushOutcome, RepoSource } from './repo-mirror.js';
@@ -45,6 +54,11 @@ export interface JobEnvironment {
    * recibe solo la subcarpeta de su proyecto, de solo lectura.
    */
   evidenceDir?: string | null;
+  /**
+   * Perfiles de suscripción de IA de este host (`RUNNER_ENGINE_PROFILES`). Un trabajo trae solo
+   * el nombre del perfil de su proyecto; la credencial se lee aquí, en cada ejecución.
+   */
+  engineProfiles?: EngineProfiles | undefined;
   /** Esperas entre intentos de subir un artefacto. Las pruebas las acortan. */
   artifactRetryDelaysMs?: readonly number[] | undefined;
   log: (message: string) => void;
@@ -191,9 +205,13 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       .catch((error: unknown) => {
         log(`no se pudo eliminar el sandbox ${job.sandboxName}: ${(error as Error).message}`);
       })
-      // Los secretos de las APIs externas se borran aparte: eliminar el sandbox no alcanza si el
-      // sandbox no llegó a existir.
-      .then(() => (job.externalApis.length > 0 ? driver.clearSecrets(job.sandboxName) : undefined))
+      // Los secretos de las APIs externas y la credencial del perfil de IA se borran aparte:
+      // eliminar el sandbox no alcanza si el sandbox no llegó a existir.
+      .then(() =>
+        job.externalApis.length > 0 || job.project.engineProfile !== null
+          ? driver.clearSecrets(job.sandboxName)
+          : undefined,
+      )
       .catch((error: unknown) => {
         log(
           `no se pudieron borrar los secretos de ${job.sandboxName}: ${(error as Error).message}`,
@@ -215,6 +233,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   const bundles = job.bundle && job.repoAccess === 'write';
   /** Carpeta del repo, en el host y dentro del sandbox. */
   let sandboxRepoDir: string | null = null;
+  /** El motor corre con la credencial del perfil de IA del proyecto, no con el login global. */
+  let usesProfileCredential = false;
 
   /** Resultado de una ejecución que se detuvo a propósito, sea cual sea el paso en que estaba. */
   const stoppedResult = (): RunnerFinishRequest =>
@@ -224,6 +244,46 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
 
   const execute = async (): Promise<RunnerFinishRequest> => {
     const adapter = ENGINE_ADAPTERS[job.engine];
+    // Perfil de IA del proyecto: se resuelve antes de crear nada. Si este runner no lo tiene o su
+    // fuente no se puede leer, la ejecución falla aquí, sin sandbox. El valor solo vive en esta
+    // variable hasta registrarlo: nunca va a un evento, un registro ni un argumento.
+    const profileName = job.project.engineProfile;
+    const service = ENGINE_CREDENTIAL_SERVICES[job.engine];
+    let credential: string | null = null;
+    if (profileName !== null) {
+      if (!ENGINE_PROFILE_PATTERN.test(profileName)) {
+        return { status: 'failed', error: 'El proyecto trae un nombre de perfil de IA inválido' };
+      }
+      const profile = env.engineProfiles?.get(profileName);
+      if (profile === undefined) {
+        return {
+          status: 'failed',
+          error: `Este runner no tiene el perfil de IA «${profileName}» (RUNNER_ENGINE_PROFILES): no se creó el sandbox`,
+        };
+      }
+      const source = profile[service];
+      if (source === undefined) {
+        // Decisión de la M0: un servicio sin fuente en el perfil usa el login global del host.
+        events.push('log', {
+          level: 'warn',
+          text: `perfil de IA: «${profileName}» no tiene credencial de ${service}; el motor ${job.engine} usa el login global del host`,
+        });
+      } else {
+        try {
+          credential = await readEngineCredential(source);
+        } catch (error) {
+          // Solo los mensajes propios, que no llevan el valor ni la salida de la fuente.
+          const detail =
+            error instanceof EngineCredentialError ? error.message : 'error al leer la fuente';
+          log(`perfil de IA «${profileName}» (${service}): ${detail}`);
+          return {
+            status: 'failed',
+            error: `No se pudo obtener la credencial del perfil de IA «${profileName}» (${service}): ${detail}. No se creó el sandbox`,
+          };
+        }
+      }
+    }
+    if (stopped() !== null) return stoppedResult();
     // La carpeta de evidencias del proyecto, si el paso la pide: de solo lectura, nunca la raíz.
     // Si el runner no tiene, o no se puede usar, el paso sigue con una carpeta vacía y un aviso.
     let evidenceMount: string | null = null;
@@ -266,6 +326,15 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       });
     }
     if (stopped() !== null) return stoppedResult();
+
+    // La credencial del perfil se registra en el proxy de `sbx` solo para este sandbox, por la
+    // entrada estándar: pisa al login global mientras el sandbox viva y no entra en él.
+    if (credential !== null && profileName !== null) {
+      await driver.setEngineCredential(job.sandboxName, { service, value: credential });
+      usesProfileCredential = true;
+      events.push('log', { text: `perfil de IA: ${profileName} (${service})` });
+      if (stopped() !== null) return stoppedResult();
+    }
 
     // Skills y artefactos viven en la carpeta de usuario del sandbox, fuera del repo.
     const skillNames = await writeSkills(job, join(jobDir, 'skills'));
@@ -353,8 +422,11 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     const stdout = lineSplitter((line) => {
       for (const event of parser.push(line)) events.push(event.type, event.payload);
     });
+    /** Lo último que el motor dijo por la salida de error, para reconocer un rechazo de la credencial. */
+    let stderrTail = '';
     const stderr = lineSplitter((line) => {
       events.push('log', { stream: 'stderr', text: line });
+      stderrTail = `${stderrTail}\n${line}`.slice(-4000);
     });
     // Lista de argumentos: el prompt nunca se interpola en una línea de shell.
     const command = adapter.buildCommand({
@@ -395,7 +467,18 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
           text: `el motor falló: no se sube el branch ${job.workBranch ?? ''}`,
         });
       }
-      return { status: 'failed', error: finished.outcome.error ?? 'El motor falló', ...cost };
+      // Con la credencial de un perfil, un 401 del motor se dice nombrando el perfil: quien lo
+      // lee sabe qué renovar. No se repite el texto del motor.
+      const reason = finished.outcome.error ?? 'El motor falló';
+      const rejected =
+        usesProfileCredential &&
+        profileName !== null &&
+        looksLikeAuthFailure(`${reason}\n${stderrTail}`);
+      return {
+        status: 'failed',
+        error: rejected ? engineAuthFailureMessage(profileName, service) : reason,
+        ...cost,
+      };
     }
     // La salida estructurada se recoge antes del push: sin ella el paso ya falló y no tiene
     // sentido subir su trabajo.

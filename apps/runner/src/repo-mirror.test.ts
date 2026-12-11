@@ -13,6 +13,7 @@ const project: JobProject = {
   name: 'demo',
   repoUrl: 'https://github.com/example/demo.git',
   gitAccount: null,
+  engineProfile: null,
   defaultBranch: 'main',
   allowedNetworkHosts: [],
   forbiddenBranches: [],

@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { FakeSandboxDriver, SbxDriver, spawnProcess } from '@code-mill/sandbox';
 import { loadRunnerConfig, type RunnerConfig } from './config.js';
 import { HttpControlPlane, type ControlPlane } from './control-plane.js';
+import { loadEngineProfiles, type EngineProfiles } from './engine-profiles.js';
 import { fakeEngineScript } from './fake-engine.js';
 import { loadGitAccounts, type GitAccounts } from './git-accounts.js';
 import { FakeRecordingHost, fakeRecipe } from './recording/fake.js';
@@ -45,6 +46,23 @@ if (config.evidenceDir !== null) {
     process.exit(1);
   }
   log(`evidencias: ${config.evidenceDir}`);
+}
+
+/**
+ * Perfiles de suscripción de IA: si el archivo falta o no vale, el runner no arranca. Aquí no se
+ * lee ninguna credencial: solo los nombres y dónde está cada fuente.
+ */
+let engineProfiles: EngineProfiles = new Map();
+if (config.engineProfilesFile !== null) {
+  try {
+    engineProfiles = await loadEngineProfiles(config.engineProfilesFile, {
+      forbiddenDirs: [config.workDir, ...(config.evidenceDir === null ? [] : [config.evidenceDir])],
+    });
+    log(`perfiles de IA: ${[...engineProfiles.keys()].join(', ') || 'ninguno'}`);
+  } catch (error) {
+    log(`no se pudieron cargar los perfiles de IA: ${(error as Error).message}`);
+    process.exit(1);
+  }
 }
 
 const reposDir = join(config.workDir, 'repos');
@@ -145,6 +163,7 @@ const runner = new Runner({
   workDir: join(config.workDir, 'runs'),
   sandbox: config.sandbox,
   evidenceDir: config.evidenceDir,
+  engineProfiles,
   pollMs: config.pollMs,
   log,
 });

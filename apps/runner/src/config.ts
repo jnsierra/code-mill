@@ -41,6 +41,17 @@ const envSchema = z.object({
    */
   RUNNER_GIT_ACCOUNTS: z.string().min(1).optional(),
   /**
+   * Archivo de perfiles de suscripción de IA (JSON, ruta absoluta, fuera del repo): el nombre
+   * que un proyecto elige y de dónde saca el runner la credencial de cada motor. Sin él, solo
+   * sirven los proyectos sin perfil, con el login global de `sbx` del host.
+   */
+  RUNNER_ENGINE_PROFILES: z
+    .string()
+    .refine((value) => isAbsolute(value) && !value.includes('\0'), {
+      error: 'debe ser una ruta absoluta',
+    })
+    .optional(),
+  /**
    * Carpeta de evidencias (ruta absoluta, sin dos puntos): una subcarpeta por proyecto con
    * videos de grabaciones ya hechas. Un paso que la pide recibe la de su proyecto, de solo
    * lectura. Sin ella, no se copia ni se monta nada.
@@ -65,6 +76,8 @@ export interface RunnerConfig {
   fakeArtifacts: boolean;
   /** Archivo de perfiles de cuenta de git, o `null`. */
   gitAccountsFile: string | null;
+  /** Archivo de perfiles de suscripción de IA, o `null`. */
+  engineProfilesFile: string | null;
   /** Carpeta de evidencias del host, o `null`. */
   evidenceDir: string | null;
   recording: {
@@ -98,6 +111,10 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
       parsed.data.RUNNER_GIT_ACCOUNTS === undefined
         ? null
         : resolve(parsed.data.RUNNER_GIT_ACCOUNTS),
+    engineProfilesFile:
+      parsed.data.RUNNER_ENGINE_PROFILES === undefined
+        ? null
+        : resolve(parsed.data.RUNNER_ENGINE_PROFILES),
     evidenceDir:
       parsed.data.RUNNER_EVIDENCE_DIR === undefined
         ? null

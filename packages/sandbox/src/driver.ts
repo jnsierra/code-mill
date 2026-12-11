@@ -50,6 +50,19 @@ export interface SandboxSecret {
   value: string;
 }
 
+/** Servicios de `sbx` que llevan la credencial de un motor: `anthropic` (Claude) y `openai` (Codex). */
+export const ENGINE_CREDENTIAL_SERVICE_NAMES = ['anthropic', 'openai'] as const;
+export type EngineCredentialServiceName = (typeof ENGINE_CREDENTIAL_SERVICE_NAMES)[number];
+
+/**
+ * Credencial de un motor para un solo sandbox (perfil de IA del proyecto). Como la de una API
+ * externa, se queda en el proxy del host: pisa al login global solo para ese sandbox.
+ */
+export interface EngineCredential {
+  service: EngineCredentialServiceName;
+  value: string;
+}
+
 export interface ExecResult {
   /** Código de salida del comando. 137 si el sandbox se eliminó mientras corría. */
   exitCode: number;
@@ -93,10 +106,17 @@ export interface SandboxDriver {
    */
   setSecret(name: string, secret: SandboxSecret): Promise<void>;
   /**
-   * Borra todos los secretos registrados para ese sandbox, exista o no el sandbox. Eliminar el
+   * Registra la credencial de un motor solo para ese sandbox, exista ya o no: pisa a la global
+   * mientras dure. El valor va por la entrada estándar y no sale en un argumento, un error o un
+   * registro. Se borra con `clearSecrets`.
+   */
+  setEngineCredential(name: string, credential: EngineCredential): Promise<void>;
+  /**
+   * Borra todos los secretos registrados para ese sandbox (de APIs externas y de motor), exista
+   * o no el sandbox. Nunca toca los globales. Eliminar el
    * sandbox no basta: uno registrado para un sandbox que no llegó a crearse se queda en el host.
    */
   clearSecrets(name: string): Promise<void>;
-  /** Nombres de sandbox que tienen algún secreto registrado. */
+  /** Nombres de sandbox que tienen algún secreto registrado, de API externa o de motor. */
   secretScopes(): Promise<string[]>;
 }

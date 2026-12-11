@@ -2,7 +2,7 @@ import { MAX_RUN_ATTEMPTS, RUNNER_LOST_AFTER_SECONDS, type RunnerJob } from '@co
 import { schema } from '@code-mill/db';
 import { asc, eq } from 'drizzle-orm';
 import type { LightMyRequestResponse } from 'fastify';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { HttpError } from './http-error.js';
 import { createRun as createRunDirect, recoverLostRuns } from './runs/service.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
@@ -691,6 +691,158 @@ describe('reclamo', () => {
     expect(await runner.claim()).toBeNull();
     await setSetting('paused', false);
     expect(await runner.claim()).not.toBeNull();
+  });
+});
+
+describe('perfil de IA del proyecto (multi-proyecto M4)', () => {
+  const setProfile = async (id: string, engineProfile: string | null) => {
+    const response = await root.request({
+      method: 'PATCH',
+      url: `/api/projects/${id}`,
+      payload: { engineProfile },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+  };
+  const claimWith = async (runner: TestRunner, engineProfiles?: string[]) =>
+    (await runner.call('claim', engineProfiles === undefined ? {} : { engineProfiles })).json<{
+      job: RunnerJob | null;
+    }>().job;
+  const waitingEvents = async (id: string) =>
+    (await eventsOf(id)).filter((event) => 'waitingEngineProfile' in (event.payload as object));
+
+  /** Otro proyecto, sin perfil, con un agente y una ejecución en cola. */
+  let otherCounter = 0;
+  async function runInAnotherProject(): Promise<string> {
+    otherCounter += 1;
+    const project = await root.request({
+      method: 'POST',
+      url: '/api/projects',
+      payload: {
+        name: `sin-perfil-${String(otherCounter)}`,
+        repoUrl: 'https://github.com/example/otro.git',
+      },
+    });
+    expect(project.statusCode, project.body).toBe(201);
+    const otherId = project.json<{ project: { id: string } }>().project.id;
+    const agent = await root.request({
+      method: 'POST',
+      url: `/api/p/${otherId}/agents`,
+      payload: {
+        name: 'agente-otro',
+        description: '',
+        engine: 'claude',
+        model: 'sonnet',
+        rolePrompt: 'Eres otro agente de prueba.',
+        maxDurationSeconds: 600,
+        maxTurns: 20,
+        skills: [],
+      },
+    });
+    expect(agent.statusCode, agent.body).toBe(201);
+    const run = await root.request({
+      method: 'POST',
+      url: `/api/p/${otherId}/runs`,
+      payload: { agentId: agent.json<{ agentId: string }>().agentId, instruction: 'hola' },
+    });
+    expect(run.statusCode, run.body).toBe(201);
+    return run.json<{ run: { id: string } }>().run.id;
+  }
+
+  afterEach(async () => {
+    await setProfile(projectId, null);
+  });
+
+  it('el trabajo lleva solo el nombre del perfil; sin perfil, nulo', async () => {
+    const runner = await createRunner(2);
+    await createRun();
+    expect((await claimWith(runner))?.project.engineProfile).toBeNull();
+
+    await setProfile(projectId, 'banco');
+    await createRun();
+    const job = await claimWith(runner, ['banco']);
+    expect(job?.project.engineProfile).toBe('banco');
+  });
+
+  it('un runner que no declara el perfil no recibe la ejecución; uno que lo declara, sí', async () => {
+    await setProfile(projectId, 'banco');
+    const id = await createRun();
+    const without = await createRunner();
+    const other = await createRunner();
+    const withProfile = await createRunner();
+    // Sin cuerpo (un runner anterior), con la lista vacía y con otro perfil.
+    expect(await without.claim()).toBeNull();
+    expect(await claimWith(without, [])).toBeNull();
+    expect(await claimWith(other, ['personal'])).toBeNull();
+    expect((await statusOf(id))?.status).toBe('queued');
+    expect((await statusOf(id))?.runnerId).toBeNull();
+
+    expect((await claimWith(withProfile, ['personal', 'banco']))?.runId).toBe(id);
+    expect((await statusOf(id))?.runnerId).toBe(withProfile.id);
+  });
+
+  it('la que se queda en cola lo dice en un evento de estado, una sola vez', async () => {
+    await setProfile(projectId, 'banco');
+    const id = await createRun();
+    const first = await createRunner();
+    const second = await createRunner();
+    for (let index = 0; index < 10; index += 1) {
+      expect(await claimWith(index % 2 === 0 ? first : second, ['personal'])).toBeNull();
+    }
+    const waiting = await waitingEvents(id);
+    expect(waiting).toHaveLength(1);
+    expect(waiting[0]).toMatchObject({
+      type: 'status',
+      payload: { status: 'queued', waitingEngineProfile: 'banco' },
+    });
+    const reason = (waiting[0]?.payload as { reason: string }).reason;
+    expect(reason).toMatch(/no tiene el perfil de IA «banco»/);
+    expect(reason).toContain('sigue en cola');
+    expect((await statusOf(id))?.status).toBe('queued');
+    // Se ve donde el panel pinta los estados de la ejecución.
+    const shown = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${id}/events`,
+    });
+    expect(shown.body).toContain('no tiene el perfil de IA «banco»');
+
+    // Si el proyecto cambia de perfil, el motivo nuevo sí se anota.
+    await setProfile(projectId, 'otro-banco');
+    expect(await claimWith(first, ['personal'])).toBeNull();
+    expect(await claimWith(first, ['personal'])).toBeNull();
+    expect((await waitingEvents(id)).map((event) => event.payload)).toMatchObject([
+      { waitingEngineProfile: 'banco' },
+      { waitingEngineProfile: 'otro-banco' },
+    ]);
+  });
+
+  it('un runner sin cupo no anota nada: no llegó a mirar la cola', async () => {
+    await setProfile(projectId, 'banco');
+    const id = await createRun();
+    await setSetting('paused', true);
+    const runner = await createRunner();
+    expect(await claimWith(runner, [])).toBeNull();
+    expect(await waitingEvents(id)).toEqual([]);
+  });
+
+  it('una ejecución que nadie puede tomar no frena a las de detrás', async () => {
+    await setProfile(projectId, 'banco');
+    const blocked = await createRun('primera, con perfil');
+    const behind = await runInAnotherProject();
+    const runner = await createRunner(2);
+    expect((await claimWith(runner, []))?.runId).toBe(behind);
+    expect(await claimWith(runner, [])).toBeNull();
+    expect((await statusOf(blocked))?.status).toBe('queued');
+    // Y cuando el proyecto vuelve al login global, la toma cualquiera.
+    await setProfile(projectId, null);
+    expect((await claimWith(runner, []))?.runId).toBe(blocked);
+  });
+
+  it('rechaza un reclamo con nombres de perfil que no cumplen la regla', async () => {
+    const runner = await createRunner();
+    for (const engineProfiles of [['--force'], ['Banco'], [''], [7]]) {
+      const response = await runner.call('claim', { engineProfiles });
+      expect(response.statusCode, JSON.stringify(engineProfiles)).toBe(400);
+    }
   });
 });
 

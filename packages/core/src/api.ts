@@ -19,7 +19,7 @@ import {
   gitAuthorEmailSchema,
   gitAuthorNameSchema,
 } from './branches.js';
-import { engineSchema, userRoleSchema } from './enums.js';
+import { ENGINE_PROFILE_PATTERN, engineSchema, userRoleSchema } from './enums.js';
 import {
   mcpHeaderSchema,
   mcpKindSchema,
@@ -203,6 +203,15 @@ export const gitAccountSchema = z
     'La cuenta de git empieza por una letra minúscula y solo lleva minúsculas, números y guiones (32 como mucho)',
   );
 
+/** Nombre de un perfil de suscripción de IA del runner; ver `ENGINE_PROFILE_PATTERN`. */
+export const engineProfileSchema = z
+  .string()
+  .trim()
+  .regex(
+    ENGINE_PROFILE_PATTERN,
+    'El perfil de IA empieza por una letra minúscula y solo lleva minúsculas, números y guiones (32 como mucho)',
+  );
+
 /** `true` si la URL del repo es ssh (`ssh://…` o `usuario@host:ruta`), la única que usa una llave. */
 export function isSshRepoUrl(repoUrl: string): boolean {
   return /^(ssh:\/\/|[A-Za-z0-9._-]+@)/.test(repoUrl.trim());
@@ -246,6 +255,8 @@ export const createProjectRequestSchema = z
     gitAuthorEmail: gitAuthorEmailSchema.default(DEFAULT_GIT_AUTHOR.email),
     /** Perfil de cuenta de git del runner. `null`: la configuración de git por defecto del host. */
     gitAccount: gitAccountSchema.nullable().default(null),
+    /** Perfil de suscripción de IA del runner. `null`: el login global de `sbx` del host. */
+    engineProfile: engineProfileSchema.nullable().default(null),
   })
   .superRefine((value, ctx) => {
     const problem = gitAccountProblem(value.repoUrl, value.gitAccount);
@@ -267,6 +278,8 @@ export const updateProjectRequestSchema = z
     gitAuthorEmail: gitAuthorEmailSchema,
     /** `null` la quita. Que case con la URL lo comprueba el servidor con la fila completa. */
     gitAccount: gitAccountSchema.nullable(),
+    /** `null` lo quita: el proyecto vuelve al login global del host. */
+    engineProfile: engineProfileSchema.nullable(),
     active: z.boolean(),
   })
   .partial()

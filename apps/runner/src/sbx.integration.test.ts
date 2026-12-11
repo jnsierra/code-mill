@@ -16,6 +16,7 @@ import {
 import { SbxDriver, spawnProcess } from '@code-mill/sandbox';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readBundleDir } from './bundle-archive.js';
+import { loadEngineProfiles, type EngineProfiles } from './engine-profiles.js';
 import { runJob } from './job.js';
 import { RepoMirror } from './repo-mirror.js';
 import { FakeControlPlane } from './testing.js';
@@ -50,6 +51,7 @@ function job(engine: Engine, model: string): RunnerJob {
       name: 'ejemplo',
       repoUrl: 'https://github.com/octocat/Hello-World.git',
       gitAccount: null,
+      engineProfile: null,
       defaultBranch: 'master',
       allowedNetworkHosts: [],
       forbiddenBranches: [],
@@ -712,4 +714,144 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
     expect(Date.now() - started).toBeLessThan(40_000);
     expect(await ours()).toEqual([]);
   }, 120_000);
+});
+
+/*
+ * Perfiles de IA (multi-proyecto M4). Las dos primeras no gastan tokens ni necesitan una
+ * credencial: usan un valor inventado. Las de credenciales reales solo corren si además se dan:
+ *
+ *   SBX_TEST_ENGINE_PROFILES=/ruta/perfiles.json   archivo con el formato de RUNNER_ENGINE_PROFILES
+ *   SBX_TEST_ENGINE_PROFILE_A=banco                perfil con fuente `anthropic`
+ *   SBX_TEST_ENGINE_PROFILE_B=personal             otro perfil con fuente `anthropic` (otra cuenta)
+ *   SBX_TEST_ENGINE_PROFILE_CODEX=banco            opcional: perfil con fuente `openai`
+ *
+ * Ninguna toca el login global: todo lo que registran lleva `--sandbox`.
+ */
+describe.skipIf(!enabled)('perfiles de IA en Docker Sandboxes (M4)', () => {
+  let workDir: string;
+  const driver = new SbxDriver();
+  const ours = async () =>
+    (await driver.list()).filter((sandbox) => sandbox.name.startsWith(SANDBOX_NAME_PREFIX));
+  const ourScopes = async () =>
+    (await driver.secretScopes()).filter((name) => name.startsWith(SANDBOX_NAME_PREFIX));
+  /** Valor inventado: los proveedores lo rechazan. */
+  const FAKE_VALUE = 'cred-inventada-para-pruebas-0001';
+
+  beforeAll(async () => {
+    workDir = await mkdtemp(join(tmpdir(), 'code-mill-sbx-perfiles-'));
+  });
+  afterAll(async () => {
+    for (const sandbox of await ours()) await driver.remove(sandbox.name);
+    for (const name of await ourScopes()) await driver.clearSecrets(name);
+    await rm(workDir, { recursive: true, force: true });
+  });
+
+  const run = async (target: RunnerJob, engineProfiles: EngineProfiles) => {
+    const controlPlane = new FakeControlPlane();
+    const logs: string[] = [];
+    await runJob(target, {
+      controlPlane,
+      driver,
+      repos: new RepoMirror(join(workDir, 'repos')),
+      workDir: join(workDir, 'runs'),
+      sandbox: { memory: '4g', cpus: 2 },
+      engineProfiles,
+      log: (message) => {
+        logs.push(message);
+      },
+    }).done;
+    return { controlPlane, logs, events: controlPlane.events.get(target.runId) ?? [] };
+  };
+  const withProfile = (engine: Engine, model: string, engineProfile: string): RunnerJob => {
+    const base = job(engine, model);
+    return {
+      ...base,
+      project: { ...base.project, engineProfile },
+      skills: [],
+      maxTurns: 2,
+      prompt: buildRunPrompt({
+        rolePrompt: 'Respondes en una palabra.',
+        instruction: 'Responde solo: ok',
+      }),
+    };
+  };
+
+  it('sin motor: una credencial de motor para un sandbox que no existe se lista y se borra, sin tocar la global', async () => {
+    const name = `${SANDBOX_NAME_PREFIX}${crypto.randomUUID()}`;
+    const before = await driver.secretScopes();
+    await driver.setEngineCredential(name, { service: 'anthropic', value: FAKE_VALUE });
+    await driver.setEngineCredential(name, { service: 'openai', value: FAKE_VALUE });
+    try {
+      expect(await driver.secretScopes()).toContain(name);
+      // Eliminar un sandbox que no existe no la borra.
+      await driver.remove(name);
+      expect(await driver.secretScopes()).toContain(name);
+    } finally {
+      await driver.clearSecrets(name);
+    }
+    expect(await driver.secretScopes()).toEqual(before);
+    // Borrar otra vez, ya sin nada, no falla.
+    await driver.clearSecrets(name);
+  }, 60_000);
+
+  it.each([
+    ['claude', 'sonnet', 'anthropic'],
+    ['codex', 'default', 'openai'],
+  ] as const)(
+    'control negativo con %s: una credencial inventada pisa al login global y el error nombra el perfil',
+    async (engine, model, service) => {
+      const file = join(workDir, `inventada.${service}`);
+      await writeFile(file, `${FAKE_VALUE}\n`, { mode: 0o600 });
+      const target = withProfile(engine, model, 'inventado');
+      const { controlPlane, events, logs } = await run(
+        target,
+        new Map([['inventado', { [service]: { file } }]]),
+      );
+      const finished = controlPlane.finished.get(target.runId);
+      expect(finished?.status).toBe('failed');
+      // Si esto falla con el texto del motor, hay que ampliar `looksLikeAuthFailure`.
+      expect(finished?.error).toMatch(/rechazó la credencial del perfil de IA «inventado»/);
+      expect(JSON.stringify([finished, events, logs])).not.toContain(FAKE_VALUE);
+      expect(await ours()).toEqual([]);
+      expect(await ourScopes()).toEqual([]);
+    },
+    300_000,
+  );
+
+  const profilesFile = process.env.SBX_TEST_ENGINE_PROFILES;
+  const profileA = process.env.SBX_TEST_ENGINE_PROFILE_A;
+  const profileB = process.env.SBX_TEST_ENGINE_PROFILE_B;
+  const profileCodex = process.env.SBX_TEST_ENGINE_PROFILE_CODEX;
+
+  it.skipIf(profilesFile === undefined || profileA === undefined || profileB === undefined)(
+    'dos perfiles con credenciales reales distintas: cada ejecución corre con la suya y no queda nada',
+    async () => {
+      const profiles = await loadEngineProfiles(profilesFile ?? '', { forbiddenDirs: [workDir] });
+      for (const name of [profileA ?? '', profileB ?? '']) {
+        const target = withProfile('claude', 'sonnet', name);
+        const { controlPlane, events } = await run(target, profiles);
+        expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+        expect(JSON.stringify(events)).toContain(`perfil de IA: ${name} (anthropic)`);
+        // Qué cuenta respondió se comprueba fuera: en la consola de cada proveedor, por el costo.
+        console.log(`${name}: ${JSON.stringify(controlPlane.finished.get(target.runId))}`);
+      }
+      expect(await ours()).toEqual([]);
+      expect(await ourScopes()).toEqual([]);
+    },
+    600_000,
+  );
+
+  it.skipIf(profilesFile === undefined || profileCodex === undefined)(
+    'Codex corre con la credencial de openai de un perfil',
+    async () => {
+      const profiles = await loadEngineProfiles(profilesFile ?? '', { forbiddenDirs: [workDir] });
+      const target = withProfile('codex', 'default', profileCodex ?? '');
+      const { controlPlane, events } = await run(target, profiles);
+      expect(controlPlane.finished.get(target.runId)).toMatchObject({ status: 'succeeded' });
+      expect(JSON.stringify(events)).toContain(`perfil de IA: ${profileCodex ?? ''} (openai)`);
+      expect(await ours()).toEqual([]);
+      expect(await ourScopes()).toEqual([]);
+    },
+    300_000,
+  );
 });

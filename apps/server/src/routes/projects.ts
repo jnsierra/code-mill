@@ -31,6 +31,7 @@ const TRACKED = [
   'gitAuthorName',
   'gitAuthorEmail',
   'gitAccount',
+  'engineProfile',
 ] as const;
 
 function sameValue(a: unknown, b: unknown): boolean {
