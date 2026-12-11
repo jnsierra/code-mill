@@ -11,6 +11,8 @@ const URL_MCP = 'https://mcp.example.com/mcp';
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let lector: LoggedIn;
 let operador: LoggedIn;
 let projectId: string;
@@ -38,7 +40,7 @@ const mcp = (over: Record<string, unknown> = {}) => ({
 async function createAgent(extra: Record<string, unknown> = {}) {
   const response = await admin.request({
     method: 'POST',
-    url: '/api/agents',
+    url: `${ctx.projectApi}/agents`,
     payload: { ...baseAgent(), mcpServers: [mcp()], ...extra },
   });
   return response;
@@ -47,7 +49,7 @@ const idOf = (response: { json: () => unknown }) =>
   (response.json() as { agentId: string }).agentId;
 
 async function setHosts(hosts: string[]) {
-  const response = await admin.request({
+  const response = await root.request({
     method: 'PATCH',
     url: `/api/projects/${projectId}`,
     payload: { allowedNetworkHosts: hosts },
@@ -66,11 +68,12 @@ const claim = () =>
 beforeAll(async () => {
   ctx = await createTestContext();
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   lector = await ctx.loginAs('lector');
   operador = await ctx.loginAs('operador');
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
@@ -80,7 +83,7 @@ beforeAll(async () => {
   projectId = project.json<{ project: { id: string } }>().project.id;
   const secret = await admin.request({
     method: 'POST',
-    url: '/api/secrets',
+    url: `${ctx.projectApi}/secrets`,
     payload: { name: 'figma-token', value: TOKEN },
   });
   secretId = secret.json<{ secret: { id: string } }>().secret.id;
@@ -94,7 +97,7 @@ beforeEach(async () => {
   await ctx.database.db.delete(runs);
   await ctx.database.db.delete(runners);
   await setHosts([]);
-  const created = await admin.request({
+  const created = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: 'r' },
@@ -115,20 +118,24 @@ describe('versión de agente con MCP', () => {
     const id = idOf(created);
 
     const bodies = [
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}` })).body,
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}/preview` })).body,
-      (await admin.request({ method: 'GET', url: '/api/secrets' })).body,
-      (await admin.request({ method: 'GET', url: '/api/agents' })).body,
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` })).body,
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/preview` })).body,
+      (await admin.request({ method: 'GET', url: `${ctx.projectApi}/secrets` })).body,
+      (await admin.request({ method: 'GET', url: `${ctx.projectApi}/agents` })).body,
     ];
     for (const body of bodies) expect(body).not.toContain(TOKEN);
 
-    const detail = (await lector.request({ method: 'GET', url: `/api/agents/${id}` })).json<{
+    const detail = (
+      await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` })
+    ).json<{
       current: { mcpServers: { name: string; headers: { secretId: string }[] }[] };
     }>();
     expect(detail.current.mcpServers[0]?.headers[0]?.secretId).toBe(secretId);
 
     const preview = agentPreviewResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}/preview` })).json(),
+      (
+        await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/preview` })
+      ).json(),
     );
     expect(preview.mcpServers).toEqual([
       {
@@ -170,18 +177,18 @@ describe('versión de agente con MCP', () => {
     const id = idOf(
       await admin.request({
         method: 'POST',
-        url: '/api/agents',
+        url: `${ctx.projectApi}/agents`,
         payload: { ...created, mcpServers: [mcp()] },
       }),
     );
     const payload = { ...created, mcpServers: [mcp()] };
-    const url = `/api/agents/${id}/versions`;
+    const url = `${ctx.projectApi}/agents/${id}/versions`;
 
     expect((await operador.request({ method: 'POST', url, payload })).statusCode).toBe(403);
     expect((await admin.request({ method: 'POST', url, payload })).statusCode).toBe(409);
 
     const current = async () =>
-      (await admin.request({ method: 'GET', url: `/api/agents/${id}` })).json<{
+      (await admin.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` })).json<{
         current: { version: number; mcpServers: { name: string }[] };
       }>().current;
 
@@ -193,7 +200,7 @@ describe('versión de agente con MCP', () => {
     expect(await current()).toMatchObject({ version: 2, mcpServers: [] });
     const restored = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/restore`,
+      url: `${ctx.projectApi}/agents/${id}/restore`,
       payload: { version: 1 },
     });
     expect(restored.statusCode).toBe(201);
@@ -229,7 +236,7 @@ describe('servidor MCP de tipo Atlassian', () => {
 
     const preview = await admin.request({
       method: 'GET',
-      url: `/api/agents/${idOf(ok)}/preview`,
+      url: `${ctx.projectApi}/agents/${idOf(ok)}/preview`,
     });
     const parsed = agentPreviewResponseSchema.parse(preview.json());
     expect(parsed.mcpServers[0]).toMatchObject({ name: 'jira', kind: 'atlassian' });
@@ -247,11 +254,11 @@ describe('servidor MCP de tipo Atlassian', () => {
     const id = idOf(
       await admin.request({
         method: 'POST',
-        url: '/api/agents',
+        url: `${ctx.projectApi}/agents`,
         payload: { ...created, mcpServers: [jira({ kind: 'generic' })] },
       }),
     );
-    const url = `/api/agents/${id}/versions`;
+    const url = `${ctx.projectApi}/agents/${id}/versions`;
     const asAtlassian = { ...created, mcpServers: [jira()] };
     expect((await admin.request({ method: 'POST', url, payload: asAtlassian })).statusCode).toBe(
       201,
@@ -264,7 +271,9 @@ describe('servidor MCP de tipo Atlassian', () => {
   it('una versión guardada antes de existir kind se lee como generic: 409 al repetirla y se restaura', async () => {
     const created = baseAgent();
     const payload = { ...created, mcpServers: [mcp()] };
-    const id = idOf(await admin.request({ method: 'POST', url: '/api/agents', payload }));
+    const id = idOf(
+      await admin.request({ method: 'POST', url: `${ctx.projectApi}/agents`, payload }),
+    );
     // Como si la versión viniera de antes del campo: sin `kind` dentro del jsonb.
     await ctx.database.db.execute(
       sql`update agent_versions set mcp_servers = (
@@ -272,7 +281,7 @@ describe('servidor MCP de tipo Atlassian', () => {
             from jsonb_array_elements(mcp_servers) elem
           ) where agent_id = ${id}`,
     );
-    const url = `/api/agents/${id}/versions`;
+    const url = `${ctx.projectApi}/agents/${id}/versions`;
     expect((await admin.request({ method: 'POST', url, payload })).statusCode).toBe(409);
 
     expect(
@@ -281,11 +290,11 @@ describe('servidor MCP de tipo Atlassian', () => {
     ).toBe(201);
     const restored = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/restore`,
+      url: `${ctx.projectApi}/agents/${id}/restore`,
       payload: { version: 1 },
     });
     expect(restored.statusCode).toBe(201);
-    const detail = await admin.request({ method: 'GET', url: `/api/agents/${id}` });
+    const detail = await admin.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` });
     expect(
       detail.json<{ current: { mcpServers: { name: string }[] } }>().current.mcpServers[0]?.name,
     ).toBe('figma');
@@ -296,8 +305,8 @@ describe('ejecuciones con MCP', () => {
   async function launch(agentId: string) {
     return operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId, instruction: 'Haz algo', origin: 'panel' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, instruction: 'Haz algo', origin: 'panel' },
     });
   }
 
@@ -327,8 +336,11 @@ describe('ejecuciones con MCP', () => {
       },
     ]);
 
-    const detail = await lector.request({ method: 'GET', url: `/api/runs/${run}` });
-    const events = await lector.request({ method: 'GET', url: `/api/runs/${run}/events` });
+    const detail = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs/${run}` });
+    const events = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${run}/events`,
+    });
     expect(detail.body).not.toContain(TOKEN);
     expect(events.body).not.toContain(TOKEN);
     const stored = await ctx.database.db.select().from(runEvents).where(eq(runEvents.runId, run));
@@ -340,7 +352,7 @@ describe('ejecuciones con MCP', () => {
     const bad = 'primera-linea\nsegunda-linea';
     const secret = await admin.request({
       method: 'POST',
-      url: '/api/secrets',
+      url: `${ctx.projectApi}/secrets`,
       payload: { name: 'con-salto', value: bad },
     });
     const badId = secret.json<{ secret: { id: string } }>().secret.id;
@@ -350,8 +362,8 @@ describe('ejecuciones con MCP', () => {
     const run = (
       await operador.request({
         method: 'POST',
-        url: '/api/runs',
-        payload: { agentId: id, projectId, instruction: 'x', origin: 'panel' },
+        url: `${ctx.projectApi}/runs`,
+        payload: { agentId: id, instruction: 'x', origin: 'panel' },
       })
     ).json<{ run: { id: string } }>().run.id;
 
@@ -385,12 +397,15 @@ describe('ejecuciones con MCP', () => {
 describe('secretos usados por MCP', () => {
   it('aparece en usedBy y no se borra mientras la versión vigente lo use', async () => {
     const id = idOf(await createAgent());
-    const list = (await admin.request({ method: 'GET', url: '/api/secrets' })).json<{
+    const list = (await admin.request({ method: 'GET', url: `${ctx.projectApi}/secrets` })).json<{
       secrets: { id: string; usedBy: { agentId: string }[] }[];
     }>();
     expect(list.secrets.find((s) => s.id === secretId)?.usedBy.map((u) => u.agentId)).toContain(id);
 
-    const blocked = await admin.request({ method: 'DELETE', url: `/api/secrets/${secretId}` });
+    const blocked = await admin.request({
+      method: 'DELETE',
+      url: `${ctx.projectApi}/secrets/${secretId}`,
+    });
     expect(blocked.statusCode).toBe(409);
   });
 
@@ -398,7 +413,7 @@ describe('secretos usados por MCP', () => {
     await setHosts(['mcp.example.com']);
     const extra = await admin.request({
       method: 'POST',
-      url: '/api/secrets',
+      url: `${ctx.projectApi}/secrets`,
       payload: { name: 'otro', value: 'otro-valor' },
     });
     const otherId = extra.json<{ secret: { id: string } }>().secret.id;
@@ -409,20 +424,21 @@ describe('secretos usados por MCP', () => {
     const run = (
       await operador.request({
         method: 'POST',
-        url: '/api/runs',
-        payload: { agentId: id, projectId, instruction: 'x', origin: 'panel' },
+        url: `${ctx.projectApi}/runs`,
+        payload: { agentId: id, instruction: 'x', origin: 'panel' },
       })
     ).json<{ run: { id: string } }>().run.id;
 
     // Se quita de la versión vigente (nueva versión sin MCP) y se borra el secreto.
     const newer = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: { ...baseAgent(), mcpServers: [] },
     });
     expect(newer.statusCode).toBe(201);
     expect(
-      (await admin.request({ method: 'DELETE', url: `/api/secrets/${otherId}` })).statusCode,
+      (await admin.request({ method: 'DELETE', url: `${ctx.projectApi}/secrets/${otherId}` }))
+        .statusCode,
     ).toBe(204);
 
     const claimed = await claim();
@@ -435,8 +451,8 @@ describe('secretos usados por MCP', () => {
     const plain = idOf(await createAgent({ mcpServers: [] }));
     await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId: plain, projectId, instruction: 'y', origin: 'panel' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId: plain, instruction: 'y', origin: 'panel' },
     });
     expect((await claim()).json<{ job: unknown }>().job).not.toBeNull();
   });

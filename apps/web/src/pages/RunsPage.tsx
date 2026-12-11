@@ -17,7 +17,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router';
-import { apiRequest, errorMessage } from '../api.js';
+import { apiPath, apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import { Icon, type IconName } from '../icons.js';
 import { formatBytes, formatDate } from '../lib/files.js';
@@ -32,7 +32,7 @@ import {
   runDuration,
 } from '../lib/runs.js';
 import { Empty, Loading } from '../Loading.js';
-import { useCanOperate } from '../session.js';
+import { useCanOperate, usePanelAccess } from '../session.js';
 import { StatusBadge } from '../StatusBadge.js';
 import { FLOW_RUNS_KEY, FlowRunDetailRoute, FlowRunList } from './FlowRunsPage.js';
 import { Message } from './Message.js';
@@ -336,7 +336,12 @@ function NewRun() {
   const client = useQueryClient();
   const { agents, projects } = useAgentsAndProjects();
   const activeAgents = agents.filter((agent) => agent.active);
-  const activeProjects = projects.filter((project) => project.active);
+  // El proyecto lo pone la ruta de la API, y el panel trabaja con uno solo (ver `apiPath`): se
+  // ofrece solo ese, para que lo que se lanza caiga donde dice el formulario.
+  const current = usePanelAccess().project;
+  const activeProjects = projects.filter(
+    (project) => project.active && (current === null || project.id === current.id),
+  );
   const [agentId, setAgentId] = useState('');
   const [projectId, setProjectId] = useState('');
   const [instruction, setInstruction] = useState('');
@@ -696,7 +701,7 @@ function RunDetail({ id }: { id: string }) {
                 </div>
                 <a
                   className="button icon-button"
-                  href={`/api/runs/${run.id}/artifacts/${artifact.id}`}
+                  href={apiPath(`/api/runs/${run.id}/artifacts/${artifact.id}`)}
                   download={artifact.name}
                   aria-label={`Descargar ${artifact.name}`}
                   title={`Descargar ${artifact.name}`}

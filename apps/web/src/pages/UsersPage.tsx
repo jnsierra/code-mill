@@ -1,12 +1,10 @@
 import {
   PASSWORD_MIN_LENGTH,
-  USER_ROLES,
   userListResponseSchema,
   userResponseSchema,
   type CreateUserRequest,
   type UpdateUserRequest,
   type User,
-  type UserRole,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
@@ -26,7 +24,9 @@ export function UsersPage() {
     <section>
       <h1>Usuarios</h1>
       <p className="muted">
-        Quién puede entrar al panel y con qué rol. Cada cambio queda en el registro de auditoría.
+        Quién puede entrar al panel. Un superadmin crea proyectos y usuarios y entra como admin a
+        todos los proyectos; los demás ven solo los proyectos de los que son miembros, con el rol
+        que tengan en cada uno. Cada cambio queda en el registro de auditoría.
       </p>
 
       <CreateUserForm />
@@ -65,7 +65,7 @@ function UsersTable({ users }: { users: User[] }) {
             <tr>
               <th>Correo</th>
               <th>Nombre</th>
-              <th>Rol</th>
+              <th>Superadmin</th>
               <th>Estado</th>
               <th aria-label="Acciones" />
             </tr>
@@ -79,23 +79,18 @@ function UsersTable({ users }: { users: User[] }) {
                 </td>
                 <td>{user.name}</td>
                 <td>
-                  <select
-                    aria-label={`Rol de ${user.email}`}
-                    value={user.role}
+                  <input
+                    type="checkbox"
+                    aria-label={`Superadmin: ${user.email}`}
+                    checked={user.isSuperadmin}
                     disabled={busyId === user.id}
                     onChange={(event) => {
                       update.mutate({
                         id: user.id,
-                        change: { role: event.target.value as UserRole },
+                        change: { isSuperadmin: event.target.checked },
                       });
                     }}
-                  >
-                    {USER_ROLES.map((role) => (
-                      <option key={role} value={role}>
-                        {role}
-                      </option>
-                    ))}
-                  </select>
+                  />
                 </td>
                 <td>
                   <span className={`badge ${user.active ? 'ok' : 'off'}`}>
@@ -129,7 +124,7 @@ function UsersTable({ users }: { users: User[] }) {
   );
 }
 
-const EMPTY_FORM: CreateUserRequest = { email: '', name: '', password: '', role: 'lector' };
+const EMPTY_FORM: CreateUserRequest = { email: '', name: '', password: '', isSuperadmin: false };
 
 function CreateUserForm() {
   const client = useQueryClient();
@@ -148,7 +143,7 @@ function CreateUserForm() {
     create.mutate(form);
   }
 
-  const set = (field: keyof CreateUserRequest) => (value: string) => {
+  const set = (field: 'email' | 'name' | 'password') => (value: string) => {
     setForm((current) => ({ ...current, [field]: value }));
   };
 
@@ -193,19 +188,14 @@ function CreateUserForm() {
         <small className="muted">Mínimo {PASSWORD_MIN_LENGTH} caracteres.</small>
       </label>
       <label>
-        Rol
-        <select
-          value={form.role}
+        <input
+          type="checkbox"
+          checked={form.isSuperadmin === true}
           onChange={(event) => {
-            set('role')(event.target.value);
+            setForm((current) => ({ ...current, isSuperadmin: event.target.checked }));
           }}
-        >
-          {USER_ROLES.map((role) => (
-            <option key={role} value={role}>
-              {role}
-            </option>
-          ))}
-        </select>
+        />{' '}
+        Superadmin
       </label>
       <button type="submit" className="button primary" disabled={create.isPending}>
         {create.isPending ? 'Creando…' : 'Crear usuario'}

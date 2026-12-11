@@ -255,7 +255,7 @@ async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<Flow
 
     const version = await latestFlowVersion(tx, flow.id);
     if (!version) throw new Error(`el flujo ${flow.id} no tiene versiones`);
-    const checked = await checkFlowDefinition(tx, version.definition);
+    const checked = await checkFlowDefinition(tx, flow.projectId, version.definition);
     const problems =
       checked.definition === null
         ? checked.problems
@@ -274,7 +274,12 @@ async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<Flow
     for (const step of definition.steps) {
       if (step.type !== 'agent' && step.type !== 'review') continue;
       if (Object.hasOwn(resolved.agents, step.config.agent)) continue;
-      const [stepAgent] = await tx.select().from(agents).where(eq(agents.name, step.config.agent));
+      // Los pasos citan agentes por nombre, y un nombre se repite entre proyectos: se resuelven
+      // en el proyecto del flujo, el mismo contra el que se acaba de validar la definición.
+      const [stepAgent] = await tx
+        .select()
+        .from(agents)
+        .where(and(eq(agents.projectId, flow.projectId), eq(agents.name, step.config.agent)));
       const agentVersion = stepAgent ? await latestAgentVersion(tx, stepAgent.id) : undefined;
       if (!stepAgent || !agentVersion) {
         throw new Error(`el agente ${step.config.agent} pasó la validación y no existe`);
@@ -330,6 +335,7 @@ async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<Flow
     await addEvent(tx, id, 'status', { status: flowRun.status });
     await recordAudit(tx, {
       actorUserId: input.requestedByUserId,
+      projectId: flowRun.projectId,
       action: 'flow_run.create',
       entityType: 'flow_run',
       entityId: id,
@@ -384,6 +390,7 @@ export async function requestFlowCancel(
       });
       await recordAudit(tx, {
         actorUserId,
+        projectId: flowRun.projectId,
         action: 'flow_run.cancel',
         entityType: 'flow_run',
         entityId: flowRun.id,

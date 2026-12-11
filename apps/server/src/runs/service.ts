@@ -326,6 +326,7 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
     await appendEvents(tx, run.id, [{ type: 'status', payload: { status: 'queued' } }]);
     await recordAudit(tx, {
       actorUserId: input.requestedByUserId,
+      projectId: run.projectId,
       action: 'run.create',
       entityType: 'run',
       entityId: run.id,
@@ -392,6 +393,7 @@ export async function createRecordingRun(db: Transactional, input: NewRecordingR
     await appendEvents(tx, run.id, [{ type: 'status', payload: { status: 'queued' } }]);
     await recordAudit(tx, {
       actorUserId: input.requestedByUserId,
+      projectId: run.projectId,
       action: 'run.create',
       entityType: 'run',
       entityId: run.id,
@@ -424,6 +426,7 @@ export async function requestCancel(
       await transition(tx, run, run.status === 'queued' ? 'cancelled' : 'cancelling', {}, reason);
       await recordAudit(tx, {
         actorUserId,
+        projectId: run.projectId,
         action: 'run.cancel',
         entityType: 'run',
         entityId: run.id,

@@ -6,9 +6,10 @@ import {
   updateProjectRequestSchema,
   type Project,
   type ProjectDetailResponse,
+  type User,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
@@ -40,7 +41,11 @@ function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
-/** Proyectos: cualquier sesión los consulta; solo `admin` los cambia. */
+/**
+ * Proyectos: rutas globales. Cada persona ve solo los suyos (un superadmin, todos) y solo un
+ * `superadmin` los crea, edita o desactiva, y cambia sus canales y usuarios de Slack. Los datos
+ * de un proyecto (agentes, skills, ejecuciones…) no están aquí: van bajo `/api/p/:projectId`.
+ */
 export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
   async function loadDetail(id: string): Promise<ProjectDetailResponse> {
     const [project] = await db.select().from(projects).where(eq(projects.id, id));
@@ -60,7 +65,16 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
     return { project, slackChannels, slackUsers };
   }
 
-  app.get('/api/projects', { config: { access: 'lector' } }, async () => {
+  /** Proyectos que puede ver quien llama: los de su membresía, o todos si es superadmin. */
+  function visibleTo(user: User): SQL | undefined {
+    if (user.isSuperadmin) return undefined;
+    // SQL con alias propio: una subconsulta correlacionada no debe depender de cómo califica
+    // Drizzle las columnas (ver routes/skills.ts).
+    return sql`exists (select 1 from project_members pm
+      where pm.project_id = "projects"."id" and pm.user_id = ${user.id})`;
+  }
+
+  app.get('/api/projects', { config: { access: 'lector' } }, async (request) => {
     const rows = await db
       .select({
         project: projects,
@@ -68,17 +82,25 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         slackUserCount: sql<number>`(select count(*)::int from project_slack_users u where u.project_id = "projects"."id")`,
       })
       .from(projects)
+      .where(visibleTo(requireAuth(request).user))
       .orderBy(asc(projects.name));
     return {
       projects: rows.map(({ project, ...counts }) => ({ ...project, ...counts })),
     };
   });
 
-  app.get('/api/projects/:id', { config: { access: 'lector' } }, (request) =>
-    loadDetail(idParamsSchema.parse(request.params).id),
-  );
+  app.get('/api/projects/:id', { config: { access: 'lector' } }, async (request) => {
+    const { id } = idParamsSchema.parse(request.params);
+    // Quien no es miembro recibe el mismo 404 que con un proyecto que no existe.
+    const [visible] = await db
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(eq(projects.id, id), visibleTo(requireAuth(request).user)));
+    if (!visible) throw new HttpError(404, 'not_found', 'El proyecto no existe');
+    return loadDetail(id);
+  });
 
-  app.post('/api/projects', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post('/api/projects', { config: { access: 'superadmin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const body = createProjectRequestSchema.parse(request.body);
 
@@ -89,6 +111,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         if (!row) throw new Error('no se pudo crear el proyecto');
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId: row.id,
           action: 'project.create',
           entityType: 'project',
           entityId: row.id,
@@ -105,7 +128,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
     return reply.code(201).send({ project });
   });
 
-  app.patch('/api/projects/:id', { config: { access: 'admin' } }, async (request) => {
+  app.patch('/api/projects/:id', { config: { access: 'superadmin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const body = updateProjectRequestSchema.parse(request.body);
@@ -140,6 +163,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         if (Object.keys(changes).length > 0) {
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId: id,
             action: 'project.update',
             entityType: 'project',
             entityId: id,
@@ -149,6 +173,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         if (activeChanges) {
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId: id,
             action: body.active === true ? 'project.activate' : 'project.deactivate',
             entityType: 'project',
             entityId: id,
@@ -169,7 +194,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
 
   app.post(
     '/api/projects/:id/slack-channels',
-    { config: { access: 'admin' } },
+    { config: { access: 'superadmin' } },
     async (request, reply) => {
       const actor = requireAuth(request).user;
       const { id } = idParamsSchema.parse(request.params);
@@ -186,6 +211,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
           });
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId: id,
             action: 'project.slack_channel_add',
             entityType: 'project',
             entityId: id,
@@ -208,7 +234,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
 
   app.delete(
     '/api/projects/:id/slack-channels/:childId',
-    { config: { access: 'admin' } },
+    { config: { access: 'superadmin' } },
     async (request) => {
       const actor = requireAuth(request).user;
       const { id, childId } = childParamsSchema.parse(request.params);
@@ -221,6 +247,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         if (!removed) throw new HttpError(404, 'not_found', 'Ese canal no está en el proyecto');
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId: id,
           action: 'project.slack_channel_remove',
           entityType: 'project',
           entityId: id,
@@ -235,7 +262,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
 
   app.post(
     '/api/projects/:id/slack-users',
-    { config: { access: 'admin' } },
+    { config: { access: 'superadmin' } },
     async (request, reply) => {
       const actor = requireAuth(request).user;
       const { id } = idParamsSchema.parse(request.params);
@@ -252,6 +279,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
           });
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId: id,
             action: 'project.slack_user_add',
             entityType: 'project',
             entityId: id,
@@ -270,7 +298,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
 
   app.delete(
     '/api/projects/:id/slack-users/:childId',
-    { config: { access: 'admin' } },
+    { config: { access: 'superadmin' } },
     async (request) => {
       const actor = requireAuth(request).user;
       const { id, childId } = childParamsSchema.parse(request.params);
@@ -283,6 +311,7 @@ export function registerProjectRoutes(app: FastifyInstance, db: Db): void {
         if (!removed) throw new HttpError(404, 'not_found', 'Ese usuario no está en el proyecto');
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId: id,
           action: 'project.slack_user_remove',
           entityType: 'project',
           entityId: id,

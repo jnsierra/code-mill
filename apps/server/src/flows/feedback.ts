@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import {
+  PROJECT_API_PREFIX,
   FLOW_ANALYST_AGENT_NAME,
   FLOW_FEEDBACK_LIMITS,
   FLOW_FEEDBACK_MATERIAL_FOLDER,
@@ -30,7 +31,8 @@ import { schema, type Db } from '@code-mill/db';
 import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../audit.js';
-import { requireAuth } from '../auth/access-control.js';
+import { requireAuth, requireProject } from '../auth/access-control.js';
+import { inProject } from '../projects/scope.js';
 import { HttpError } from '../http-error.js';
 import { idParamsSchema } from '../routes/params.js';
 import { contentTypeFor } from '../routes/runner-protocol.js';
@@ -429,17 +431,18 @@ export function registerFlowRunFeedbackRoutes(
   // Pedir el informe: una ejecución normal del agente analista, de solo lectura, con el material
   // de la corrida como archivos de entrada.
   app.post(
-    '/api/flow-runs/:id/feedback',
+    `${PROJECT_API_PREFIX}/flow-runs/:id/feedback`,
     { config: { access: 'operador' } },
     async (request, reply) => {
       const actor = requireAuth(request).user;
       const { id } = idParamsSchema.parse(request.params);
       const body = createFlowRunFeedbackRequestSchema.parse(request.body);
+      const projectId = requireProject(request).id;
 
       const [flowRun] = await db
-        .select({ status: flowRuns.status, projectId: flowRuns.projectId })
+        .select({ status: flowRuns.status })
         .from(flowRuns)
-        .where(eq(flowRuns.id, id));
+        .where(inProject(flowRuns, projectId, eq(flowRuns.id, id)));
       if (!flowRun) throw new HttpError(404, 'not_found', 'La ejecución del flujo no existe');
       if (!isTerminalFlowRunStatus(flowRun.status)) {
         throw new HttpError(409, 'conflict', 'La ejecución del flujo todavía no terminó');
@@ -447,12 +450,12 @@ export function registerFlowRunFeedbackRoutes(
       const [analyst] = await db
         .select()
         .from(agents)
-        .where(eq(agents.name, FLOW_ANALYST_AGENT_NAME));
+        .where(inProject(agents, projectId, eq(agents.name, FLOW_ANALYST_AGENT_NAME)));
       if (!analyst?.active) {
         throw new HttpError(
           409,
           'conflict',
-          `Falta el agente "${FLOW_ANALYST_AGENT_NAME}" o está inactivo: créalo o actívalo en Agentes`,
+          `Falta el agente "${FLOW_ANALYST_AGENT_NAME}" en este proyecto o está inactivo: créalo o actívalo en Agentes`,
         );
       }
 
@@ -492,7 +495,7 @@ export function registerFlowRunFeedbackRoutes(
           }
           const run = await createRun(tx, {
             agentId: analyst.id,
-            projectId: flowRun.projectId,
+            projectId,
             instruction,
             origin: 'panel',
             requestedByUserId: actor.id,
@@ -548,6 +551,7 @@ export function registerFlowRunFeedbackRoutes(
           if (!row) throw new Error('no se pudo guardar el feedback');
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId,
             action: 'flow_run_feedback.create',
             entityType: 'flow_run_feedback',
             entityId: row.id,
@@ -566,11 +570,21 @@ export function registerFlowRunFeedbackRoutes(
     },
   );
 
-  app.get('/api/flow-runs/:id/feedback', { config: { access: 'lector' } }, async (request) => {
-    const { id } = idParamsSchema.parse(request.params);
-    const rows = await selectViews()
-      .where(eq(flowRunFeedback.flowRunId, id))
-      .orderBy(asc(flowRunFeedback.createdAt), asc(flowRunFeedback.id));
-    return { feedback: await Promise.all(rows.map(buildView)) };
-  });
+  app.get(
+    `${PROJECT_API_PREFIX}/flow-runs/:id/feedback`,
+    { config: { access: 'lector' } },
+    async (request) => {
+      const { id } = idParamsSchema.parse(request.params);
+      // La corrida tiene que ser del proyecto; la de otro, como si no existiera.
+      const [flowRun] = await db
+        .select({ id: flowRuns.id })
+        .from(flowRuns)
+        .where(inProject(flowRuns, requireProject(request).id, eq(flowRuns.id, id)));
+      if (!flowRun) throw new HttpError(404, 'not_found', 'La ejecución del flujo no existe');
+      const rows = await selectViews()
+        .where(eq(flowRunFeedback.flowRunId, id))
+        .orderBy(asc(flowRunFeedback.createdAt), asc(flowRunFeedback.id));
+      return { feedback: await Promise.all(rows.map(buildView)) };
+    },
+  );
 }

@@ -27,6 +27,8 @@ const MCP_HOST = 'mcp.example.com';
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let operador: LoggedIn;
 let lector: LoggedIn;
 let projectId: string;
@@ -105,7 +107,7 @@ const definition = {
 async function finishedFlowRun(options: { push?: boolean } = {}): Promise<string> {
   const launched = await operador.request({
     method: 'POST',
-    url: '/api/flow-runs',
+    url: `${ctx.projectApi}/flow-runs`,
     payload: {
       agentId: faceAgentId,
       projectId,
@@ -169,7 +171,7 @@ async function finishedFlowRun(options: { push?: boolean } = {}): Promise<string
 function ask(flowRunId: string, by: LoggedIn = operador, payload?: object) {
   return by.request({
     method: 'POST',
-    url: `/api/flow-runs/${flowRunId}/feedback`,
+    url: `${ctx.projectApi}/flow-runs/${flowRunId}/feedback`,
     payload: payload ?? {
       expected: 'Que el botón de pagar abra el formulario',
       delivered: 'El botón sigue sin responder',
@@ -183,7 +185,7 @@ const viewOf = (response: LightMyRequestResponse): FlowRunFeedbackView =>
 async function listOf(flowRunId: string): Promise<FlowRunFeedbackView[]> {
   const response = await lector.request({
     method: 'GET',
-    url: `/api/flow-runs/${flowRunId}/feedback`,
+    url: `${ctx.projectApi}/flow-runs/${flowRunId}/feedback`,
   });
   expect(response.statusCode, response.body).toBe(200);
   return flowRunFeedbackListResponseSchema.parse(response.json()).feedback;
@@ -213,12 +215,13 @@ const storedFiles = async () =>
 beforeAll(async () => {
   ctx = await createTestContext();
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
@@ -226,12 +229,12 @@ beforeAll(async () => {
       allowedNetworkHosts: [MCP_HOST],
     },
   });
-  expect(project.statusCode, project.body).toBe(201);
+  expect(project.statusCode, project.body).toBe(200);
   projectId = project.json<{ project: { id: string } }>().project.id;
 
   const secret = await admin.request({
     method: 'POST',
-    url: '/api/secrets',
+    url: `${ctx.projectApi}/secrets`,
     payload: { name: 'TOKEN_MCP', value: SECRET_VALUE },
   });
   expect(secret.statusCode, secret.body).toBe(201);
@@ -239,7 +242,7 @@ beforeAll(async () => {
 
   const skill = await admin.request({
     method: 'POST',
-    url: '/api/skills',
+    url: `${ctx.projectApi}/skills`,
     payload: {
       skillMd:
         '---\nname: clasificar\ndescription: Clasifica pedidos\n---\nSkill en su versión uno.\n',
@@ -260,7 +263,11 @@ beforeAll(async () => {
     ...extra,
   });
   const created = async (payload: object) => {
-    const response = await admin.request({ method: 'POST', url: '/api/agents', payload });
+    const response = await admin.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/agents`,
+      payload,
+    });
     expect(response.statusCode, response.body).toBe(201);
     return response.json<{ agentId: string }>().agentId;
   };
@@ -283,13 +290,13 @@ beforeAll(async () => {
 
   const flow = await admin.request({
     method: 'POST',
-    url: '/api/flows',
+    url: `${ctx.projectApi}/flows`,
     payload: { name: 'flujo-de-prueba', definition },
   });
   expect(flow.statusCode, flow.body).toBe(201);
   const assigned = await admin.request({
     method: 'PATCH',
-    url: `/api/agents/${faceAgentId}`,
+    url: `${ctx.projectApi}/agents/${faceAgentId}`,
     payload: { flowId: flow.json<{ flow: { id: string } }>().flow.id },
   });
   expect(assigned.statusCode, assigned.body).toBe(200);
@@ -306,7 +313,7 @@ beforeEach(async () => {
   await db.delete(flowRuns);
   await db.delete(runners);
   await db.update(agents).set({ active: true }).where(eq(agents.name, FLOW_ANALYST_AGENT_NAME));
-  const runner = await admin.request({
+  const runner = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: `runner-${(counter += 1)}` },
@@ -391,7 +398,7 @@ describe('pedir el informe', () => {
     // el material, que queda como artefacto suyo con el prefijo reservado.
     const analysisDetail = await lector.request({
       method: 'GET',
-      url: `/api/runs/${view.analysisRunId}`,
+      url: `${ctx.projectApi}/runs/${view.analysisRunId}`,
     });
     const stored = analysisDetail.json<{ artifacts: { id: string; name: string }[] }>().artifacts;
     expect(stored.map((file) => file.name).sort()).toEqual(
@@ -408,7 +415,7 @@ describe('pedir el informe', () => {
     for (const file of stored) {
       const got = await lector.request({
         method: 'GET',
-        url: `/api/runs/${view.analysisRunId}/artifacts/${file.id}`,
+        url: `${ctx.projectApi}/runs/${view.analysisRunId}/artifacts/${file.id}`,
       });
       expect(got.statusCode).toBe(200);
       panel.push(got.body);
@@ -500,8 +507,8 @@ describe('pedir el informe', () => {
   it('no analiza una corrida que sigue abierta', async () => {
     const launched = await operador.request({
       method: 'POST',
-      url: '/api/flow-runs',
-      payload: { agentId: faceAgentId, projectId, instruction: 'Otro pedido', origin: 'panel' },
+      url: `${ctx.projectApi}/flow-runs`,
+      payload: { agentId: faceAgentId, instruction: 'Otro pedido', origin: 'panel' },
     });
     const { id } = flowRunResponseSchema.parse(launched.json()).flowRun;
     const response = await ask(id);
@@ -545,7 +552,7 @@ describe('pedir el informe', () => {
       .where(eq(agents.name, 'clasificador'));
     const saved = await admin.request({
       method: 'POST',
-      url: `/api/agents/${clasificador?.id ?? ''}/versions`,
+      url: `${ctx.projectApi}/agents/${clasificador?.id ?? ''}/versions`,
       payload: {
         engine: 'claude',
         model: 'sonnet',
@@ -620,8 +627,8 @@ describe('insumos de otras ejecuciones', () => {
       .where(eq(agents.name, 'arreglador'));
     const single = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId: arreglador?.id, projectId, instruction: 'Hola', origin: 'panel' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId: arreglador?.id, instruction: 'Hola', origin: 'panel' },
     });
     expect(single.statusCode, single.body).toBe(201);
     const job = await claim();

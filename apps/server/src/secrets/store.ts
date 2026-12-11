@@ -1,5 +1,5 @@
 import { schema, type Db } from '@code-mill/db';
-import { asc, eq } from 'drizzle-orm';
+import { and, asc, eq } from 'drizzle-orm';
 import { decryptSecret } from './crypto.js';
 
 const { secrets } = schema;
@@ -17,6 +17,23 @@ export async function readSecretValue(
     .select({ id: secrets.id, encryptedValue: secrets.encryptedValue })
     .from(secrets)
     .where(eq(secrets.id, secretId));
+  return row ? decryptSecret(key, row.id, row.encryptedValue) : null;
+}
+
+/**
+ * Lo mismo, pero solo si el secreto es de ese proyecto: es lo que usa una ruta de
+ * `/api/p/:projectId`, donde el id viene de quien llama. Uno de otro proyecto no existe.
+ */
+export async function readProjectSecretValue(
+  db: Pick<Db, 'select'>,
+  key: Buffer,
+  projectId: string,
+  secretId: string,
+): Promise<string | null> {
+  const [row] = await db
+    .select({ id: secrets.id, encryptedValue: secrets.encryptedValue })
+    .from(secrets)
+    .where(and(eq(secrets.projectId, projectId), eq(secrets.id, secretId)));
   return row ? decryptSecret(key, row.id, row.encryptedValue) : null;
 }
 

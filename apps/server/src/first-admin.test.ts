@@ -22,7 +22,11 @@ describe('primer administrador', () => {
 
     const users = await database.db.select().from(schema.users);
     expect(users).toHaveLength(1);
-    expect(users[0]).toMatchObject({ email: credentials.email, role: 'admin', active: true });
+    expect(users[0]).toMatchObject({
+      email: credentials.email,
+      isSuperadmin: true,
+      active: true,
+    });
     expect(users[0]?.passwordHash).toMatch(/^\$argon2id\$/);
     expect(await verifyPassword(users[0]?.passwordHash ?? '', credentials.password)).toBe(true);
 

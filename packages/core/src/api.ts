@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  auditLogEntrySchema,
   flowSchema,
   projectSchema,
   projectSlackChannelSchema,
@@ -74,13 +75,32 @@ export const loginRequestSchema = z.object({
 });
 export type LoginRequest = z.infer<typeof loginRequestSchema>;
 
+/** Un proyecto que la persona puede abrir, con su rol en él. Un superadmin es `admin` en todos. */
+export const userProjectSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  active: z.boolean(),
+  role: userRoleSchema,
+});
+export type UserProject = z.infer<typeof userProjectSchema>;
+
 /** Respuesta de iniciar sesión y de consultar la sesión vigente. */
 export const sessionResponseSchema = z.object({
   user: userSchema,
+  /** Proyectos de la persona, por nombre. */
+  projects: z.array(userProjectSchema),
   csrfToken: z.string().min(1),
   expiresAt: z.coerce.date(),
 });
 export type SessionResponse = z.infer<typeof sessionResponseSchema>;
+
+/** `GET /api/auth/me`: quién soy, si soy superadmin y qué proyectos tengo. */
+export const meResponseSchema = z.object({
+  user: userSchema,
+  isSuperadmin: z.boolean(),
+  projects: z.array(userProjectSchema),
+});
+export type MeResponse = z.infer<typeof meResponseSchema>;
 
 // ---------- Usuarios ----------
 
@@ -88,23 +108,60 @@ export const createUserRequestSchema = z.object({
   email,
   name: z.string().trim().max(120).default(''),
   password: newPassword,
-  role: userRoleSchema,
+  /** Crea proyectos y usuarios y entra como admin a todos los proyectos. */
+  isSuperadmin: z.boolean().default(false),
 });
 export type CreateUserRequest = z.input<typeof createUserRequestSchema>;
 
 export const updateUserRequestSchema = z
   .object({
-    role: userRoleSchema.optional(),
+    isSuperadmin: z.boolean().optional(),
     active: z.boolean().optional(),
   })
-  .refine((value) => value.role !== undefined || value.active !== undefined, {
-    error: 'Indica role o active',
+  .refine((value) => value.isSuperadmin !== undefined || value.active !== undefined, {
+    error: 'Indica isSuperadmin o active',
   });
 export type UpdateUserRequest = z.infer<typeof updateUserRequestSchema>;
 
 export const userResponseSchema = z.object({ user: userSchema });
 export const userListResponseSchema = z.object({ users: z.array(userSchema) });
 export type UserListResponse = z.infer<typeof userListResponseSchema>;
+
+// ---------- Miembros de un proyecto ----------
+
+/** Una persona con acceso a un proyecto. Sin `password_hash` ni nada de su sesión. */
+export const projectMemberViewSchema = z.object({
+  userId: z.uuid(),
+  email: z.string(),
+  name: z.string(),
+  active: z.boolean(),
+  role: userRoleSchema,
+  createdAt: z.coerce.date(),
+});
+export type ProjectMemberView = z.infer<typeof projectMemberViewSchema>;
+
+export const projectMemberListResponseSchema = z.object({
+  members: z.array(projectMemberViewSchema),
+});
+export type ProjectMemberListResponse = z.infer<typeof projectMemberListResponseSchema>;
+
+export const projectMemberResponseSchema = z.object({ member: projectMemberViewSchema });
+
+export const putProjectMemberRequestSchema = z.object({ role: userRoleSchema });
+export type PutProjectMemberRequest = z.infer<typeof putProjectMemberRequestSchema>;
+
+// ---------- Auditoría de un proyecto ----------
+
+export const AUDIT_PAGE_SIZE = 100;
+
+export const auditListQuerySchema = z.object({
+  /** Solo entradas anteriores a este id (la lista va de la más nueva a la más vieja). */
+  before: z.coerce.number().int().positive().optional(),
+  limit: z.coerce.number().int().min(1).max(AUDIT_PAGE_SIZE).default(AUDIT_PAGE_SIZE),
+});
+
+export const auditListResponseSchema = z.object({ entries: z.array(auditLogEntrySchema) });
+export type AuditListResponse = z.infer<typeof auditListResponseSchema>;
 
 // ---------- Proyectos ----------
 

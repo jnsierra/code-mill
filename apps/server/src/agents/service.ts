@@ -17,6 +17,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import type { z } from 'zod';
 import type { agentVersionInputSchema } from '@code-mill/core';
 import { HttpError } from '../http-error.js';
+import { inProject } from '../projects/scope.js';
 import type { DbOrTx } from '../skills/service.js';
 
 const {
@@ -38,8 +39,15 @@ export type AgentVersionData = z.output<typeof agentVersionInputSchema>;
 const botSecret = alias(secrets, 'bot_secret');
 const appSecret = alias(secrets, 'app_secret');
 
-/** Identidad del agente con sus secretos de Slack como referencia (id y nombre). */
-export async function loadAgentInfo(db: DbOrTx, agentId: string): Promise<AgentInfo | null> {
+/**
+ * Identidad de un agente del proyecto con sus secretos de Slack como referencia (id y nombre).
+ * `null` si no existe o es de otro proyecto.
+ */
+export async function loadAgentInfo(
+  db: DbOrTx,
+  projectId: string,
+  agentId: string,
+): Promise<AgentInfo | null> {
   const [row] = await db
     .select({
       agent: agents,
@@ -52,7 +60,7 @@ export async function loadAgentInfo(db: DbOrTx, agentId: string): Promise<AgentI
     .leftJoin(botSecret, eq(botSecret.id, agents.slackBotTokenSecretId))
     .leftJoin(appSecret, eq(appSecret.id, agents.slackAppTokenSecretId))
     .leftJoin(flows, eq(flows.id, agents.flowId))
-    .where(eq(agents.id, agentId));
+    .where(inProject(agents, projectId, eq(agents.id, agentId)));
   if (!row) return null;
   const { agent } = row;
   return {
@@ -75,6 +83,20 @@ export async function loadAgentInfo(db: DbOrTx, agentId: string): Promise<AgentI
     createdAt: agent.createdAt,
     updatedAt: agent.updatedAt,
   };
+}
+
+/** Falla con 404 si el agente no existe en el proyecto. Las versiones se leen después de esto. */
+export async function requireAgentInProject(
+  db: DbOrTx,
+  projectId: string,
+  agentId: string,
+): Promise<typeof agents.$inferSelect> {
+  const [row] = await db
+    .select()
+    .from(agents)
+    .where(inProject(agents, projectId, eq(agents.id, agentId)));
+  if (!row) throw new HttpError(404, 'not_found', 'El agente no existe');
+  return row;
 }
 
 export async function latestAgentVersion(
@@ -187,14 +209,22 @@ export function sameAgentVersion(current: AgentVersionContent, next: AgentVersio
   );
 }
 
-/** Falla con 400 si alguno de los secretos referenciados no existe. */
-async function assertSecretsExist(tx: DbOrTx, ids: readonly string[]): Promise<void> {
+/**
+ * Falla con 400 si alguno de los secretos referenciados no existe **en el proyecto del agente**.
+ * Es lo único que impide que el valor de un secreto de otro proyecto llegue al sandbox: al
+ * reclamar, el secreto se resuelve solo por su id.
+ */
+async function assertSecretsExist(
+  tx: DbOrTx,
+  projectId: string,
+  ids: readonly string[],
+): Promise<void> {
   const wanted = [...new Set(ids)];
   if (wanted.length === 0) return;
   const found = await tx
     .select({ id: secrets.id })
     .from(secrets)
-    .where(inArray(secrets.id, wanted));
+    .where(inProject(secrets, projectId, inArray(secrets.id, wanted)));
   if (found.length !== wanted.length) {
     throw new HttpError(
       400,
@@ -205,12 +235,13 @@ async function assertSecretsExist(tx: DbOrTx, ids: readonly string[]): Promise<v
 }
 
 /**
- * Agentes que usan cada secreto en los encabezados de un servidor MCP o en una API externa de su
+ * Agentes del proyecto que usan cada secreto en los encabezados de un servidor MCP o en una API externa de su
  * versión vigente. Una versión vieja que lo conserve no lo retiene: si una ejecución de esa
  * versión llega a reclamarse sin el secreto, falla con un mensaje claro.
  */
 export async function versionSecretUsage(
   db: DbOrTx,
+  projectId: string,
 ): Promise<{ secretId: string; agentId: string; agentName: string }[]> {
   const rows = await db
     .select({
@@ -222,7 +253,8 @@ export async function versionSecretUsage(
     .from(agentVersions)
     .innerJoin(agents, eq(agents.id, agentVersions.agentId))
     .where(
-      sql`(jsonb_array_length(${agentVersions.mcpServers}) > 0
+      sql`${agents.projectId} = ${projectId}
+        and (jsonb_array_length(${agentVersions.mcpServers}) > 0
           or jsonb_array_length(${agentVersions.externalApis}) > 0)
         and "agent_versions"."version" = (
           select max(v.version) from agent_versions v where v.agent_id = "agent_versions"."agent_id")`,
@@ -247,6 +279,7 @@ export async function versionSecretUsage(
 /** Inserta una versión de agente con sus skills. El número lo decide quien llama, con el agente bloqueado. */
 export async function insertAgentVersion(
   tx: DbOrTx,
+  projectId: string,
   agentId: string,
   version: number,
   data: AgentVersionData,
@@ -254,7 +287,7 @@ export async function insertAgentVersion(
 ): Promise<void> {
   const engineProblem = mcpEngineProblem(data.engine, data.mcpServers);
   if (engineProblem !== null) throw new HttpError(400, 'invalid_request', engineProblem);
-  await assertSecretsExist(tx, [
+  await assertSecretsExist(tx, projectId, [
     ...data.mcpServers.flatMap((server) => server.headers.map((header) => header.secretId)),
     ...data.externalApis.map((api) => api.secretId),
   ]);
@@ -280,7 +313,7 @@ export async function insertAgentVersion(
     const [exists] = await tx
       .select({ name: skills.name })
       .from(skills)
-      .where(eq(skills.id, skill.skillId));
+      .where(inProject(skills, projectId, eq(skills.id, skill.skillId)));
     if (!exists)
       throw new HttpError(400, 'invalid_request', 'Una de las skills asignadas no existe');
     if (skill.version === null) {
@@ -395,8 +428,12 @@ export async function skillFilePaths(db: DbOrTx, skillVersionId: string): Promis
 }
 
 /** Bloquea la fila del agente para que dos guardados no calculen el mismo número de versión. */
-export async function lockAgent(tx: DbOrTx, agentId: string) {
-  const [row] = await tx.select().from(agents).where(eq(agents.id, agentId)).for('update');
+export async function lockAgent(tx: DbOrTx, projectId: string, agentId: string) {
+  const [row] = await tx
+    .select()
+    .from(agents)
+    .where(inProject(agents, projectId, eq(agents.id, agentId)))
+    .for('update');
   if (!row) throw new HttpError(404, 'not_found', 'El agente no existe');
   return row;
 }

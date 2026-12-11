@@ -167,6 +167,8 @@ const quiet = { info: () => undefined, warn: () => undefined, error: () => undef
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let lector: LoggedIn;
 let agentId: string;
 let otherAgentId: string;
@@ -190,7 +192,7 @@ const handler = (overrides: Partial<SlackHandlerContext> = {}): SlackHandlerCont
 async function createAgent(name: string): Promise<string> {
   const response = await admin.request({
     method: 'POST',
-    url: '/api/agents',
+    url: `${ctx.projectApi}/agents`,
     payload: {
       name,
       engine: 'claude',
@@ -219,7 +221,7 @@ async function finishRun(
   events: { type: string; payload: Record<string, unknown> }[] = [],
   extra: Record<string, unknown> = {},
 ): Promise<void> {
-  const created = await admin.request({
+  const created = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: `r-${randomBytes(4).toString('hex')}` },
@@ -253,13 +255,14 @@ beforeAll(async () => {
     },
   });
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   lector = await ctx.loginAs('lector');
   mention = await fixture('app-mention');
   reply = await fixture('thread-reply');
 
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
@@ -267,13 +270,13 @@ beforeAll(async () => {
     },
   });
   projectId = project.json<{ project: { id: string } }>().project.id;
-  const channel = await admin.request({
+  const channel = await root.request({
     method: 'POST',
     url: `/api/projects/${projectId}/slack-channels`,
     payload: { slackChannelId: CHANNEL, name: 'agente-poc' },
   });
   expect(channel.statusCode, channel.body).toBe(201);
-  const user = await admin.request({
+  const user = await root.request({
     method: 'POST',
     url: `/api/projects/${projectId}/slack-users`,
     payload: { slackUserId: USER, name: 'Usuaria' },
@@ -774,8 +777,8 @@ describe('publicar el final en el hilo', () => {
     await slackRun();
     await admin.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId, instruction: 'desde el panel', origin: 'panel' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, instruction: 'desde el panel', origin: 'panel' },
     });
     expect(await reportFinishedRuns(notifier())).toBe(0);
     expect(slack.posts).toEqual([]);
@@ -838,14 +841,14 @@ describe('flujos desde Slack', () => {
   async function assignFlow(faceAgentId: string, definition: unknown): Promise<string> {
     const flow = await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: { name: `flujo-slack-${(flowCounter += 1)}`, definition },
     });
     expect(flow.statusCode, flow.body).toBe(201);
     const flowId = flow.json<{ flow: { id: string } }>().flow.id;
     const patched = await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${faceAgentId}`,
+      url: `${ctx.projectApi}/agents/${faceAgentId}`,
       payload: { flowId },
     });
     expect(patched.statusCode, patched.body).toBe(200);
@@ -885,7 +888,11 @@ describe('flujos desde Slack', () => {
 
   afterEach(async () => {
     for (const id of assigned.splice(0)) {
-      await admin.request({ method: 'PATCH', url: `/api/agents/${id}`, payload: { flowId: null } });
+      await admin.request({
+        method: 'PATCH',
+        url: `${ctx.projectApi}/agents/${id}`,
+        payload: { flowId: null },
+      });
     }
   });
 
@@ -1040,7 +1047,7 @@ describe('flujos desde Slack', () => {
   it('con un paso en manos de un runner, "cancelar" deja el flujo cancelándose', async () => {
     await assignFlow(agentId, oneStep);
     const flowRunId = await mentionFlow();
-    const created = await admin.request({
+    const created = await root.request({
       method: 'POST',
       url: '/api/runners',
       payload: { name: `r-${randomBytes(4).toString('hex')}` },
@@ -1121,7 +1128,10 @@ describe('flujos desde Slack', () => {
     expect((await threadFlows())[0]?.slackReportedAt).not.toBeNull();
 
     // La vista del flujo muestra lo entregado como salida del paso.
-    const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+    const detail = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/flow-runs/${flowRunId}`,
+    });
     const steps = detail.json<{ steps: { key: string; status: string; output: unknown }[] }>()
       .steps;
     expect(steps.find((step) => step.key === 'entregar')).toMatchObject({
@@ -1175,7 +1185,7 @@ describe('flujos desde Slack', () => {
     ): Promise<{ finish: () => Promise<void> }> {
       const [queued] = await ctx.database.db.select().from(runs).where(eq(runs.status, 'queued'));
       const runId = queued?.id ?? '';
-      const created = await admin.request({
+      const created = await root.request({
         method: 'POST',
         url: '/api/runners',
         payload: { name: `r-${randomBytes(4).toString('hex')}` },
@@ -1203,7 +1213,7 @@ describe('flujos desde Slack', () => {
     }
 
     const setInterval = async (slackProgressSeconds: number) => {
-      const response = await admin.request({
+      const response = await root.request({
         method: 'PATCH',
         url: '/api/settings',
         payload: { slackProgressSeconds },
@@ -1294,8 +1304,8 @@ describe('flujos desde Slack', () => {
       expect(flowId).not.toBe('');
       const launched = await admin.request({
         method: 'POST',
-        url: '/api/flow-runs',
-        payload: { agentId, projectId, instruction: 'desde el panel' },
+        url: `${ctx.projectApi}/flow-runs`,
+        payload: { agentId, instruction: 'desde el panel' },
       });
       expect(launched.statusCode, launched.body).toBe(201);
       const flowRunId = launched.json<{ flowRun: { id: string } }>().flowRun.id;
@@ -1454,7 +1464,7 @@ describe('flujos desde Slack', () => {
     const flowId = await assignFlow(agentId, oneStep);
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flowId}`,
+      url: `${ctx.projectApi}/flows/${flowId}`,
       payload: { active: false },
     });
     const outcome = await handleSlackEvent(handler(), envelope(mention));
@@ -1506,8 +1516,8 @@ describe('flujos desde Slack', () => {
     await assignFlow(agentId, fullFlow);
     const launched = await admin.request({
       method: 'POST',
-      url: '/api/flow-runs',
-      payload: { agentId, projectId, instruction: 'desde el panel', origin: 'panel' },
+      url: `${ctx.projectApi}/flow-runs`,
+      payload: { agentId, instruction: 'desde el panel', origin: 'panel' },
     });
     expect(launched.statusCode, launched.body).toBe(201);
     await workStep('succeeded', { output: JSON.stringify({ tipo: 'bug' }) });
@@ -2035,7 +2045,10 @@ describe('flujos desde Slack', () => {
       expect(await stepKeys()).toEqual(['clasificar', 'preguntar']);
 
       // La vista del flujo tiene la pregunta y hasta cuándo espera.
-      const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+      const detail = await lector.request({
+        method: 'GET',
+        url: `${ctx.projectApi}/flow-runs/${flowRunId}`,
+      });
       const view = detail
         .json<FlowRunDetailResponse>()
         .steps.find((step) => step.key === 'preguntar');
@@ -2099,7 +2112,10 @@ describe('flujos desde Slack', () => {
           slackUser: USER,
         },
       ]);
-      const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+      const detail = await lector.request({
+        method: 'GET',
+        url: `${ctx.projectApi}/flow-runs/${flowRunId}`,
+      });
       expect(
         detail.json<FlowRunDetailResponse>().steps.find((step) => step.key === 'preguntar'),
       ).toMatchObject({
@@ -2129,7 +2145,10 @@ describe('flujos desde Slack', () => {
         slackUser: USER,
         slackUserName: 'Ana Pérez',
       });
-      const detail = await lector.request({ method: 'GET', url: `/api/flow-runs/${flowRunId}` });
+      const detail = await lector.request({
+        method: 'GET',
+        url: `${ctx.projectApi}/flow-runs/${flowRunId}`,
+      });
       expect(
         detail.json<FlowRunDetailResponse>().steps.find((step) => step.key === 'preguntar'),
       ).toMatchObject({ answeredBySlackUserId: USER, answeredBySlackUserName: 'Ana Pérez' });
@@ -2352,7 +2371,7 @@ describe('flujos desde Slack', () => {
       const flowRunId = await ask();
       const response = await admin.request({
         method: 'POST',
-        url: `/api/flow-runs/${flowRunId}/cancel`,
+        url: `${ctx.projectApi}/flow-runs/${flowRunId}/cancel`,
       });
       expect(response.statusCode, response.body).toBe(200);
       expect(await flowStatus()).toBe('cancelled');
@@ -2938,7 +2957,7 @@ describe('flujos desde Slack', () => {
       finish: Record<string, unknown>,
       uploads: string[] = [],
     ): Promise<Record<string, unknown>> {
-      const created = await admin.request({
+      const created = await root.request({
         method: 'POST',
         url: '/api/runners',
         payload: { name: `r-${randomBytes(4).toString('hex')}` },
@@ -3179,7 +3198,10 @@ describe('gestor de listeners', () => {
   };
   const open = () => connections.filter((connection) => !connection.stopped);
   const status = async (by: LoggedIn = admin) => {
-    const response = await by.request({ method: 'GET', url: `/api/agents/${agentId}/slack` });
+    const response = await by.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/agents/${agentId}/slack`,
+    });
     expect(response.statusCode).toBe(200);
     return response.json<{ slack: { state: string; error: string | null; team: string | null } }>()
       .slack;
@@ -3191,7 +3213,7 @@ describe('gestor de listeners', () => {
     const create = async (name: string, value: string) => {
       const response = await admin.request({
         method: 'POST',
-        url: '/api/secrets',
+        url: `${ctx.projectApi}/secrets`,
         payload: { name, value },
       });
       expect(response.statusCode, response.body).toBe(201);
@@ -3222,7 +3244,7 @@ describe('gestor de listeners', () => {
   const assignTokens = () =>
     admin.request({
       method: 'PATCH',
-      url: `/api/agents/${agentId}`,
+      url: `${ctx.projectApi}/agents/${agentId}`,
       payload: { slackBotTokenSecretId: botSecretId, slackAppTokenSecretId: appSecretId },
     });
 
@@ -3252,7 +3274,7 @@ describe('gestor de listeners', () => {
     await manager?.sync();
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${agentId}`,
+      url: `${ctx.projectApi}/agents/${agentId}`,
       payload: { active: false },
     });
     await manager?.sync();
@@ -3261,7 +3283,7 @@ describe('gestor de listeners', () => {
 
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${agentId}`,
+      url: `${ctx.projectApi}/agents/${agentId}`,
       payload: { active: true },
     });
     await manager?.sync();
@@ -3274,7 +3296,7 @@ describe('gestor de listeners', () => {
     await manager?.sync();
     const rotated = await admin.request({
       method: 'PUT',
-      url: `/api/secrets/${botSecretId}/value`,
+      url: `${ctx.projectApi}/secrets/${botSecretId}/value`,
       payload: { value: 'xoxb-999-rotado' },
     });
     expect(rotated.statusCode).toBe(200);
@@ -3284,7 +3306,7 @@ describe('gestor de listeners', () => {
     expect(open()[0]?.options.botToken).toBe('xoxb-999-rotado');
     await admin.request({
       method: 'PUT',
-      url: `/api/secrets/${botSecretId}/value`,
+      url: `${ctx.projectApi}/secrets/${botSecretId}/value`,
       payload: { value: 'xoxb-111-222-secreto' },
     });
   });
@@ -3372,10 +3394,13 @@ describe('gestor de listeners', () => {
   it('el estado de un agente que no existe es 404 y exige sesión', async () => {
     const missing = await admin.request({
       method: 'GET',
-      url: '/api/agents/00000000-0000-4000-8000-000000000000/slack',
+      url: `${ctx.projectApi}/agents/00000000-0000-4000-8000-000000000000/slack`,
     });
     expect(missing.statusCode).toBe(404);
-    const anonymous = await ctx.app.inject({ method: 'GET', url: `/api/agents/${agentId}/slack` });
+    const anonymous = await ctx.app.inject({
+      method: 'GET',
+      url: `${ctx.projectApi}/agents/${agentId}/slack`,
+    });
     expect(anonymous.statusCode).toBe(401);
   });
 });

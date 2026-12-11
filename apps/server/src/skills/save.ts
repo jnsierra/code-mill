@@ -1,9 +1,9 @@
 import type { Skill, SkillSaveResponse, User } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, eq } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
-import { resolveDefaultProject } from '../projects/default-project.js';
+import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import type { SkillContent } from './archive.js';
 import {
@@ -19,6 +19,8 @@ const { skills } = schema;
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 export interface SaveOptions {
+  /** Proyecto en el que vive la skill: ahí se busca (por id o por nombre) y ahí se crea. */
+  projectId: string;
   /** Skill que se está editando. Sin ella, se busca por el nombre del frontmatter. */
   skillId?: string;
   /** Qué hacer si no se da `skillId` y ya existe una con ese nombre. */
@@ -39,25 +41,23 @@ export function createSkillSaver(db: Db) {
     try {
       return await db.transaction(async (tx) => {
         let skill: Skill | undefined;
-        let projectId: string | undefined;
+        const { projectId } = options;
 
         if (options.skillId !== undefined) {
           [skill] = await tx
             .select()
             .from(skills)
-            .where(eq(skills.id, options.skillId))
+            .where(inProject(skills, projectId, eq(skills.id, options.skillId)))
             .for('update');
           if (!skill) throw new HttpError(404, 'not_found', 'La skill no existe');
         }
         // Para resolver por nombre hace falta leer el frontmatter antes de saber si hay versión previa.
         if (skill === undefined) {
           const { name } = validateSkillContent(build(null));
-          // Temporal hasta la M2: lo que se crea por la API cae en el proyecto por defecto.
-          projectId = await resolveDefaultProject(tx);
           [skill] = await tx
             .select()
             .from(skills)
-            .where(and(eq(skills.projectId, projectId), eq(skills.name, name)))
+            .where(inProject(skills, projectId, eq(skills.name, name)))
             .for('update');
           if (skill && options.ifNameExists === 'reject') {
             throw new HttpError(409, 'conflict', `Ya existe una skill llamada "${name}"`);
@@ -86,11 +86,7 @@ export function createSkillSaver(db: Db) {
         if (skill === undefined) {
           [skill] = await tx
             .insert(skills)
-            .values({
-              projectId: projectId ?? (await resolveDefaultProject(tx)),
-              name: meta.name,
-              description: meta.description,
-            })
+            .values({ projectId, name: meta.name, description: meta.description })
             .returning();
           if (!skill) throw new Error('no se pudo crear la skill');
         } else {
@@ -106,6 +102,7 @@ export function createSkillSaver(db: Db) {
         await insertVersion(tx, skill.id, version, content, actor.id);
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId,
           action: options.action,
           entityType: 'skill',
           entityId: skill.id,

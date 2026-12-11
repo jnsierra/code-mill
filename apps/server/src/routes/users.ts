@@ -19,17 +19,24 @@ const { sessions, users } = schema;
 
 const paramsSchema = z.object({ id: z.uuid() });
 
-/** Rutas de administración de usuarios. Todas exigen rol `admin` y dejan rastro en auditoría. */
+/**
+ * Rutas de administración de usuarios. Son globales y de `superadmin`; dejan rastro en auditoría
+ * sin proyecto. Qué proyectos ve cada persona se decide en los miembros de cada proyecto.
+ */
 export function registerUserRoutes(app: FastifyInstance, db: Db): void {
-  app.get('/api/users', { config: { access: 'admin' } }, async (): Promise<UserListResponse> => {
-    const rows = await db
-      .select(publicUserColumns)
-      .from(users)
-      .orderBy(asc(users.createdAt), asc(users.id));
-    return { users: rows };
-  });
+  app.get(
+    '/api/users',
+    { config: { access: 'superadmin' } },
+    async (): Promise<UserListResponse> => {
+      const rows = await db
+        .select(publicUserColumns)
+        .from(users)
+        .orderBy(asc(users.createdAt), asc(users.id));
+      return { users: rows };
+    },
+  );
 
-  app.post('/api/users', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post('/api/users', { config: { access: 'superadmin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const body = createUserRequestSchema.parse(request.body);
     const passwordHash = await hashPassword(body.password);
@@ -39,15 +46,21 @@ export function registerUserRoutes(app: FastifyInstance, db: Db): void {
       created = await db.transaction(async (tx) => {
         const [row] = await tx
           .insert(users)
-          .values({ email: body.email, name: body.name, role: body.role, passwordHash })
+          .values({
+            email: body.email,
+            name: body.name,
+            isSuperadmin: body.isSuperadmin,
+            passwordHash,
+          })
           .returning(publicUserColumns);
         if (!row) throw new Error('no se pudo crear el usuario');
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId: null,
           action: 'user.create',
           entityType: 'user',
           entityId: row.id,
-          details: { email: row.email, name: row.name, role: row.role },
+          details: { email: row.email, name: row.name, isSuperadmin: row.isSuperadmin },
         });
         return row;
       });
@@ -60,18 +73,18 @@ export function registerUserRoutes(app: FastifyInstance, db: Db): void {
     return reply.code(201).send({ user: created });
   });
 
-  app.patch('/api/users/:id', { config: { access: 'admin' } }, async (request) => {
+  app.patch('/api/users/:id', { config: { access: 'superadmin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = paramsSchema.parse(request.params);
     const body = updateUserRequestSchema.parse(request.body);
 
     const user = await db.transaction(async (tx) => {
-      // Se bloquean primero los administradores activos y siempre en el mismo orden: así dos
-      // cambios simultáneos no pueden dejar el sistema sin administrador ni bloquearse entre sí.
+      // Se bloquean primero los superadmin activos y siempre en el mismo orden: así dos
+      // cambios simultáneos no pueden dejar el sistema sin ninguno ni bloquearse entre sí.
       const activeAdmins = await tx
         .select({ id: users.id })
         .from(users)
-        .where(and(eq(users.role, 'admin'), eq(users.active, true)))
+        .where(and(eq(users.isSuperadmin, true), eq(users.active, true)))
         .orderBy(asc(users.id))
         .for('update');
       const [target] = await tx
@@ -81,25 +94,25 @@ export function registerUserRoutes(app: FastifyInstance, db: Db): void {
         .for('update');
       if (!target) throw new HttpError(404, 'not_found', 'El usuario no existe');
 
-      const nextRole = body.role ?? target.role;
+      const nextSuperadmin = body.isSuperadmin ?? target.isSuperadmin;
       const nextActive = body.active ?? target.active;
-      const roleChanges = nextRole !== target.role;
+      const roleChanges = nextSuperadmin !== target.isSuperadmin;
       const activeChanges = nextActive !== target.active;
       if (!roleChanges && !activeChanges) return target;
 
-      const isActiveAdmin = target.role === 'admin' && target.active;
-      const staysActiveAdmin = nextRole === 'admin' && nextActive;
+      const isActiveAdmin = target.isSuperadmin && target.active;
+      const staysActiveAdmin = nextSuperadmin && nextActive;
       if (isActiveAdmin && !staysActiveAdmin && activeAdmins.length <= 1) {
         throw new HttpError(
           409,
           'last_admin',
-          'Es el último administrador activo: no se puede desactivar ni cambiar de rol',
+          'Es el último superadmin activo: no se puede desactivar ni dejar de serlo',
         );
       }
 
       const [updated] = await tx
         .update(users)
-        .set({ role: nextRole, active: nextActive })
+        .set({ isSuperadmin: nextSuperadmin, active: nextActive })
         .where(eq(users.id, id))
         .returning(publicUserColumns);
       if (!updated) throw new Error('no se pudo actualizar el usuario');
@@ -107,10 +120,11 @@ export function registerUserRoutes(app: FastifyInstance, db: Db): void {
       if (roleChanges) {
         await recordAudit(tx, {
           actorUserId: actor.id,
-          action: 'user.change_role',
+          projectId: null,
+          action: nextSuperadmin ? 'user.grant_superadmin' : 'user.revoke_superadmin',
           entityType: 'user',
           entityId: id,
-          details: { email: target.email, from: target.role, to: nextRole },
+          details: { email: target.email },
         });
       }
       if (activeChanges) {
@@ -120,6 +134,7 @@ export function registerUserRoutes(app: FastifyInstance, db: Db): void {
           : await tx.delete(sessions).where(eq(sessions.userId, id)).returning({ id: sessions.id });
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId: null,
           action: nextActive ? 'user.activate' : 'user.deactivate',
           entityType: 'user',
           entityId: id,

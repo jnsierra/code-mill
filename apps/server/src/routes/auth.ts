@@ -1,6 +1,13 @@
-import { loginRequestSchema, userSchema, type SessionResponse } from '@code-mill/core';
+import {
+  loginRequestSchema,
+  userSchema,
+  type MeResponse,
+  type SessionResponse,
+  type User,
+  type UserProject,
+} from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { sql } from 'drizzle-orm';
+import { asc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { recordAudit } from '../audit.js';
 import { clearSessionCookie, cookieOptions, requireAuth } from '../auth/access-control.js';
@@ -17,7 +24,32 @@ import {
 } from '../auth/sessions.js';
 import { HttpError } from '../http-error.js';
 
-const { users } = schema;
+const { projectMembers, projects, users } = schema;
+
+/**
+ * Proyectos que una persona puede abrir, por nombre, con su rol en cada uno. Un superadmin los
+ * tiene todos, como `admin`. Nadie más se entera de los proyectos de los que no es miembro.
+ */
+export async function listUserProjects(db: Db, user: User): Promise<UserProject[]> {
+  if (user.isSuperadmin) {
+    const rows = await db
+      .select({ id: projects.id, name: projects.name, active: projects.active })
+      .from(projects)
+      .orderBy(asc(projects.name));
+    return rows.map((row) => ({ ...row, role: 'admin' as const }));
+  }
+  return db
+    .select({
+      id: projects.id,
+      name: projects.name,
+      active: projects.active,
+      role: projectMembers.role,
+    })
+    .from(projectMembers)
+    .innerJoin(projects, eq(projects.id, projectMembers.projectId))
+    .where(eq(projectMembers.userId, user.id))
+    .orderBy(asc(projects.name));
+}
 
 export interface AuthRoutesOptions {
   db: Db;
@@ -71,6 +103,7 @@ export function registerAuthRoutes(app: FastifyInstance, options: AuthRoutesOpti
       const session = await createSession(db, found.id, sessionTtlMs);
       await recordAudit(db, {
         actorUserId: found.id,
+        projectId: null,
         action: 'auth.login',
         entityType: 'user',
         entityId: found.id,
@@ -81,24 +114,49 @@ export function registerAuthRoutes(app: FastifyInstance, options: AuthRoutesOpti
         expires: session.expiresAt,
       });
       const user = userSchema.parse(found); // descarta password_hash
-      return { user, csrfToken: csrfTokenFor(session.token), expiresAt: session.expiresAt };
+      return {
+        user,
+        projects: await listUserProjects(db, user),
+        csrfToken: csrfTokenFor(session.token),
+        expiresAt: session.expiresAt,
+      };
     },
   );
 
-  app.get('/api/auth/session', { config: { access: 'lector' } }, (request): SessionResponse => {
-    const auth = requireAuth(request);
-    return {
-      user: auth.user,
-      csrfToken: csrfTokenFor(auth.sessionToken),
-      expiresAt: auth.expiresAt,
-    };
-  });
+  app.get(
+    '/api/auth/session',
+    { config: { access: 'lector' } },
+    async (request): Promise<SessionResponse> => {
+      const auth = requireAuth(request);
+      return {
+        user: auth.user,
+        projects: await listUserProjects(db, auth.user),
+        csrfToken: csrfTokenFor(auth.sessionToken),
+        expiresAt: auth.expiresAt,
+      };
+    },
+  );
+
+  // Quién soy y qué proyectos tengo, sin nada de la sesión.
+  app.get(
+    '/api/auth/me',
+    { config: { access: 'lector' } },
+    async (request): Promise<MeResponse> => {
+      const { user } = requireAuth(request);
+      return {
+        user,
+        isSuperadmin: user.isSuperadmin,
+        projects: await listUserProjects(db, user),
+      };
+    },
+  );
 
   app.post('/api/auth/logout', { config: { access: 'lector' } }, async (request, reply) => {
     const auth = requireAuth(request);
     await deleteSession(db, auth.sessionId);
     await recordAudit(db, {
       actorUserId: auth.user.id,
+      projectId: null,
       action: 'auth.logout',
       entityType: 'user',
       entityId: auth.user.id,

@@ -1,12 +1,13 @@
-import { sessionResponseSchema } from '@code-mill/core';
+import { meResponseSchema, sessionResponseSchema } from '@code-mill/core';
 import { schema } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { LoginThrottle } from './auth/login-throttle.js';
+import { hashPassword } from './auth/passwords.js';
 import { SESSION_COOKIE, hashSessionToken } from './auth/sessions.js';
 import { TEST_PASSWORD, createTestContext, type TestContext } from './testing.js';
 
-const { auditLog, sessions, users } = schema;
+const { auditLog, projectMembers, sessions, users } = schema;
 
 let ctx: TestContext;
 
@@ -179,8 +180,67 @@ describe('sesión', () => {
 
     expect(response.statusCode).toBe(200);
     const body = sessionResponseSchema.parse(response.json());
-    expect(body.user).toMatchObject({ id: session.user.id, role: 'operador' });
+    expect(body.user).toMatchObject({ id: session.user.id, isSuperadmin: false });
+    // Con sus proyectos y su rol en cada uno: aquí, solo el A.
+    expect(body.projects).toEqual([
+      { id: ctx.projectId, name: 'proyecto-de-pruebas', active: true, role: 'operador' },
+    ]);
     expect(body.csrfToken).toBe(session.csrfToken);
+  });
+
+  it('GET /api/auth/me dice quién soy, mis proyectos con mi rol y si soy superadmin', async () => {
+    // Miembro de los dos proyectos, con un rol distinto en cada uno.
+    const user = await ctx.createUser('lector');
+    await ctx.database.db
+      .insert(projectMembers)
+      .values({ projectId: ctx.otherProjectId, userId: user.id, role: 'admin' });
+    const session = await ctx.login(user.email);
+
+    const response = await session.request({ method: 'GET', url: '/api/auth/me' });
+    expect(response.statusCode).toBe(200);
+    const me = meResponseSchema.parse(response.json());
+    expect(me.user.id).toBe(user.id);
+    expect(me.isSuperadmin).toBe(false);
+    expect(me.projects).toEqual([
+      { id: ctx.otherProjectId, name: 'otro-proyecto-de-pruebas', active: true, role: 'admin' },
+      { id: ctx.projectId, name: 'proyecto-de-pruebas', active: true, role: 'lector' },
+    ]);
+    // Ni el token CSRF ni nada de la sesión.
+    expect(Object.keys(response.json<object>()).sort()).toEqual([
+      'isSuperadmin',
+      'projects',
+      'user',
+    ]);
+    expect(response.body).not.toMatch(/password|hash|argon2|csrf/i);
+  });
+
+  it('GET /api/auth/me: quien no tiene proyectos no ve ninguno, y un superadmin los ve todos como admin', async () => {
+    const [orphan] = await ctx.database.db
+      .insert(users)
+      .values({
+        email: 'sin-proyectos@example.com',
+        passwordHash: await hashPassword(TEST_PASSWORD),
+      })
+      .returning();
+    const nobody = await ctx.login(orphan?.email ?? '');
+    const none = meResponseSchema.parse(
+      (await nobody.request({ method: 'GET', url: '/api/auth/me' })).json(),
+    );
+    expect(none).toMatchObject({ isSuperadmin: false, projects: [] });
+
+    const root = await ctx.loginAs('superadmin');
+    const all = meResponseSchema.parse(
+      (await root.request({ method: 'GET', url: '/api/auth/me' })).json(),
+    );
+    expect(all.isSuperadmin).toBe(true);
+    expect(all.projects.map((project) => [project.name, project.role])).toEqual([
+      ['otro-proyecto-de-pruebas', 'admin'],
+      ['proyecto-de-pruebas', 'admin'],
+    ]);
+  });
+
+  it('GET /api/auth/me exige sesión', async () => {
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/auth/me' })).statusCode).toBe(401);
   });
 
   it('sin cookie o con una cookie inventada responde 401', async () => {
@@ -197,7 +257,7 @@ describe('sesión', () => {
   });
 
   it('una sesión vencida responde 401 y borra la cookie', async () => {
-    const session = await ctx.loginAs('admin');
+    const session = await ctx.loginAs('superadmin');
     await ctx.database.db
       .update(sessions)
       .set({ expiresAt: new Date(Date.now() - 1000) })
@@ -207,7 +267,7 @@ describe('sesión', () => {
     const write = await session.request({
       method: 'POST',
       url: '/api/users',
-      payload: { email: 'x@example.com', password: TEST_PASSWORD, role: 'lector' },
+      payload: { email: 'x@example.com', password: TEST_PASSWORD },
     });
 
     expect(read.statusCode).toBe(401);
@@ -261,11 +321,10 @@ describe('CSRF', () => {
   const newUser = () => ({
     email: `csrf-${Math.random().toString(36).slice(2)}@example.com`,
     password: TEST_PASSWORD,
-    role: 'lector',
   });
 
   it('una petición que modifica datos sin token responde 403', async () => {
-    const admin = await ctx.loginAs('admin');
+    const admin = await ctx.loginAs('superadmin');
     const response = await admin.request({
       method: 'POST',
       url: '/api/users',
@@ -278,8 +337,8 @@ describe('CSRF', () => {
   });
 
   it('un token equivocado o el de otra sesión responde 403', async () => {
-    const admin = await ctx.loginAs('admin');
-    const other = await ctx.loginAs('admin');
+    const admin = await ctx.loginAs('superadmin');
+    const other = await ctx.loginAs('superadmin');
 
     for (const token of ['inventado', other.csrfToken]) {
       const response = await admin.request({
@@ -295,11 +354,11 @@ describe('CSRF', () => {
   });
 
   it('cubre todas las rutas que modifican datos', async () => {
-    const admin = await ctx.loginAs('admin');
+    const admin = await ctx.loginAs('superadmin');
     const target = await ctx.createUser('lector');
     const mutations = [
       { method: 'POST', url: '/api/users', payload: newUser() },
-      { method: 'PATCH', url: `/api/users/${target.id}`, payload: { role: 'operador' } },
+      { method: 'PATCH', url: `/api/users/${target.id}`, payload: { isSuperadmin: true } },
       { method: 'POST', url: '/api/auth/logout' },
     ] as const;
 
@@ -309,19 +368,19 @@ describe('CSRF', () => {
     }
     // Nada cambió y la sesión sigue viva.
     const [unchanged] = await ctx.database.db.select().from(users).where(eq(users.id, target.id));
-    expect(unchanged?.role).toBe('lector');
+    expect(unchanged?.isSuperadmin).toBe(false);
     expect((await admin.request({ method: 'GET', url: '/api/auth/session' })).statusCode).toBe(200);
   });
 
   it('con el token correcto la petición pasa', async () => {
-    const admin = await ctx.loginAs('admin');
+    const admin = await ctx.loginAs('superadmin');
     const response = await admin.request({ method: 'POST', url: '/api/users', payload: newUser() });
 
     expect(response.statusCode).toBe(201);
   });
 
   it('rechaza peticiones de otro origen, también al iniciar sesión', async () => {
-    const admin = await ctx.loginAs('admin');
+    const admin = await ctx.loginAs('superadmin');
     const crossSite = { origin: 'https://sitio-malicioso.example', host: 'localhost:3100' };
 
     const mutation = await admin.request({
@@ -349,7 +408,7 @@ describe('CSRF', () => {
   });
 
   it('las lecturas no necesitan token', async () => {
-    const admin = await ctx.loginAs('admin');
+    const admin = await ctx.loginAs('superadmin');
     const response = await admin.request({ method: 'GET', url: '/api/users', csrf: false });
 
     expect(response.statusCode).toBe(200);

@@ -12,7 +12,6 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import { bytea, createdAt, primaryId, updatedAt } from './columns.js';
-import { userRoleEnum } from './enums.js';
 import { projects } from './projects.js';
 
 export const users = pgTable(
@@ -22,9 +21,7 @@ export const users = pgTable(
     email: text('email').notNull(),
     name: text('name').notNull().default(''),
     passwordHash: text('password_hash').notNull(),
-    /** Transitorio: rige hasta la M2, que lo sustituye por `isSuperadmin` y `project_members`. */
-    role: userRoleEnum('role').notNull(),
-    /** Crea proyectos y usuarios; ve todos los proyectos. */
+    /** Crea proyectos y usuarios; entra como admin a todos los proyectos. */
     isSuperadmin: boolean('is_superadmin').notNull().default(false),
     active: boolean('active').notNull().default(true),
     createdAt: createdAt(),

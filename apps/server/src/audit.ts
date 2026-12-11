@@ -3,6 +3,11 @@ import { schema, type Db } from '@code-mill/db';
 export interface AuditEntry {
   /** Quién lo hizo. `null` cuando lo hace el sistema (por ejemplo, el primer administrador). */
   actorUserId: string | null;
+  /**
+   * Proyecto al que pertenece lo que se hizo; `null` en las acciones globales (usuarios,
+   * runners, ajustes, sesión). Es obligatorio decirlo: la auditoría se consulta por proyecto.
+   */
+  projectId: string | null;
   /** Qué se hizo, como `entidad.verbo`: `user.create`, `auth.login`. */
   action: string;
   entityType: string;
@@ -41,6 +46,7 @@ function sanitizeValue(value: unknown): unknown {
 export async function recordAudit(db: AuditWriter, entry: AuditEntry): Promise<void> {
   await db.insert(schema.auditLog).values({
     actorUserId: entry.actorUserId,
+    projectId: entry.projectId,
     action: entry.action,
     entityType: entry.entityType,
     entityId: entry.entityId ?? null,

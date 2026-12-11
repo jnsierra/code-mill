@@ -1,4 +1,4 @@
-import { PANEL_SECTIONS, roleAtLeast, sectionsForRole, type PanelSection } from '@code-mill/core';
+import { PANEL_SECTIONS, canSeeSection, sectionsForRole, type PanelSection } from '@code-mill/core';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, type ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router';
@@ -18,7 +18,14 @@ import { SettingsPage } from './pages/SettingsPage.js';
 import { SecretsPage } from './pages/SecretsPage.js';
 import { SkillsPage } from './pages/SkillsPage.js';
 import { UsersPage } from './pages/UsersPage.js';
-import { CurrentUserProvider, endSession, useCurrentUser, useSessionQuery } from './session.js';
+import {
+  CurrentUserProvider,
+  PanelAccessProvider,
+  endSession,
+  panelAccess,
+  usePanelAccess,
+  useSessionQuery,
+} from './session.js';
 
 /** Pantallas con contenido. Las demás son páginas vacías hasta que llegue su fase. */
 const PAGES: Partial<Record<PanelSection['path'], ReactNode>> = {
@@ -68,14 +75,16 @@ export function App() {
 
   return (
     <CurrentUserProvider value={session.data.user}>
-      <PanelRoutes />
+      <PanelAccessProvider value={panelAccess(session.data)}>
+        <PanelRoutes />
+      </PanelAccessProvider>
     </CurrentUserProvider>
   );
 }
 
 function PanelRoutes() {
-  const user = useCurrentUser();
-  const home = sectionsForRole(user.role)[0]?.path ?? 'tablero';
+  const access = usePanelAccess();
+  const home = sectionsForRole(access.role, access.isSuperadmin)[0]?.path ?? 'tablero';
 
   return (
     <Routes>
@@ -105,11 +114,11 @@ function PanelRoutes() {
 
 /** Solo evita mostrar la pantalla; quien impide la acción es la API. */
 function RequireRole({ section, children }: { section: PanelSection; children: ReactNode }) {
-  const user = useCurrentUser();
-  if (!roleAtLeast(user.role, section.minRole)) {
+  const access = usePanelAccess();
+  if (!canSeeSection(section, access.role, access.isSuperadmin)) {
     return (
       <Message title="Sin permiso">
-        Tu rol ({user.role}) no puede ver {section.label}. Pídele acceso a un administrador.
+        Tu rol ({access.role}) no puede ver {section.label}. Pídele acceso a un administrador.
       </Message>
     );
   }

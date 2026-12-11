@@ -57,7 +57,7 @@ El plano de control es determinista: no hay un LLM escuchando Slack. Los LLM viv
 - **Runners:** nombre, token, driver, capacidad, cupo de grabación (`recording_capacity`, 0 o 1; desde la fase 20), `enabled` y último latido. No hay columna de estado: "en línea" se deduce del latido. El token es `cmr_` más 32 bytes, se muestra una sola vez y se guarda su SHA-256.
 - **Ejecuciones:** tipo (`kind`: `agent`, o `recording` para un paso Grabación, que no tiene agente ni versión y nombra su prueba en `recording_test`; desde la fase 20), agente y versión exacta, proyecto, origen (`slack`, `panel`, `api`), hilo de Slack, estado, intento, costo, error, `repo_access` (`read` por defecto, o `write`), `work_branch` (el branch `code-mill/<id>` sobre el que trabaja; vacío si trabaja sobre el branch base) y, si es un paso de un flujo, `flow_run_step_id` y `output` (su salida estructurada ya validada). Sus skills ya resueltas quedan en `run_skills`; sus eventos en `run_events`; sus archivos en `run_artifacts` (solo la clave en disco, no el contenido). No hay columna de resultado: el texto final es el último evento `result`.
 - **Secretos:** cifrados con AES-256-GCM. `encrypted_value` es `versión(1) | iv(12) | etiqueta(16) | cifrado`, con el id del secreto como dato autenticado. **No hay rotación de la clave maestra.** Rotar un secreto conserva su id; no se borra uno en uso.
-- **Usuarios del panel:** roles `admin`, `operador`, `lector`. Correo único sin distinguir mayúsculas.
+- **Usuarios del panel:** correo único sin distinguir mayúsculas y `is_superadmin`. No tienen rol global (multi-proyecto, M2; la columna `users.role` se quitó en la migración 0019): el rol (`admin`, `operador`, `lector`) es por proyecto y vive en `project_members`. Agentes, skills, flujos y secretos pertenecen a un proyecto (`project_id`, con nombre único dentro de él); la auditoría lleva `project_id`, nulo en lo global.
 - **Ajustes globales:** `max_concurrent_runs` (4 por defecto, hasta 32) y `paused`.
 
 **Versionado.** Las versiones de agentes y skills no se modifican. La vigente es la de número mayor; no hay columna "versión actual". Restaurar una anterior crea una versión nueva con ese contenido. En `agent_version_skills`, `skill_version_id` en `null` significa "la última al crear la ejecución".
@@ -246,7 +246,14 @@ Se probaron 5 sandboxes a la vez con 4 GB y 2 CPU cada uno. De ahí salen la con
 
 ## Sesión y acceso al panel
 
-Cookie `codemill_session` (`HttpOnly`, `SameSite=Lax`, y `Secure` salvo en `localhost`); en la base queda su SHA-256. La sesión no se renueva con el uso. Todos los fallos de inicio de sesión responden el mismo 401; hay un límite en memoria de 5 fallos por correo y 30 por dirección cada 15 minutos, y después 429. Las reglas de roles, CSRF y auditoría están en `CLAUDE.md`.
+Cookie `codemill_session` (`HttpOnly`, `SameSite=Lax`, y `Secure` salvo en `localhost`); en la base queda su SHA-256. La sesión no se renueva con el uso. Todos los fallos de inicio de sesión responden el mismo 401; hay un límite en memoria de 5 fallos por correo y 30 por dirección cada 15 minutos, y después 429. Las reglas de CSRF y auditoría están en `CLAUDE.md`.
+
+**Acceso por proyecto (multi-proyecto, M2).** La API tiene dos clases de rutas y el único punto de control (`installAccessControl`) las distingue por su URL:
+
+- **Globales:** `/api/auth/*`, `/api/projects`, `/api/users`, `/api/runners`, `/api/settings` y el protocolo del runner. Declaran `public`, `runner`, `lector` (cualquier sesión) o `superadmin`. Crear, editar o desactivar un proyecto, sus canales y usuarios de Slack, los usuarios, los runners y los ajustes son de `superadmin`. `GET /api/projects` devuelve solo los proyectos de quien llama (todos, a un superadmin). Runners, concurrencia y pausa son globales.
+- **De un proyecto:** todo lo demás cuelga de `/api/p/:projectId/...` (agentes, skills, flujos, secretos, ejecuciones, corridas, tablero, informe de corrida, mejora de skills, `mcp/check`, miembros y auditoría) y declara el rol mínimo **dentro de ese proyecto**. El control resuelve la membresía (`project_members`) y deja el proyecto y el rol efectivo en la petición (`requireProject`); un superadmin cuenta como `admin` en todos sin ser miembro. Quien no es miembro recibe el mismo 404 que con un proyecto que no existe o un id mal formado; con membresía y rol insuficiente, 403. El orden es: sesión (401), CSRF (403), membresía (404), rol (403).
+
+El servidor no arranca si una ruta global declara `operador` o `admin`, o una de proyecto declara otra cosa que un rol. Dentro de una ruta de proyecto, toda consulta se acota con `inProject` (`apps/server/src/projects/scope.ts`): un id de otro proyecto, en la URL o en el cuerpo (una skill, un secreto, un flujo o un agente citados), responde igual que uno que no existe. Los secretos citados en los MCP y las APIs de una versión de agente se comprueban contra el proyecto del agente al guardarla: es lo que impide que un secreto de otro proyecto llegue a un sandbox. Al último miembro `admin` de un proyecto no se le puede quitar ni bajar el rol (un proyecto recién creado nace sin miembros: lo administra un superadmin hasta que se le agregue uno), y el sistema conserva al menos un superadmin activo.
 
 ## Panel web
 
@@ -540,7 +547,7 @@ Programado en la fase 19 (`reportFileDeliveries` en `notifier.ts` y `uploadFiles
 | Slack | Bolt for JS en Socket Mode, una instancia por agente |
 | Panel | React + Vite + TanStack Query, servido por el contenedor `app` |
 | Validación | Zod, compartido entre API, panel y runner |
-| Autenticación | Correo y contraseña (argon2id) con cookie de sesión `HttpOnly` y token CSRF; roles aplicados en un único punto de la API |
+| Autenticación | Correo y contraseña (argon2id) con cookie de sesión `HttpOnly` y token CSRF; membresía y rol por proyecto (más `superadmin` global) aplicados en un único punto de la API |
 | Sandbox | Docker Sandboxes (`sbx`) detrás de la interfaz `SandboxDriver` |
 | Despliegue | `docker compose` (servicios `app` y `db`); runner como proceso del host |
 | Pruebas | Vitest |

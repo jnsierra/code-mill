@@ -60,7 +60,7 @@ const fakeFetch: typeof fetch = async (input, init) => {
 };
 
 const check = (payload: Record<string, unknown>, who: LoggedIn = admin) =>
-  who.request({ method: 'POST', url: '/api/mcp/check', payload });
+  who.request({ method: 'POST', url: `${ctx.projectApi}/mcp/check`, payload });
 const goodPayload = (over: Record<string, unknown> = {}) => ({
   url: URL_ATLASSIAN,
   headers: [{ name: 'Authorization', secretId, prefix: 'Basic ' }],
@@ -74,7 +74,7 @@ beforeAll(async () => {
   lector = await ctx.loginAs('lector');
   const secret = await admin.request({
     method: 'POST',
-    url: '/api/secrets',
+    url: `${ctx.projectApi}/secrets`,
     payload: { name: 'jira-mcp-token', value: TOKEN },
   });
   secretId = secret.json<{ secret: { id: string } }>().secret.id;
@@ -249,7 +249,7 @@ describe('POST /api/mcp/check', () => {
 
     const bad = await admin.request({
       method: 'POST',
-      url: '/api/secrets',
+      url: `${ctx.projectApi}/secrets`,
       payload: { name: 'jira-mcp-salto', value: 'abc\ndef' },
     });
     const badId = bad.json<{ secret: { id: string } }>().secret.id;
@@ -265,7 +265,7 @@ describe('POST /api/mcp/check', () => {
     expect((await check(goodPayload(), lector)).statusCode).toBe(403);
     const anon = await ctx.app.inject({
       method: 'POST',
-      url: '/api/mcp/check',
+      url: `${ctx.projectApi}/mcp/check`,
       payload: goodPayload(),
     });
     expect(anon.statusCode).toBe(401);

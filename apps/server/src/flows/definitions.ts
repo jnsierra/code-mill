@@ -13,7 +13,7 @@ import { schema, type Db } from '@code-mill/db';
 import { and, desc, eq } from 'drizzle-orm';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
-import { resolveDefaultProject } from '../projects/default-project.js';
+import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import type { DbOrTx } from '../skills/service.js';
 
@@ -50,12 +50,19 @@ export async function findFlowVersion(
   return row;
 }
 
-/** Valida una definición contra los agentes que existen ahora. */
+/**
+ * Valida una definición contra los agentes que existen ahora **en su proyecto**: un flujo solo
+ * cita agentes del mismo proyecto, y el de otro con el mismo nombre no cuenta.
+ */
 export async function checkFlowDefinition(
   db: DbOrTx,
+  projectId: string,
   definition: unknown,
 ): Promise<FlowValidation> {
-  const known = await db.select({ name: agents.name, active: agents.active }).from(agents);
+  const known = await db
+    .select({ name: agents.name, active: agents.active })
+    .from(agents)
+    .where(inProject(agents, projectId));
   return validateFlowDefinition(definition, { agents: known });
 }
 
@@ -75,6 +82,8 @@ function rejection(problems: FlowProblem[]): HttpError {
 }
 
 export interface SaveFlowOptions {
+  /** Proyecto del flujo: ahí se busca y ahí se crea. */
+  projectId: string;
   /** Flujo al que se le agrega la versión. Sin él, se crea uno con `create`. */
   flowId?: string;
   create?: { name: string; description: string };
@@ -97,11 +106,15 @@ export async function saveFlow(
       let flow: typeof flows.$inferSelect | undefined;
       if (options.flowId !== undefined) {
         // El bloqueo evita que dos guardados calculen el mismo número de versión.
-        [flow] = await tx.select().from(flows).where(eq(flows.id, options.flowId)).for('update');
+        [flow] = await tx
+          .select()
+          .from(flows)
+          .where(inProject(flows, options.projectId, eq(flows.id, options.flowId)))
+          .for('update');
         if (!flow) throw new HttpError(404, 'not_found', 'El flujo no existe');
       }
 
-      const checked = await checkFlowDefinition(tx, definition);
+      const checked = await checkFlowDefinition(tx, options.projectId, definition);
       if (checked.definition === null || checked.problems.length > 0) {
         throw rejection(checked.problems);
       }
@@ -118,10 +131,9 @@ export async function saveFlow(
 
       if (flow === undefined) {
         if (options.create === undefined) throw new Error('saveFlow: falta el flujo o sus datos');
-        // Temporal hasta la M2: lo que se crea por la API cae en el proyecto por defecto.
         [flow] = await tx
           .insert(flows)
-          .values({ ...options.create, projectId: await resolveDefaultProject(tx) })
+          .values({ ...options.create, projectId: options.projectId })
           .returning();
         if (!flow) throw new Error('no se pudo crear el flujo');
       }
@@ -132,6 +144,7 @@ export async function saveFlow(
         .values({ flowId: flow.id, version, definition: next, createdByUserId: actor.id });
       await recordAudit(tx, {
         actorUserId: actor.id,
+        projectId: options.projectId,
         action: options.action,
         entityType: 'flow',
         entityId: flow.id,

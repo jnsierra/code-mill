@@ -5,6 +5,7 @@ import {
   type RunEventView,
 } from '@code-mill/core';
 import { useEffect, useState } from 'react';
+import { apiPath } from '../api.js';
 
 /** `lost`: se cortó y no se pudo volver a conectar; hay que recargar. */
 export type StreamState = 'connecting' | 'live' | 'reconnecting' | 'ended' | 'lost';
@@ -65,7 +66,7 @@ export function openRunStream(runId: string, options: RunStreamOptions): () => v
   const connect = () => {
     timer = null;
     const current = createSource(
-      `/api/runs/${runId}/stream${lastSeq > 0 ? `?after=${lastSeq}` : ''}`,
+      apiPath(`/api/runs/${runId}/stream${lastSeq > 0 ? `?after=${lastSeq}` : ''}`),
     );
     source = current;
     current.onopen = () => {

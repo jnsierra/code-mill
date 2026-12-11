@@ -238,7 +238,7 @@ describe('multi-proyecto: restricciones', () => {
     const { db } = database;
     const [user] = await db
       .insert(users)
-      .values({ email: 'm@example.com', passwordHash: 'x', role: 'operador' })
+      .values({ email: 'm@example.com', passwordHash: 'x' })
       .returning();
     if (!user) throw new Error('no se creó el usuario');
     await db.insert(projectMembers).values({ projectId: a, userId: user.id, role: 'lector' });

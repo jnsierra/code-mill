@@ -30,7 +30,7 @@ beforeAll(async () => {
   for (const name of ['clasificador', 'desarrollador', 'revisor', 'retirado', 'de-cara']) {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: {
         name,
         engine: 'claude',
@@ -57,7 +57,11 @@ function agentId(name: string): string {
 }
 
 function patchAgent(name: string, payload: Record<string, unknown>) {
-  return admin.request({ method: 'PATCH', url: `/api/agents/${agentId(name)}`, payload });
+  return admin.request({
+    method: 'PATCH',
+    url: `${ctx.projectApi}/agents/${agentId(name)}`,
+    payload,
+  });
 }
 
 /** Un flujo con los seis tipos de paso. */
@@ -137,13 +141,13 @@ async function createFlow(definition: unknown = simple(), overrides: Record<stri
     definition,
     ...overrides,
   };
-  const response = await admin.request({ method: 'POST', url: '/api/flows', payload });
+  const response = await admin.request({ method: 'POST', url: `${ctx.projectApi}/flows`, payload });
   expect(response.statusCode, response.body).toBe(201);
   return flowSaveResponseSchema.parse(response.json()).flow;
 }
 
 async function detail(id: string) {
-  const response = await lector.request({ method: 'GET', url: `/api/flows/${id}` });
+  const response = await lector.request({ method: 'GET', url: `${ctx.projectApi}/flows/${id}` });
   expect(response.statusCode, response.body).toBe(200);
   return flowDetailResponseSchema.parse(response.json());
 }
@@ -151,7 +155,7 @@ async function detail(id: string) {
 function saveVersion(id: string, definition: unknown) {
   return admin.request({
     method: 'POST',
-    url: `/api/flows/${id}/versions`,
+    url: `${ctx.projectApi}/flows/${id}/versions`,
     payload: { definition },
   });
 }
@@ -194,7 +198,7 @@ describe('crear y versionar flujos', () => {
 
   it('la lista trae versión, pasos y agentes asignados', async () => {
     const flow = await createFlow(sixTypes());
-    const response = await lector.request({ method: 'GET', url: '/api/flows' });
+    const response = await lector.request({ method: 'GET', url: `${ctx.projectApi}/flows` });
     const { flows } = flowListResponseSchema.parse(response.json());
 
     expect(flows.find((item) => item.id === flow.id)).toMatchObject({
@@ -215,7 +219,10 @@ describe('crear y versionar flujos', () => {
     expect(data.versions.map((version) => version.version)).toEqual([2, 1]);
     expect(data.current.definition.steps[0]).toMatchObject({ config: { agent: 'clasificador' } });
 
-    const old = await lector.request({ method: 'GET', url: `/api/flows/${flow.id}/versions/1` });
+    const old = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/flows/${flow.id}/versions/1`,
+    });
     expect(flowVersionContentSchema.parse(old.json())).toMatchObject({
       version: 1,
       createdByEmail: admin.user.email,
@@ -223,7 +230,7 @@ describe('crear y versionar flujos', () => {
     });
     const missing = await lector.request({
       method: 'GET',
-      url: `/api/flows/${flow.id}/versions/9`,
+      url: `${ctx.projectApi}/flows/${flow.id}/versions/9`,
     });
     expect(missing.statusCode).toBe(404);
   });
@@ -251,7 +258,7 @@ describe('crear y versionar flujos', () => {
     await saveVersion(flow.id, simple('clasificador'));
     const restored = await admin.request({
       method: 'POST',
-      url: `/api/flows/${flow.id}/restore`,
+      url: `${ctx.projectApi}/flows/${flow.id}/restore`,
       payload: { version: 1 },
     });
     expect(restored.statusCode, restored.body).toBe(201);
@@ -264,13 +271,13 @@ describe('crear y versionar flujos', () => {
     // Restaurar la vigente no cambia nada.
     const again = await admin.request({
       method: 'POST',
-      url: `/api/flows/${flow.id}/restore`,
+      url: `${ctx.projectApi}/flows/${flow.id}/restore`,
       payload: { version: 3 },
     });
     expect(again.statusCode).toBe(409);
     const missing = await admin.request({
       method: 'POST',
-      url: `/api/flows/${flow.id}/restore`,
+      url: `${ctx.projectApi}/flows/${flow.id}/restore`,
       payload: { version: 8 },
     });
     expect(missing.statusCode).toBe(404);
@@ -297,7 +304,7 @@ describe('crear y versionar flujos', () => {
     const flow = await createFlow();
     const repeated = await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: { name: flow.name, definition: simple() },
     });
     expect(repeated.statusCode).toBe(409);
@@ -305,7 +312,7 @@ describe('crear y versionar flujos', () => {
 
     const invalid = await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: { name: 'Con Espacios', definition: simple() },
     });
     expect(invalid.statusCode).toBe(400);
@@ -313,13 +320,15 @@ describe('crear y versionar flujos', () => {
 
   it('un flujo que no existe responde 404', async () => {
     const id = '7f1f0a3e-8d4c-4a57-9d0e-2a4a6a3a9b10';
-    expect((await lector.request({ method: 'GET', url: `/api/flows/${id}` })).statusCode).toBe(404);
+    expect(
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/flows/${id}` })).statusCode,
+    ).toBe(404);
     expect((await saveVersion(id, simple())).statusCode).toBe(404);
     expect(
       (
         await admin.request({
           method: 'PATCH',
-          url: `/api/flows/${id}`,
+          url: `${ctx.projectApi}/flows/${id}`,
           payload: { active: false },
         })
       ).statusCode,
@@ -427,7 +436,7 @@ describe('definiciones rechazadas', () => {
   it.each(cases)('al crear: %s', async (_label, definition, expected) => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: { name: `rechazado-${(counter += 1)}`, definition },
     });
 
@@ -441,12 +450,12 @@ describe('definiciones rechazadas', () => {
     const name = `rechazado-${(counter += 1)}`;
     await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: { name, definition: simple('inventado') },
     });
 
     const { flows } = flowListResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: '/api/flows' })).json(),
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/flows` })).json(),
     );
     expect(flows.some((flow) => flow.name === name)).toBe(false);
     const entries = await ctx.database.db
@@ -474,7 +483,7 @@ describe('definiciones rechazadas', () => {
     }));
     const response = await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: { name: `rechazado-${(counter += 1)}`, definition: { steps } },
     });
     const { error } = response.json<{ error: string }>();
@@ -488,7 +497,7 @@ describe('definiciones rechazadas', () => {
   it('no se restaura una versión cuyos agentes ya no sirven, y el detalle lo avisa', async () => {
     const created = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: {
         name: 'temporal',
         engine: 'claude',
@@ -503,13 +512,13 @@ describe('definiciones rechazadas', () => {
     await saveVersion(flow.id, simple('desarrollador'));
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${temporalId}`,
+      url: `${ctx.projectApi}/agents/${temporalId}`,
       payload: { active: false },
     });
 
     const restored = await admin.request({
       method: 'POST',
-      url: `/api/flows/${flow.id}/restore`,
+      url: `${ctx.projectApi}/flows/${flow.id}/restore`,
       payload: { version: 1 },
     });
     expect(restored.statusCode).toBe(400);
@@ -520,13 +529,13 @@ describe('definiciones rechazadas', () => {
     expect((await detail(other.id)).problems).toEqual([]);
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${temporalId}`,
+      url: `${ctx.projectApi}/agents/${temporalId}`,
       payload: { active: true },
     });
     const uses = await createFlow(simple('temporal'));
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${temporalId}`,
+      url: `${ctx.projectApi}/agents/${temporalId}`,
       payload: { active: false },
     });
     expect((await detail(uses.id)).problems).toMatchObject([
@@ -540,7 +549,7 @@ describe('ajustes de un flujo', () => {
     const flow = await createFlow();
     const renamed = await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { name: `${flow.name}-b`, description: 'Otra' },
     });
     expect(renamed.statusCode, renamed.body).toBe(200);
@@ -548,7 +557,7 @@ describe('ajustes de un flujo', () => {
 
     const off = await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: false },
     });
     expect(off.json()).toMatchObject({ flow: { active: false } });
@@ -558,7 +567,7 @@ describe('ajustes de un flujo', () => {
 
     const on = await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: true },
     });
     expect(on.json()).toMatchObject({ flow: { active: true } });
@@ -569,11 +578,15 @@ describe('ajustes de un flujo', () => {
     const b = await createFlow();
     const clash = await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${b.id}`,
+      url: `${ctx.projectApi}/flows/${b.id}`,
       payload: { name: a.name },
     });
     expect(clash.statusCode).toBe(409);
-    const empty = await admin.request({ method: 'PATCH', url: `/api/flows/${b.id}`, payload: {} });
+    const empty = await admin.request({
+      method: 'PATCH',
+      url: `${ctx.projectApi}/flows/${b.id}`,
+      payload: {},
+    });
     expect(empty.statusCode).toBe(400);
   });
 
@@ -581,7 +594,7 @@ describe('ajustes de un flujo', () => {
     const flow = await createFlow();
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: false },
     });
     expect((await saveVersion(flow.id, simple('clasificador'))).statusCode).toBe(201);
@@ -592,7 +605,10 @@ describe('exportar', () => {
   it('descarga un JSON que el panel sabe volver a leer', async () => {
     const flow = await createFlow(sixTypes());
     await saveVersion(flow.id, simple());
-    const response = await lector.request({ method: 'GET', url: `/api/flows/${flow.id}/export` });
+    const response = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/flows/${flow.id}/export`,
+    });
 
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toContain('application/json');
@@ -605,14 +621,19 @@ describe('exportar', () => {
     // Lo exportado se puede importar como un flujo nuevo, sin tocarlo.
     const first = await lector.request({
       method: 'GET',
-      url: `/api/flows/${flow.id}/export?version=1`,
+      url: `${ctx.projectApi}/flows/${flow.id}/export?version=1`,
     });
     expect(first.headers['content-disposition']).toContain('-v1.json');
     const parsed = parseFlowFile(first.body);
     if (!parsed.ok) throw new Error(parsed.error);
     const copy = await createFlow(parsed.definition);
     expect((await detail(copy.id)).current.definition).toEqual(
-      (await lector.request({ method: 'GET', url: `/api/flows/${flow.id}/versions/1` })).json<{
+      (
+        await lector.request({
+          method: 'GET',
+          url: `${ctx.projectApi}/flows/${flow.id}/versions/1`,
+        })
+      ).json<{
         definition: unknown;
       }>().definition,
     );
@@ -621,7 +642,10 @@ describe('exportar', () => {
 
 describe('asignar un flujo a un agente', () => {
   async function agentDetail(name: string) {
-    const response = await lector.request({ method: 'GET', url: `/api/agents/${agentId(name)}` });
+    const response = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/agents/${agentId(name)}`,
+    });
     return agentDetailResponseSchema.parse(response.json());
   }
 
@@ -641,12 +665,12 @@ describe('asignar un flujo a un agente', () => {
       { id: agentId('de-cara'), name: 'de-cara', active: true },
     ]);
     const list = agentListResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: '/api/agents' })).json(),
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents` })).json(),
     );
     expect(list.agents.find((agent) => agent.name === 'de-cara')?.flowName).toBe(first.name);
     expect(list.agents.find((agent) => agent.name === 'revisor')?.flowName).toBeNull();
     const flows = flowListResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: '/api/flows' })).json(),
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/flows` })).json(),
     );
     expect(flows.flows.find((flow) => flow.id === first.id)?.agentCount).toBe(1);
 
@@ -674,7 +698,7 @@ describe('asignar un flujo a un agente', () => {
     const flow = await createFlow();
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: false },
     });
     const inactive = await patchAgent('de-cara', { flowId: flow.id });
@@ -688,7 +712,7 @@ describe('asignar un flujo a un agente', () => {
     await patchAgent('clasificador', { flowId: flow.id });
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: false },
     });
 
@@ -705,21 +729,33 @@ describe('acceso y auditoría', () => {
   it('operador y lector consultan y exportan pero no cambian nada', async () => {
     const flow = await createFlow();
     const writes = [
-      { method: 'POST', url: '/api/flows', payload: { name: 'ajeno', definition: simple() } },
       {
         method: 'POST',
-        url: `/api/flows/${flow.id}/versions`,
+        url: `${ctx.projectApi}/flows`,
+        payload: { name: 'ajeno', definition: simple() },
+      },
+      {
+        method: 'POST',
+        url: `${ctx.projectApi}/flows/${flow.id}/versions`,
         payload: { definition: simple('clasificador') },
       },
-      { method: 'POST', url: `/api/flows/${flow.id}/restore`, payload: { version: 1 } },
-      { method: 'PATCH', url: `/api/flows/${flow.id}`, payload: { active: false } },
-      { method: 'PATCH', url: `/api/agents/${agentId('de-cara')}`, payload: { flowId: flow.id } },
+      {
+        method: 'POST',
+        url: `${ctx.projectApi}/flows/${flow.id}/restore`,
+        payload: { version: 1 },
+      },
+      { method: 'PATCH', url: `${ctx.projectApi}/flows/${flow.id}`, payload: { active: false } },
+      {
+        method: 'PATCH',
+        url: `${ctx.projectApi}/agents/${agentId('de-cara')}`,
+        payload: { flowId: flow.id },
+      },
     ] as const;
     const reads = [
-      '/api/flows',
-      `/api/flows/${flow.id}`,
-      `/api/flows/${flow.id}/versions/1`,
-      `/api/flows/${flow.id}/export`,
+      `${ctx.projectApi}/flows`,
+      `${ctx.projectApi}/flows/${flow.id}`,
+      `${ctx.projectApi}/flows/${flow.id}/versions/1`,
+      `${ctx.projectApi}/flows/${flow.id}/export`,
     ];
 
     for (const [role, session] of [
@@ -752,7 +788,7 @@ describe('acceso y auditoría', () => {
   it('sin token CSRF no se cambia nada', async () => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: { name: 'sin-csrf', definition: simple() },
       csrf: false,
     });
@@ -765,29 +801,29 @@ describe('acceso y auditoría', () => {
     await saveVersion(flow.id, simple('clasificador'));
     await admin.request({
       method: 'POST',
-      url: `/api/flows/${flow.id}/restore`,
+      url: `${ctx.projectApi}/flows/${flow.id}/restore`,
       payload: { version: 1 },
     });
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { description: 'Nueva' },
     });
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: false },
     });
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: true },
     });
     // Lo que no cambia nada no se audita.
     await saveVersion(flow.id, simple());
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${flow.id}`,
+      url: `${ctx.projectApi}/flows/${flow.id}`,
       payload: { active: true },
     });
 

@@ -19,7 +19,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
-import { apiRequest, errorMessage } from '../api.js';
+import { apiPath, apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import {
   compareFlowDefinitions,
@@ -684,7 +684,7 @@ function FlowDetail() {
           {flow.description !== '' && <p className="muted">{flow.description}</p>}
         </div>
         <div className="toolbar">
-          <a className="button" href={`/api/flows/${id}/export`} download>
+          <a className="button" href={apiPath(`/api/flows/${id}/export`)} download>
             Exportar JSON
           </a>
         </div>
@@ -807,7 +807,7 @@ function FlowDetail() {
                         <td className="actions">
                           <a
                             className="button quiet"
-                            href={`/api/flows/${id}/export?version=${version.version}`}
+                            href={apiPath(`/api/flows/${id}/export?version=${version.version}`)}
                             download
                           >
                             Exportar

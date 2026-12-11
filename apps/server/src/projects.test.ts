@@ -7,6 +7,7 @@ import { createTestContext, type LoggedIn, type TestContext } from './testing.js
 const { auditLog } = schema;
 
 let ctx: TestContext;
+/** Superadmin: los proyectos son globales y solo él los crea y los cambia. */
 let admin: LoggedIn;
 let operador: LoggedIn;
 let lector: LoggedIn;
@@ -14,7 +15,7 @@ let counter = 0;
 
 beforeAll(async () => {
   ctx = await createTestContext();
-  admin = await ctx.loginAs('admin');
+  admin = await ctx.loginAs('superadmin');
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 });
@@ -52,7 +53,7 @@ describe('proyectos', () => {
       allowedNetworkHosts: ['API.example.com', '*.npmjs.org'],
     });
     const detail = projectDetailResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+      (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
     );
 
     expect(detail.project).toMatchObject({
@@ -72,7 +73,7 @@ describe('proyectos', () => {
       payload: { slackChannelId: 'C0LISTA0001' },
     });
     const list = projectListResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: '/api/projects' })).json(),
+      (await admin.request({ method: 'GET', url: '/api/projects' })).json(),
     );
 
     expect(list.projects.find((item) => item.id === project.id)).toMatchObject({
@@ -144,7 +145,7 @@ describe('proyectos', () => {
   it('nace con el autor de commits por defecto, que se edita y se audita', async () => {
     const project = await createProject();
     const before = projectDetailResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+      (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
     );
     expect(before.project).toMatchObject({
       gitAuthorName: 'code-mill',
@@ -172,7 +173,7 @@ describe('proyectos', () => {
     const project = await createProject({ repoUrl: ssh });
     const detail = async () =>
       projectDetailResponseSchema.parse(
-        (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+        (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
       ).project;
     expect((await detail()).gitAccount).toBeNull();
 
@@ -197,7 +198,7 @@ describe('proyectos', () => {
       gitAccount: 'banco',
     });
     const detail = projectDetailResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+      (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
     );
     expect(detail.project.gitAccount).toBe('banco');
     expect((await audit(project.id))[0]?.details).toMatchObject({ gitAccount: 'banco' });
@@ -245,7 +246,7 @@ describe('proyectos', () => {
   it('nace con .github/ protegida; las barreras del push se editan y se auditan', async () => {
     const project = await createProject();
     const before = projectDetailResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
+      (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
     );
     expect(before.project).toMatchObject({
       forbiddenBranches: [],
@@ -441,9 +442,10 @@ describe('canales y usuarios de Slack', () => {
 });
 
 describe('permisos de proyectos', () => {
-  it('operador y lector consultan pero no cambian nada', async () => {
+  it('ni el admin de un proyecto cambia proyectos: es cosa de un superadmin', async () => {
     const project = await createProject();
-    for (const session of [operador, lector]) {
+    const projectAdmin = await ctx.loginAs('admin');
+    for (const session of [projectAdmin, operador, lector]) {
       expect((await session.request({ method: 'GET', url: '/api/projects' })).statusCode).toBe(200);
       const attempts = [
         { method: 'POST', url: '/api/projects', payload: valid() },
@@ -467,6 +469,59 @@ describe('permisos de proyectos', () => {
       }
     }
     expect(await audit(project.id)).toHaveLength(1);
+  });
+
+  it('cada persona ve solo sus proyectos; un superadmin, todos', async () => {
+    const hidden = await createProject();
+    const names = async (session: LoggedIn) =>
+      projectListResponseSchema
+        .parse((await session.request({ method: 'GET', url: '/api/projects' })).json())
+        .projects.map((project) => project.name);
+
+    // Miembros del proyecto A: no saben del B ni de los que crea esta prueba.
+    for (const session of [operador, lector]) {
+      expect(await names(session)).toEqual(['proyecto-de-pruebas']);
+    }
+    const inB = await ctx.loginAs('lector', { projectId: ctx.otherProjectId });
+    expect(await names(inB)).toEqual(['otro-proyecto-de-pruebas']);
+    const all = await names(admin);
+    expect(all).toContain(hidden.name);
+    expect(all).toContain('proyecto-de-pruebas');
+    expect(all).toContain('otro-proyecto-de-pruebas');
+  });
+
+  it('el detalle de un proyecto ajeno responde el mismo 404 que uno que no existe', async () => {
+    const own = await lector.request({ method: 'GET', url: `/api/projects/${ctx.projectId}` });
+    expect(own.statusCode).toBe(200);
+    expect(projectDetailResponseSchema.parse(own.json()).project.name).toBe('proyecto-de-pruebas');
+
+    const foreign = await lector.request({
+      method: 'GET',
+      url: `/api/projects/${ctx.otherProjectId}`,
+    });
+    const missing = await lector.request({
+      method: 'GET',
+      url: '/api/projects/00000000-0000-4000-8000-000000000000',
+    });
+    expect(foreign.statusCode).toBe(404);
+    expect(foreign.body).toBe(missing.body);
+    // Un superadmin sí lo ve, sin ser miembro.
+    const root = await admin.request({ method: 'GET', url: `/api/projects/${ctx.otherProjectId}` });
+    expect(root.statusCode).toBe(200);
+  });
+
+  it('la auditoría de un proyecto lleva su project_id', async () => {
+    const project = await createProject();
+    await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: { defaultBranch: 'develop' },
+    });
+    const entries = await audit(project.id);
+    expect(entries.map((entry) => [entry.action, entry.projectId])).toEqual([
+      ['project.create', project.id],
+      ['project.update', project.id],
+    ]);
   });
 
   it('sin sesión responde 401', async () => {

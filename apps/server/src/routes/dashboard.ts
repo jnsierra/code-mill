@@ -1,4 +1,5 @@
 import {
+  PROJECT_API_PREFIX,
   dashboardQuerySchema,
   updateSettingsRequestSchema,
   type DashboardResponse,
@@ -9,7 +10,8 @@ import { schema, type Db } from '@code-mill/db';
 import { asc, eq, gte, inArray, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../audit.js';
-import { requireAuth } from '../auth/access-control.js';
+import { requireAuth, requireProject } from '../auth/access-control.js';
+import { inProject } from '../projects/scope.js';
 import { readSettings } from '../runs/service.js';
 import type { DbOrTx } from '../skills/service.js';
 import { listRunners } from './runners.js';
@@ -26,22 +28,31 @@ async function panelSettings(db: DbOrTx): Promise<PanelSettings> {
   };
 }
 
-/** Tablero (todos los roles) y ajustes globales (solo `admin`). */
+/**
+ * Tablero de un proyecto (todos sus miembros) y ajustes globales (solo `superadmin`). El tablero
+ * cuenta solo las ejecuciones del proyecto; la pausa, el tope de concurrencia y los runners son
+ * globales y se muestran tal cual.
+ */
 export function registerDashboardRoutes(app: FastifyInstance, db: Db): void {
-  app.get('/api/dashboard', { config: { access: 'lector' } }, async (request) => {
+  app.get(`${PROJECT_API_PREFIX}/dashboard`, { config: { access: 'lector' } }, async (request) => {
+    const projectId = requireProject(request).id;
     const query = dashboardQuerySchema.parse(request.query);
     // Sin fecha, las últimas 24 horas.
     const since = query.since ?? new Date(Date.now() - 24 * 60 * 60 * 1000);
 
     const [current, active, queued, runners, [queuedCount], [today]] = await Promise.all([
       panelSettings(db),
-      selectRuns(db, inArray(runs.status, ['preparing', 'running', 'cancelling']), 50),
-      selectRuns(db, eq(runs.status, 'queued'), 20, 'oldest'),
+      selectRuns(
+        db,
+        inProject(runs, projectId, inArray(runs.status, ['preparing', 'running', 'cancelling'])),
+        50,
+      ),
+      selectRuns(db, inProject(runs, projectId, eq(runs.status, 'queued')), 20, 'oldest'),
       listRunners(db),
       db
         .select({ count: sql<number>`count(*)::int` })
         .from(runs)
-        .where(eq(runs.status, 'queued')),
+        .where(inProject(runs, projectId, eq(runs.status, 'queued'))),
       db
         .select({
           runs: sql<number>`count(*)::int`,
@@ -50,7 +61,7 @@ export function registerDashboardRoutes(app: FastifyInstance, db: Db): void {
           costUsd: sql<number>`coalesce(sum(${runs.costUsd}), 0)::float8`,
         })
         .from(runs)
-        .where(gte(runs.createdAt, since)),
+        .where(inProject(runs, projectId, gte(runs.createdAt, since))),
     ]);
 
     return {
@@ -70,11 +81,11 @@ export function registerDashboardRoutes(app: FastifyInstance, db: Db): void {
     } satisfies DashboardResponse;
   });
 
-  app.get('/api/settings', { config: { access: 'admin' } }, async () => ({
+  app.get('/api/settings', { config: { access: 'superadmin' } }, async () => ({
     settings: await panelSettings(db),
   }));
 
-  app.patch('/api/settings', { config: { access: 'admin' } }, async (request) => {
+  app.patch('/api/settings', { config: { access: 'superadmin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const body = updateSettingsRequestSchema.parse(request.body);
     const changes: [SettingKey, unknown][] = [];
@@ -99,6 +110,7 @@ export function registerDashboardRoutes(app: FastifyInstance, db: Db): void {
       const after = await panelSettings(tx);
       await recordAudit(tx, {
         actorUserId: actor.id,
+        projectId: null,
         action: 'settings.update',
         entityType: 'settings',
         entityId: null,

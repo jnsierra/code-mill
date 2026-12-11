@@ -4,13 +4,15 @@ import {
   type SkillDetailResponse,
   type SkillSummary,
 } from '@code-mill/core';
+import { PROJECT_API_PREFIX } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
-import { requireAuth } from '../auth/access-control.js';
+import { requireAuth, requireProject } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
+import { inProject } from '../projects/scope.js';
 import { isForeignKeyViolation } from '../pg-errors.js';
 import { readSkillArchive, writeSkillArchive } from '../skills/archive.js';
 import { createSkillSaver } from '../skills/save.js';
@@ -36,10 +38,23 @@ const isCurrentAgentVersion = sql`
     select max(v.version) from agent_versions v where v.agent_id = "agent_versions"."agent_id"
   )`;
 
-/** Skills: cualquier sesión las consulta y exporta; solo `admin` las cambia. */
+const P = PROJECT_API_PREFIX;
+
+/** Skills de un proyecto: cualquier miembro las consulta y exporta; solo su `admin` las cambia. */
 export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
   const saveSkill = createSkillSaver(db);
 
+  /** La skill, si es del proyecto; si no, el mismo 404 que si no existiera. */
+  async function findSkill(projectId: string, id: string) {
+    const [skill] = await db
+      .select()
+      .from(skills)
+      .where(inProject(skills, projectId, eq(skills.id, id)));
+    if (!skill) throw new HttpError(404, 'not_found', 'La skill no existe');
+    return skill;
+  }
+
+  /** Versión de una skill que ya se encontró en el proyecto (`findSkill`). */
   async function findVersion(skillId: string, version: number) {
     const [row] = await db
       .select()
@@ -49,7 +64,8 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
     return row;
   }
 
-  app.get('/api/skills', { config: { access: 'lector' } }, async () => {
+  app.get(`${P}/skills`, { config: { access: 'lector' } }, async (request) => {
+    const projectId = requireProject(request).id;
     const rows = await db
       .select({
         skill: skills,
@@ -61,18 +77,18 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
             and av.version = (select max(v.version) from agent_versions v where v.agent_id = av.agent_id))`,
       })
       .from(skills)
+      .where(inProject(skills, projectId))
       .orderBy(asc(skills.name));
     const list: SkillSummary[] = rows.map(({ skill, ...extra }) => ({ ...skill, ...extra }));
     return { skills: list };
   });
 
   app.get(
-    '/api/skills/:id',
+    `${P}/skills/:id`,
     { config: { access: 'lector' } },
     async (request): Promise<SkillDetailResponse> => {
       const { id } = idParamsSchema.parse(request.params);
-      const [skill] = await db.select().from(skills).where(eq(skills.id, id));
-      if (!skill) throw new HttpError(404, 'not_found', 'La skill no existe');
+      const skill = await findSkill(requireProject(request).id, id);
 
       const versions = await db
         .select({
@@ -120,20 +136,20 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
   );
 
   app.get(
-    '/api/skills/:id/versions/:version',
+    `${P}/skills/:id/versions/:version`,
     { config: { access: 'lector' } },
     async (request) => {
       const { id, version } = versionParamsSchema.parse(request.params);
+      await findSkill(requireProject(request).id, id);
       const row = await findVersion(id, version);
       return describeVersion(row, await loadContent(db, row.id, row.skillMd));
     },
   );
 
-  app.get('/api/skills/:id/export', { config: { access: 'lector' } }, async (request, reply) => {
+  app.get(`${P}/skills/:id/export`, { config: { access: 'lector' } }, async (request, reply) => {
     const { id } = idParamsSchema.parse(request.params);
     const query = exportQuerySchema.parse(request.query);
-    const [skill] = await db.select().from(skills).where(eq(skills.id, id));
-    if (!skill) throw new HttpError(404, 'not_found', 'La skill no existe');
+    const skill = await findSkill(requireProject(request).id, id);
     const row =
       query.version === undefined
         ? await latestVersion(db, id)
@@ -148,7 +164,7 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
   });
 
   app.post(
-    '/api/skills',
+    `${P}/skills`,
     { config: { access: 'admin' }, bodyLimit: SKILL_BODY_LIMIT },
     async (request, reply) => {
       const actor = requireAuth(request).user;
@@ -156,14 +172,14 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
       const result = await saveSkill(
         actor,
         () => ({ skillMd: body.skillMd, files: resolveFiles(body.files, null) }),
-        { ifNameExists: 'reject', action: 'skill.create' },
+        { projectId: requireProject(request).id, ifNameExists: 'reject', action: 'skill.create' },
       );
       return reply.code(201).send(result);
     },
   );
 
   app.post(
-    '/api/skills/:id/versions',
+    `${P}/skills/:id/versions`,
     { config: { access: 'admin' }, bodyLimit: SKILL_BODY_LIMIT },
     async (request, reply) => {
       const actor = requireAuth(request).user;
@@ -172,19 +188,27 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
       const result = await saveSkill(
         actor,
         (current) => ({ skillMd: body.skillMd, files: resolveFiles(body.files, current) }),
-        { skillId: id, ifNameExists: 'reject', action: 'skill.update' },
+        {
+          projectId: requireProject(request).id,
+          skillId: id,
+          ifNameExists: 'reject',
+          action: 'skill.update',
+        },
       );
       return reply.code(201).send(result);
     },
   );
 
-  app.post('/api/skills/:id/restore', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post(`${P}/skills/:id/restore`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const { version } = restoreSkillRequestSchema.parse(request.body);
+    const projectId = requireProject(request).id;
+    await findSkill(projectId, id);
     const row = await findVersion(id, version);
     const content = await loadContent(db, row.id, row.skillMd);
     const result = await saveSkill(actor, () => content, {
+      projectId,
       skillId: id,
       ifNameExists: 'reject',
       action: 'skill.restore',
@@ -194,7 +218,7 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
   });
 
   app.post(
-    '/api/skills/import',
+    `${P}/skills/import`,
     { config: { access: 'admin' }, bodyLimit: SKILL_BODY_LIMIT },
     async (request, reply) => {
       const actor = requireAuth(request).user;
@@ -207,6 +231,7 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
       }
       const content = readSkillArchive(request.body);
       const result = await saveSkill(actor, () => content, {
+        projectId: requireProject(request).id,
         ifNameExists: 'add-version',
         action: 'skill.import',
       });
@@ -214,16 +239,21 @@ export function registerSkillRoutes(app: FastifyInstance, db: Db): void {
     },
   );
 
-  app.delete('/api/skills/:id', { config: { access: 'admin' } }, async (request, reply) => {
+  app.delete(`${P}/skills/:id`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
+    const projectId = requireProject(request).id;
     try {
       await db.transaction(async (tx) => {
         const last = await latestVersion(tx, id);
-        const [removed] = await tx.delete(skills).where(eq(skills.id, id)).returning();
+        const [removed] = await tx
+          .delete(skills)
+          .where(inProject(skills, projectId, eq(skills.id, id)))
+          .returning();
         if (!removed) throw new HttpError(404, 'not_found', 'La skill no existe');
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId,
           action: 'skill.delete',
           entityType: 'skill',
           entityId: id,

@@ -116,14 +116,17 @@ Variables (en `.env`, documentadas en `.env.example`): `ADMIN_EMAIL` y `ADMIN_PA
 **Proteger una ruta.** Toda ruta bajo `/api` declara su acceso; si no, el servidor no arranca:
 
 ```ts
-app.post('/api/projects', { config: { access: 'admin' } }, async (request) => {
+app.post(`${PROJECT_API_PREFIX}/agents`, { config: { access: 'admin' } }, async (request) => {
   const actor = requireAuth(request).user;
-  const body = createProjectRequestSchema.parse(request.body); // un fallo sale como 400
+  const projectId = requireProject(request).id; // nunca de los parámetros a mano
+  const body = createAgentRequestSchema.parse(request.body); // un fallo sale como 400
   ...
 });
 ```
 
-`access` es `'public'` o el rol mínimo: `'lector'` (cualquier sesión), `'operador'` o `'admin'`. Los roles son jerárquicos. El único punto de control es `installAccessControl` en `apps/server/src/auth/access-control.ts` (origen, sesión, CSRF y rol); no se comprueban roles dentro de los manejadores. Los errores se lanzan con `HttpError` y salen como `{ error, code }`.
+**(Multi-proyecto, M2)** Hay dos clases de rutas. Las de datos de un proyecto cuelgan de `/api/p/:projectId/...` (`PROJECT_API_PREFIX`) y su `access` es el rol mínimo **dentro de ese proyecto**: `'lector'`, `'operador'` o `'admin'` (jerárquicos; un superadmin cuenta como `admin` en todos). Las globales (`/api/auth`, `/api/projects`, `/api/users`, `/api/runners`, `/api/settings`) declaran `'public'`, `'runner'`, `'lector'` (cualquier sesión) o `'superadmin'`; el servidor no arranca si una global declara `operador` o `admin`, y `access.test.ts` falla si aparece una global nueva que no esté en su lista `GLOBAL_ROUTES`. Quien no es miembro del proyecto recibe 404, no 403. El único punto de control es `installAccessControl` en `apps/server/src/auth/access-control.ts` (origen, sesión, CSRF, membresía y rol); no se comprueban roles dentro de los manejadores. Los errores se lanzan con `HttpError` y salen como `{ error, code }`.
+
+En una ruta de proyecto, toda consulta a una tabla con `project_id` se acota con `inProject` (`apps/server/src/projects/scope.ts`), también los ids que llegan en el cuerpo: uno de otro proyecto responde igual que uno que no existe. No hay rol global: `users.role` ya no existe; el rol está en `project_members`. Detalle y pendientes, en `docs/fases/multi-proyecto/M2-acceso-api.md`.
 
 **CSRF.** Toda petición que no sea `GET` necesita la cabecera `X-CSRF-Token`. En el panel la pone `apiRequest` (`apps/web/src/api.ts`); no uses `fetch` directo contra `/api`.
 
@@ -134,6 +137,7 @@ await db.transaction(async (tx) => {
   const [row] = await tx.insert(projects).values(body).returning();
   await recordAudit(tx, {
     actorUserId: actor.id,
+    projectId: row.id, // obligatorio; `null` solo en acciones globales (usuarios, runners, ajustes)
     action: 'project.create', // entidad.verbo
     entityType: 'project',
     entityId: row.id,
@@ -146,7 +150,7 @@ Nunca pongas contraseñas, tokens ni identificadores de sesión en `details`; `r
 
 **Panel.** Las pantallas y el rol mínimo para verlas están en `PANEL_SECTIONS` (`packages/core/src/access.ts`); el contenido de cada una se registra en `PAGES` de `apps/web/src/App.tsx`. El panel solo oculta; la API es quien impide.
 
-**Pruebas de API.** `createTestContext()` de `apps/server/src/testing.ts` levanta la aplicación sobre una base temporal y da `loginAs('admin' | 'operador' | 'lector')`, cuyo `request()` ya envía cookie y token CSRF. Necesitan `pnpm db:up`, como las de `packages/db`.
+**Pruebas de API.** `createTestContext()` de `apps/server/src/testing.ts` levanta la aplicación sobre una base temporal y crea dos proyectos (`projectId`/`projectApi` y `otherProjectId`/`otherProjectApi`) y da `loginAs('admin' | 'operador' | 'lector' | 'superadmin', { projectId? })`: un rol es miembro solo de ese proyecto (el A si no se dice) y `superadmin` de ninguno. Su `request()` ya envía cookie y token CSRF. Un recurso nuevo con id en la ruta suma su caso a `isolation.test.ts`. Necesitan `pnpm db:up`, como las de `packages/db`.
 
 Dos pruebas vigilan todas las rutas: `access.test.ts` las recorre sola y exige 401 sin sesión, y `secrets.test.ts` captura cada respuesta para comprobar que ningún secreto sale completo. Al agregar rutas que devuelvan secretos o datos derivados, súmalas a la segunda.
 

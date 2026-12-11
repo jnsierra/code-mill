@@ -60,7 +60,7 @@ export const projectSchema = z.object({
 });
 export type Project = z.infer<typeof projectSchema>;
 
-/** Rol de una persona dentro de un proyecto. Los mismos valores que el rol global transitorio. */
+/** Rol de una persona dentro de un proyecto. */
 export const projectMemberSchema = z.object({
   id,
   projectId: id,
@@ -434,8 +434,6 @@ export const userSchema = z.object({
   id,
   email: z.email(),
   name: z.string(),
-  /** Transitorio: rige hasta la M2, que lo sustituye por `isSuperadmin` y los miembros. */
-  role: userRoleSchema,
   /** Crea proyectos y usuarios; ve todos los proyectos. */
   isSuperadmin: z.boolean(),
   active: z.boolean(),

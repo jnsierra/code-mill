@@ -3,7 +3,7 @@ import { Link, NavLink, Outlet, useLocation } from 'react-router';
 import { Icon, type IconName } from './icons.js';
 import { useDashboard } from './lib/dashboard.js';
 import { Logo } from './Logo.js';
-import { useCurrentUser, useLogout } from './session.js';
+import { useCurrentUser, useLogout, usePanelAccess } from './session.js';
 import { ThemeSwitch } from './ThemeSwitch.js';
 
 /** El icono de cada sección; `icons.tsx` tiene uno con el mismo nombre que su ruta. */
@@ -69,6 +69,7 @@ function Breadcrumb() {
 
 export function Layout() {
   const user = useCurrentUser();
+  const access = usePanelAccess();
   const logout = useLogout();
   const shownName = user.name === '' ? user.email : user.name;
 
@@ -80,7 +81,7 @@ export function Layout() {
           <span>code-mill</span>
         </p>
         <nav aria-label="Secciones">
-          {sectionsForRole(user.role).map((section) => (
+          {sectionsForRole(access.role, access.isSuperadmin).map((section) => (
             <NavLink
               key={section.path}
               to={`/${section.path}`}
@@ -105,7 +106,10 @@ export function Layout() {
                 {initials(shownName)}
               </span>
               <span className="who-name">{shownName}</span>
-              <span className="badge outline">{user.role}</span>
+              <span className="badge outline">
+                {access.isSuperadmin ? 'superadmin' : access.role}
+              </span>
+              {access.project && <span className="badge outline">{access.project.name}</span>}
             </div>
             <button
               type="button"

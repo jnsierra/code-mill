@@ -41,7 +41,7 @@ async function createSkill(
 ) {
   const response = await admin.request({
     method: 'POST',
-    url: '/api/skills',
+    url: `${ctx.projectApi}/skills`,
     payload: { skillMd: md(name), files },
   });
   expect(response.statusCode, response.body).toBe(201);
@@ -49,11 +49,11 @@ async function createSkill(
 }
 
 function saveVersion(id: string, payload: Record<string, unknown>) {
-  return admin.request({ method: 'POST', url: `/api/skills/${id}/versions`, payload });
+  return admin.request({ method: 'POST', url: `${ctx.projectApi}/skills/${id}/versions`, payload });
 }
 
 async function detail(id: string) {
-  const response = await lector.request({ method: 'GET', url: `/api/skills/${id}` });
+  const response = await lector.request({ method: 'GET', url: `${ctx.projectApi}/skills/${id}` });
   expect(response.statusCode, response.body).toBe(200);
   return skillDetailResponseSchema.parse(response.json());
 }
@@ -64,7 +64,7 @@ function importZip(entries: Record<string, string | Uint8Array>, session = admin
   );
   return session.request({
     method: 'POST',
-    url: '/api/skills/import',
+    url: `${ctx.projectApi}/skills/import`,
     payload: Buffer.from(data),
     headers: { 'content-type': 'application/zip' },
   });
@@ -118,7 +118,12 @@ describe('crear y versionar', () => {
     ]);
 
     const first = skillVersionContentSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/skills/${skill.id}/versions/1` })).json(),
+      (
+        await lector.request({
+          method: 'GET',
+          url: `${ctx.projectApi}/skills/${skill.id}/versions/1`,
+        })
+      ).json(),
     );
     expect(first.skillMd).toBe(md(name));
     expect(first.files.map((file) => file.path)).toEqual(['notas.txt']);
@@ -148,7 +153,7 @@ describe('crear y versionar', () => {
 
     const restored = await admin.request({
       method: 'POST',
-      url: `/api/skills/${skill.id}/restore`,
+      url: `${ctx.projectApi}/skills/${skill.id}/restore`,
       payload: { version: 1 },
     });
     expect(restored.statusCode, restored.body).toBe(201);
@@ -203,7 +208,7 @@ describe('validación', () => {
   ])('rechaza SKILL.md %s', async (_name, skillMd) => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/skills',
+      url: `${ctx.projectApi}/skills`,
       payload: { skillMd },
     });
 
@@ -226,7 +231,7 @@ describe('validación', () => {
   ])('rechaza el adjunto con ruta %j', async (path) => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/skills',
+      url: `${ctx.projectApi}/skills`,
       payload: { skillMd: md(nextName()), files: [{ path, contentBase64: b64('x') }] },
     });
 
@@ -236,7 +241,7 @@ describe('validación', () => {
   it('rechaza rutas repetidas aunque cambien las mayúsculas', async () => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/skills',
+      url: `${ctx.projectApi}/skills`,
       payload: {
         skillMd: md(nextName()),
         files: [
@@ -252,7 +257,7 @@ describe('validación', () => {
   it('rechaza un adjunto mayor que el límite', async () => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/skills',
+      url: `${ctx.projectApi}/skills`,
       payload: {
         skillMd: md(nextName()),
         files: [{ path: 'grande.bin', contentBase64: b64(new Uint8Array(2 * 1024 * 1024 + 1)) }],
@@ -269,7 +274,7 @@ describe('validación', () => {
 
     const duplicate = await admin.request({
       method: 'POST',
-      url: '/api/skills',
+      url: `${ctx.projectApi}/skills`,
       payload: { skillMd: md(name, 'x') },
     });
     expect(duplicate.statusCode).toBe(409);
@@ -305,7 +310,10 @@ describe('importar y exportar', () => {
     });
     const before = (await detail(skill.id)).current;
 
-    const exported = await lector.request({ method: 'GET', url: `/api/skills/${skill.id}/export` });
+    const exported = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/skills/${skill.id}/export`,
+    });
     expect(exported.statusCode).toBe(200);
     expect(exported.headers['content-type']).toBe('application/zip');
     expect(exported.headers['content-disposition']).toBe(`attachment; filename="${name}-v2.zip"`);
@@ -315,15 +323,19 @@ describe('importar y exportar', () => {
       `${name}/scripts/run.sh`,
     ]);
 
-    const deleted = await admin.request({ method: 'DELETE', url: `/api/skills/${skill.id}` });
+    const deleted = await admin.request({
+      method: 'DELETE',
+      url: `${ctx.projectApi}/skills/${skill.id}`,
+    });
     expect(deleted.statusCode).toBe(204);
     expect(
-      (await lector.request({ method: 'GET', url: `/api/skills/${skill.id}` })).statusCode,
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/skills/${skill.id}` }))
+        .statusCode,
     ).toBe(404);
 
     const imported = await admin.request({
       method: 'POST',
-      url: '/api/skills/import',
+      url: `${ctx.projectApi}/skills/import`,
       payload: exported.rawPayload,
       headers: { 'content-type': 'application/zip' },
     });
@@ -354,7 +366,7 @@ describe('importar y exportar', () => {
     await saveVersion(skill.id, { skillMd: md(name, 'Nueva.') });
     const exported = await lector.request({
       method: 'GET',
-      url: `/api/skills/${skill.id}/export?version=1`,
+      url: `${ctx.projectApi}/skills/${skill.id}/export?version=1`,
     });
 
     const entries = unzipSync(exported.rawPayload);
@@ -417,7 +429,7 @@ describe('importar y exportar', () => {
     expect((await importZip({})).statusCode).toBe(400);
     const garbage = await admin.request({
       method: 'POST',
-      url: '/api/skills/import',
+      url: `${ctx.projectApi}/skills/import`,
       payload: Buffer.from('esto no es un zip'),
       headers: { 'content-type': 'application/zip' },
     });
@@ -481,7 +493,7 @@ describe('agentes que usan una skill', () => {
     expect((await detail(old.id)).agents).toEqual([]);
 
     const list = skillListResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: '/api/skills' })).json(),
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/skills` })).json(),
     );
     expect(list.skills.find((skill) => skill.id === used.id)).toMatchObject({
       latestVersion: 2,
@@ -491,10 +503,14 @@ describe('agentes que usan una skill', () => {
 
     // Ni la que usa la versión vigente ni la que usó una versión anterior se pueden borrar.
     for (const skill of [used, old]) {
-      const response = await admin.request({ method: 'DELETE', url: `/api/skills/${skill.id}` });
+      const response = await admin.request({
+        method: 'DELETE',
+        url: `${ctx.projectApi}/skills/${skill.id}`,
+      });
       expect(response.statusCode).toBe(409);
       expect(
-        (await lector.request({ method: 'GET', url: `/api/skills/${skill.id}` })).statusCode,
+        (await lector.request({ method: 'GET', url: `${ctx.projectApi}/skills/${skill.id}` }))
+          .statusCode,
       ).toBe(200);
     }
   });
@@ -505,22 +521,26 @@ describe('permisos de skills', () => {
     const skill = await createSkill();
     for (const session of [operador, lector]) {
       for (const url of [
-        '/api/skills',
-        `/api/skills/${skill.id}`,
-        `/api/skills/${skill.id}/versions/1`,
-        `/api/skills/${skill.id}/export`,
+        `${ctx.projectApi}/skills`,
+        `${ctx.projectApi}/skills/${skill.id}`,
+        `${ctx.projectApi}/skills/${skill.id}/versions/1`,
+        `${ctx.projectApi}/skills/${skill.id}/export`,
       ]) {
         expect((await session.request({ method: 'GET', url })).statusCode, url).toBe(200);
       }
       const attempts = [
-        { method: 'POST', url: '/api/skills', payload: { skillMd: md(nextName()) } },
+        { method: 'POST', url: `${ctx.projectApi}/skills`, payload: { skillMd: md(nextName()) } },
         {
           method: 'POST',
-          url: `/api/skills/${skill.id}/versions`,
+          url: `${ctx.projectApi}/skills/${skill.id}/versions`,
           payload: { skillMd: md(skill.name, 'x') },
         },
-        { method: 'POST', url: `/api/skills/${skill.id}/restore`, payload: { version: 1 } },
-        { method: 'DELETE', url: `/api/skills/${skill.id}` },
+        {
+          method: 'POST',
+          url: `${ctx.projectApi}/skills/${skill.id}/restore`,
+          payload: { version: 1 },
+        },
+        { method: 'DELETE', url: `${ctx.projectApi}/skills/${skill.id}` },
       ] as const;
       for (const attempt of attempts) {
         expect(
@@ -536,7 +556,7 @@ describe('permisos de skills', () => {
   it('importar sin token CSRF responde 403', async () => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/skills/import',
+      url: `${ctx.projectApi}/skills/import`,
       payload: Buffer.from(zipSync({ 'SKILL.md': Buffer.from(md(nextName())) })),
       headers: { 'content-type': 'application/zip' },
       csrf: false,

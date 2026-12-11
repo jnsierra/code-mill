@@ -8,10 +8,12 @@ import { runSummarySchema, runnerSummarySchema } from './runner-protocol.js';
  * API del panel para ejecuciones, tablero y ajustes.
  */
 
-/** Lanzar una ejecución. El panel dice `panel`; un cliente de la API, nada (queda `api`). */
+/**
+ * Lanzar una ejecución. El proyecto lo pone la ruta (`/api/p/:projectId/runs`), no el cuerpo.
+ * El panel dice `panel`; un cliente de la API, nada (queda `api`).
+ */
 export const launchRunRequestSchema = z.object({
   agentId: z.uuid(),
-  projectId: z.uuid(),
   instruction: z.string().trim().min(1, 'Escribe la instrucción').max(20_000),
   origin: z.enum(['panel', 'api']).default('api'),
   /** `write`: la ejecución trabaja en un branch `code-mill/<id>` nuevo y el runner lo sube. */
@@ -24,7 +26,6 @@ export const runListQuerySchema = z.object({
   status: runStatusSchema.optional(),
   origin: runOriginSchema.optional(),
   agentId: z.uuid().optional(),
-  projectId: z.uuid().optional(),
   from: z.coerce.date().optional(),
   to: z.coerce.date().optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -34,7 +35,7 @@ export type RunListQuery = z.input<typeof runListQuerySchema>;
 // ---------- Flujo en vivo (SSE) ----------
 
 /**
- * `GET /api/runs/:id/stream` es un flujo SSE. Cada evento de la ejecución llega como un mensaje
+ * `GET /api/p/:projectId/runs/:id/stream` es un flujo SSE. Cada evento de la ejecución llega como un mensaje
  * `run-event` cuyo `id` es su número de orden; al reconectar, el navegador envía ese número en
  * `Last-Event-ID` y el flujo sigue desde ahí. Cuando la ejecución termina y ya se envió todo,
  * llega `end` y el servidor cierra.

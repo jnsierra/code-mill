@@ -1,4 +1,4 @@
-import { CSRF_HEADER, apiErrorSchema, type ApiErrorCode } from '@code-mill/core';
+import { CSRF_HEADER, apiErrorSchema, projectApiPath, type ApiErrorCode } from '@code-mill/core';
 import type { z } from 'zod';
 
 /** Respuesta de error de la API, con el texto que se le muestra a la persona. */
@@ -25,6 +25,50 @@ export function setCsrfToken(token: string | undefined): void {
   csrfToken = token;
 }
 
+/*
+ * TEMPORAL (multi-proyecto, fase M2; lo sustituye la M5). La API de los datos de un proyecto vive
+ * bajo `/api/p/:projectId/...`, pero las pantallas todavía piden `/api/agents`, `/api/runs`…:
+ * aquí se les antepone el proyecto con el que trabaja el panel, que es uno solo y lo fija la
+ * sesión (`session.ts`). La M5 trae el selector y las rutas `/p/:projectId/...` del panel.
+ */
+const PROJECT_RESOURCES = [
+  'agents',
+  'skills',
+  'flows',
+  'secrets',
+  'runs',
+  'flow-runs',
+  'dashboard',
+  'skill-improvements',
+  'mcp',
+  'members',
+  'audit',
+];
+
+let currentProjectId: string | undefined;
+
+/** Lo fija la sesión: el proyecto al que van las peticiones de datos de un proyecto. */
+export function setCurrentProject(projectId: string | undefined): void {
+  currentProjectId = projectId;
+}
+
+export function currentProject(): string | undefined {
+  return currentProjectId;
+}
+
+/**
+ * Ruta real de una ruta de la API escrita sin proyecto: `/api/agents/…` pasa a
+ * `/api/p/<proyecto>/agents/…`. Las rutas globales (sesión, proyectos, usuarios, runners,
+ * ajustes) quedan igual. Las direcciones que no pasan por `apiRequest` (un `src`, un `href`, el
+ * flujo en vivo) se arman con esta función.
+ */
+export function apiPath(path: string): string {
+  if (currentProjectId === undefined) return path;
+  const match = /^\/api\/([a-z-]+)(?=[/?]|$)/.exec(path);
+  if (!match || !PROJECT_RESOURCES.includes(match[1] ?? '')) return path;
+  return `${projectApiPath(currentProjectId)}${path.slice('/api'.length)}`;
+}
+
 interface RequestOptions<T> {
   method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   body?: unknown;
@@ -47,7 +91,7 @@ export async function apiRequest<T = undefined>(
 
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await fetch(apiPath(path), {
       method,
       headers,
       credentials: 'same-origin',

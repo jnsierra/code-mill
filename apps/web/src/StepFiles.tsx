@@ -1,4 +1,5 @@
 import type { FlowRunStepFileView } from '@code-mill/core';
+import { apiPath } from './api.js';
 import { Icon } from './icons.js';
 import { formatBytes } from './lib/files.js';
 
@@ -10,7 +11,7 @@ export function previewKind(contentType: string): 'image' | 'video' | null {
 }
 
 const fileUrl = (file: FlowRunStepFileView): string =>
-  `/api/runs/${file.runId}/artifacts/${file.id}`;
+  apiPath(`/api/runs/${file.runId}/artifacts/${file.id}`);
 
 /**
  * Los archivos que dejó un paso de un flujo. Imágenes y video se ven aquí mismo: `<img>` y

@@ -1,4 +1,5 @@
 import {
+  PROJECT_API_PREFIX,
   fileDeliverySchema,
   flowDefinitionSchema,
   flowRunListQuerySchema,
@@ -9,11 +10,12 @@ import {
   type FlowRunSummary,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { asc, desc, eq, inArray, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
-import { requireAuth } from '../auth/access-control.js';
+import { requireAuth, requireProject } from '../auth/access-control.js';
 import { createFlowRun, requestFlowCancel } from '../flows/service.js';
 import { HttpError } from '../http-error.js';
+import { inProject } from '../projects/scope.js';
 import type { DbOrTx } from '../skills/service.js';
 import { idParamsSchema } from './params.js';
 
@@ -71,38 +73,60 @@ async function selectFlowRuns(
     .limit(limit);
 }
 
-async function loadFlowRunSummary(db: DbOrTx, id: string): Promise<FlowRunSummary> {
-  const [flowRun] = await selectFlowRuns(db, eq(flowRuns.id, id), 1);
+/** La corrida, si es del proyecto; si no, el mismo 404 que si no existiera. */
+async function loadFlowRunSummary(
+  db: DbOrTx,
+  projectId: string,
+  id: string,
+): Promise<FlowRunSummary> {
+  const [flowRun] = await selectFlowRuns(
+    db,
+    inProject(flowRuns, projectId, eq(flowRuns.id, id)),
+    1,
+  );
   if (!flowRun) throw new HttpError(404, 'not_found', 'La ejecución del flujo no existe');
   return flowRun;
 }
 
-/** Ejecuciones de flujo: todos los roles las ven; `operador` las lanza y las cancela. */
+const P = PROJECT_API_PREFIX;
+
+/**
+ * Ejecuciones de flujo de un proyecto: todos sus miembros las ven; un `operador` las lanza y las
+ * cancela. Pasos, eventos y archivos se leen después de encontrar la corrida en el proyecto.
+ */
 export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
-  app.get('/api/flow-runs', { config: { access: 'lector' } }, async (request) => {
+  app.get(`${P}/flow-runs`, { config: { access: 'lector' } }, async (request) => {
     const query = flowRunListQuerySchema.parse(request.query);
-    const where = and(
+    const where = inProject(
+      flowRuns,
+      requireProject(request).id,
       query.status ? eq(flowRuns.status, query.status) : undefined,
       query.agentId ? eq(flowRuns.agentId, query.agentId) : undefined,
-      query.projectId ? eq(flowRuns.projectId, query.projectId) : undefined,
       query.flowId ? eq(flowRuns.flowId, query.flowId) : undefined,
     );
     return { flowRuns: await selectFlowRuns(db, where, query.limit) };
   });
 
-  app.post('/api/flow-runs', { config: { access: 'operador' } }, async (request, reply) => {
+  app.post(`${P}/flow-runs`, { config: { access: 'operador' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
+    const projectId = requireProject(request).id;
     const body = launchFlowRunRequestSchema.parse(request.body);
-    const flowRun = await createFlowRun(db, { ...body, requestedByUserId: actor.id });
-    return reply.code(201).send({ flowRun: await loadFlowRunSummary(db, flowRun.id) });
+    // El agente de cara tiene que ser del proyecto de la ruta; el de otro proyecto no existe.
+    const [agent] = await db
+      .select({ id: agents.id })
+      .from(agents)
+      .where(inProject(agents, projectId, eq(agents.id, body.agentId)));
+    if (!agent) throw new HttpError(400, 'invalid_request', 'El agente no existe');
+    const flowRun = await createFlowRun(db, { ...body, projectId, requestedByUserId: actor.id });
+    return reply.code(201).send({ flowRun: await loadFlowRunSummary(db, projectId, flowRun.id) });
   });
 
   app.get(
-    '/api/flow-runs/:id',
+    `${P}/flow-runs/:id`,
     { config: { access: 'lector' } },
     async (request): Promise<FlowRunDetailResponse> => {
       const { id } = idParamsSchema.parse(request.params);
-      const flowRun = await loadFlowRunSummary(db, id);
+      const flowRun = await loadFlowRunSummary(db, requireProject(request).id, id);
       const [stored] = await db
         .select({ resolved: flowRuns.resolved, definition: flowVersions.definition })
         .from(flowRuns)
@@ -258,10 +282,12 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
     },
   );
 
-  app.post('/api/flow-runs/:id/cancel', { config: { access: 'operador' } }, async (request) => {
+  app.post(`${P}/flow-runs/:id/cancel`, { config: { access: 'operador' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
+    const projectId = requireProject(request).id;
+    await loadFlowRunSummary(db, projectId, id); // de otro proyecto: 404, sin tocarla
     await requestFlowCancel(db, id, actor.id);
-    return { flowRun: await loadFlowRunSummary(db, id) };
+    return { flowRun: await loadFlowRunSummary(db, projectId, id) };
   });
 }

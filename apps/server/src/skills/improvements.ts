@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import {
+  PROJECT_API_PREFIX,
   SKILL_IMPROVER_AGENT_NAME,
   SKILL_PROPOSAL_ARTIFACT,
   applySkillImprovementRequestSchema,
@@ -15,8 +16,9 @@ import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../audit.js';
-import { requireAuth } from '../auth/access-control.js';
+import { requireAuth, requireProject } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
+import { inProject } from '../projects/scope.js';
 import { idParamsSchema } from '../routes/params.js';
 import type { ArtifactStore } from '../runs/artifacts.js';
 import { createRun } from '../runs/service.js';
@@ -51,7 +53,12 @@ function eventLine(type: string, payload: Record<string, unknown>): ImprovementE
   return { type, text: text(payload.text) };
 }
 
-/** Mejora de skills: operador propone, admin decide. La IA nunca escribe una versión. */
+const P = PROJECT_API_PREFIX;
+
+/**
+ * Mejora de skills: operador propone, admin decide (los dos, del proyecto). La IA nunca escribe
+ * una versión. Una mejora es del proyecto de la ejecución que analiza.
+ */
 export function registerSkillImprovementRoutes(
   app: FastifyInstance,
   db: Db,
@@ -59,10 +66,19 @@ export function registerSkillImprovementRoutes(
 ): void {
   const saveSkill = createSkillSaver(db);
 
-  async function loadView(id: string): Promise<SkillImprovementView> {
-    const [row] = await db.select().from(skillImprovements).where(eq(skillImprovements.id, id));
-    if (!row) throw new HttpError(404, 'not_found', 'La mejora no existe');
-    return buildView(row);
+  /** La mejora, si la ejecución que analiza es del proyecto; si no, como si no existiera. */
+  async function findImprovement(projectId: string, id: string) {
+    const [found] = await db
+      .select({ row: skillImprovements })
+      .from(skillImprovements)
+      .innerJoin(runs, eq(runs.id, skillImprovements.runId))
+      .where(inProject(runs, projectId, eq(skillImprovements.id, id)));
+    if (!found) throw new HttpError(404, 'not_found', 'La mejora no existe');
+    return found.row;
+  }
+
+  async function loadView(projectId: string, id: string): Promise<SkillImprovementView> {
+    return buildView(await findImprovement(projectId, id));
   }
 
   async function buildView(
@@ -134,14 +150,18 @@ export function registerSkillImprovementRoutes(
 
   // Proponer: una ejecución normal del agente mejorador, con el proyecto de la ejecución analizada.
   app.post(
-    '/api/runs/:id/skill-improvements',
+    `${P}/runs/:id/skill-improvements`,
     { config: { access: 'operador' } },
     async (request, reply) => {
       const actor = requireAuth(request).user;
       const { id } = idParamsSchema.parse(request.params);
       const body = proposeSkillImprovementRequestSchema.parse(request.body);
+      const projectId = requireProject(request).id;
 
-      const [analyzed] = await db.select().from(runs).where(eq(runs.id, id));
+      const [analyzed] = await db
+        .select()
+        .from(runs)
+        .where(inProject(runs, projectId, eq(runs.id, id)));
       if (!analyzed) throw new HttpError(404, 'not_found', 'La ejecución no existe');
       if (!isTerminalRunStatus(analyzed.status)) {
         throw new HttpError(409, 'conflict', 'La ejecución todavía no terminó');
@@ -156,15 +176,18 @@ export function registerSkillImprovementRoutes(
       const [improver] = await db
         .select()
         .from(agents)
-        .where(eq(agents.name, SKILL_IMPROVER_AGENT_NAME));
+        .where(inProject(agents, projectId, eq(agents.name, SKILL_IMPROVER_AGENT_NAME)));
       if (!improver?.active) {
         throw new HttpError(
           409,
           'conflict',
-          `Falta el agente "${SKILL_IMPROVER_AGENT_NAME}" o está inactivo: créalo o actívalo en Agentes`,
+          `Falta el agente "${SKILL_IMPROVER_AGENT_NAME}" en este proyecto o está inactivo: créalo o actívalo en Agentes`,
         );
       }
-      const [skill] = await db.select().from(skills).where(eq(skills.id, body.skillId));
+      const [skill] = await db
+        .select()
+        .from(skills)
+        .where(inProject(skills, projectId, eq(skills.id, body.skillId)));
       const current = await latestVersion(db, body.skillId);
       if (!skill || !current) throw new HttpError(404, 'not_found', 'La skill no existe');
 
@@ -185,7 +208,7 @@ export function registerSkillImprovementRoutes(
       const improvementId = await db.transaction(async (tx) => {
         const run = await createRun(tx, {
           agentId: improver.id,
-          projectId: analyzed.projectId,
+          projectId,
           instruction,
           origin: 'panel',
           requestedByUserId: actor.id,
@@ -205,6 +228,7 @@ export function registerSkillImprovementRoutes(
         if (!row) throw new Error('no se pudo crear la mejora');
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId,
           action: 'skill_improvement.propose',
           entityType: 'skill_improvement',
           entityId: row.id,
@@ -212,33 +236,41 @@ export function registerSkillImprovementRoutes(
         });
         return row.id;
       });
-      return reply.code(201).send({ improvement: await loadView(improvementId) });
+      return reply.code(201).send({ improvement: await loadView(projectId, improvementId) });
     },
   );
 
-  app.get('/api/runs/:id/skill-improvements', { config: { access: 'lector' } }, async (request) => {
+  app.get(`${P}/runs/:id/skill-improvements`, { config: { access: 'lector' } }, async (request) => {
     const { id } = idParamsSchema.parse(request.params);
+    // La ejecución tiene que ser del proyecto; la de otro, como si no existiera.
+    const [run] = await db
+      .select({ id: runs.id })
+      .from(runs)
+      .where(inProject(runs, requireProject(request).id, eq(runs.id, id)));
+    if (!run) throw new HttpError(404, 'not_found', 'La ejecución no existe');
     const rows = await db
-      .select()
+      .select({ row: skillImprovements })
       .from(skillImprovements)
-      .where(eq(skillImprovements.runId, id))
+      .innerJoin(runs, eq(runs.id, skillImprovements.runId))
+      .where(inProject(runs, requireProject(request).id, eq(skillImprovements.runId, id)))
       .orderBy(asc(skillImprovements.createdAt));
-    return { improvements: await Promise.all(rows.map(buildView)) };
+    return { improvements: await Promise.all(rows.map(({ row }) => buildView(row))) };
   });
 
-  app.get('/api/skill-improvements/:id', { config: { access: 'lector' } }, async (request) => {
+  app.get(`${P}/skill-improvements/:id`, { config: { access: 'lector' } }, async (request) => {
     const { id } = idParamsSchema.parse(request.params);
-    return { improvement: await loadView(id) };
+    return { improvement: await loadView(requireProject(request).id, id) };
   });
 
   app.post(
-    '/api/skill-improvements/:id/apply',
+    `${P}/skill-improvements/:id/apply`,
     { config: { access: 'admin' } },
     async (request, reply) => {
       const actor = requireAuth(request).user;
       const { id } = idParamsSchema.parse(request.params);
       const { expectedCurrentVersion } = applySkillImprovementRequestSchema.parse(request.body);
-      const view = await loadView(id);
+      const projectId = requireProject(request).id;
+      const view = await loadView(projectId, id);
       if (view.status !== 'proposed') {
         throw new HttpError(409, 'conflict', `La mejora ya está "${view.status}"`);
       }
@@ -252,6 +284,7 @@ export function registerSkillImprovementRoutes(
         // Los adjuntos no los toca la IA: se conservan los de la versión vigente.
         (current) => ({ skillMd: proposed, files: current?.files ?? [] }),
         {
+          projectId,
           skillId: view.skillId,
           ifNameExists: 'reject',
           action: 'skill.update',
@@ -276,6 +309,7 @@ export function registerSkillImprovementRoutes(
             }
             await recordAudit(tx, {
               actorUserId: actor.id,
+              projectId,
               action: 'skill_improvement.apply',
               entityType: 'skill_improvement',
               entityId: id,
@@ -284,16 +318,19 @@ export function registerSkillImprovementRoutes(
           },
         },
       );
-      return reply.code(201).send({ ...result, improvement: await loadView(id) });
+      return reply.code(201).send({ ...result, improvement: await loadView(projectId, id) });
     },
   );
 
   app.post(
-    '/api/skill-improvements/:id/reject',
+    `${P}/skill-improvements/:id/reject`,
     { config: { access: 'admin' } },
     async (request) => {
       const actor = requireAuth(request).user;
       const { id } = idParamsSchema.parse(request.params);
+      const projectId = requireProject(request).id;
+      // Antes de tocar nada: la mejora tiene que ser de este proyecto.
+      await findImprovement(projectId, id);
       await db.transaction(async (tx) => {
         const updated = await tx
           .update(skillImprovements)
@@ -310,13 +347,14 @@ export function registerSkillImprovementRoutes(
         }
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId,
           action: 'skill_improvement.reject',
           entityType: 'skill_improvement',
           entityId: id,
           details: {},
         });
       });
-      return { improvement: await loadView(id) };
+      return { improvement: await loadView(projectId, id) };
     },
   );
 }

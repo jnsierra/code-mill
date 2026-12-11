@@ -13,6 +13,7 @@ import { schema, type Db } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { HttpError } from '../http-error.js';
+import { inProject } from '../projects/scope.js';
 import { checkFlowDefinition } from './definitions.js';
 
 const { agents } = schema;
@@ -30,10 +31,11 @@ const PREVIEW_BASE_BRANCH = '<branch-base>';
  * archivos van unos de ejemplo. Una Revisión se ve en su primera vuelta.
  *
  * Sirve a la versión guardada y al borrador del diseñador, que todavía puede tener problemas: se
- * devuelven junto al prompt.
+ * devuelven junto al prompt. Los agentes se buscan solo en el proyecto del flujo.
  */
 export async function previewFlowStep(
   db: Db,
+  projectId: string,
   definition: FlowDefinition,
   key: string,
 ): Promise<FlowStepPreviewResponse> {
@@ -46,7 +48,10 @@ export async function previewFlowStep(
       'Solo los pasos Agente y Revisión tienen vista previa del prompt',
     );
   }
-  const [agent] = await db.select().from(agents).where(eq(agents.name, step.config.agent));
+  const [agent] = await db
+    .select()
+    .from(agents)
+    .where(inProject(agents, projectId, eq(agents.name, step.config.agent)));
   const version = agent ? await latestAgentVersion(db, agent.id) : undefined;
   if (!agent || !version) {
     throw new HttpError(409, 'conflict', `El agente "${step.config.agent}" no existe`);
@@ -82,7 +87,7 @@ export async function previewFlowStep(
         }
       : inputs,
   );
-  const checked = await checkFlowDefinition(db, definition);
+  const checked = await checkFlowDefinition(db, projectId, definition);
   const skills = await resolveAgentSkills(db, version.id);
   return {
     step: step.key,

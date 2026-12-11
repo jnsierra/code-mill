@@ -1,4 +1,10 @@
-import { CSRF_HEADER, sessionResponseSchema, type User, type UserRole } from '@code-mill/core';
+import {
+  CSRF_HEADER,
+  projectApiPath,
+  sessionResponseSchema,
+  type User,
+  type UserRole,
+} from '@code-mill/core';
 import { schema } from '@code-mill/db';
 import { createTestDatabase, type TestDatabase } from '@code-mill/db/testing';
 import { randomBytes } from 'node:crypto';
@@ -22,18 +28,39 @@ export interface LoggedIn {
   request(options: InjectOptions & { csrf?: boolean }): Promise<LightMyRequestResponse>;
 }
 
+/**
+ * Con qué permisos nace un usuario de prueba: un rol **dentro de un proyecto** (`lector`,
+ * `operador`, `admin`) o `superadmin`, que es global y no es miembro de ninguno.
+ */
+export type TestRole = UserRole | 'superadmin';
+
+export interface TestUserOptions {
+  email?: string;
+  active?: boolean;
+  /** Proyecto del que será miembro. Por defecto, el proyecto A (`projectId`). No vale con `superadmin`. */
+  projectId?: string;
+}
+
 export interface TestContext {
   app: FastifyInstance;
   database: TestDatabase;
-  /**
-   * Proyecto por defecto, creado en cada base de pruebas: lo que la API crea sin que la ruta
-   * nombre un proyecto (hasta la M2) cae aquí. Es el que `resolveDefaultProject` elige mientras no se cree otro.
-   */
+  /** Proyecto A: del que son miembros los usuarios de prueba si no se dice otro. */
   projectId: string;
-  createUser(role: UserRole, overrides?: { email?: string; active?: boolean }): Promise<User>;
+  /** Raíz de la API del proyecto A: `/api/p/<projectId>`. */
+  projectApi: string;
+  /** Proyecto B: existe en toda base de pruebas para comprobar que nada se cruza. */
+  otherProjectId: string;
+  /** Raíz de la API del proyecto B. */
+  otherProjectApi: string;
+  /** Raíz de la API de cualquier proyecto (por ejemplo, uno que la prueba acaba de crear). */
+  apiOf(projectId: string): string;
+  createUser(role: TestRole, overrides?: TestUserOptions): Promise<User>;
   login(email: string, password?: string): Promise<LoggedIn>;
-  /** Crea un usuario con ese rol e inicia su sesión. */
-  loginAs(role: UserRole): Promise<LoggedIn>;
+  /**
+   * Crea un usuario e inicia su sesión. Con un rol, es miembro con ese rol del proyecto A (o del
+   * que diga `projectId`) y de ningún otro; con `superadmin`, entra a todos.
+   */
+  loginAs(role: TestRole, options?: { projectId?: string }): Promise<LoggedIn>;
   destroy(): Promise<void>;
 }
 
@@ -46,11 +73,14 @@ export async function createTestContext(
   options: Partial<Omit<AppOptions, 'db'>> = {},
 ): Promise<TestContext> {
   const database = await createTestDatabase();
-  const [defaultProject] = await database.db
+  const [defaultProject, otherProject] = await database.db
     .insert(schema.projects)
-    .values({ name: 'proyecto-de-pruebas', repoUrl: 'https://example.com/pruebas.git' })
+    .values([
+      { name: 'proyecto-de-pruebas', repoUrl: 'https://example.com/pruebas.git' },
+      { name: 'otro-proyecto-de-pruebas', repoUrl: 'https://example.com/otro.git' },
+    ])
     .returning({ id: schema.projects.id });
-  if (!defaultProject) throw new Error('no se creó el proyecto de pruebas');
+  if (!defaultProject || !otherProject) throw new Error('no se crearon los proyectos de pruebas');
   const artifactsDir = await mkdtemp(join(tmpdir(), 'code-mill-artifacts-'));
   const app = await buildApp({
     db: database.db,
@@ -66,6 +96,10 @@ export async function createTestContext(
     app,
     database,
     projectId: defaultProject.id,
+    projectApi: projectApiPath(defaultProject.id),
+    otherProjectId: otherProject.id,
+    otherProjectApi: projectApiPath(otherProject.id),
+    apiOf: projectApiPath,
     async createUser(role, overrides = {}) {
       counter += 1;
       sharedHash ??= hashPassword(TEST_PASSWORD);
@@ -74,12 +108,19 @@ export async function createTestContext(
         .values({
           email: overrides.email ?? `${role}-${counter}@example.com`,
           name: `Prueba ${role}`,
-          role,
+          isSuperadmin: role === 'superadmin',
           active: overrides.active ?? true,
           passwordHash: await sharedHash,
         })
         .returning(publicUserColumns);
       if (!user) throw new Error('no se creó el usuario de prueba');
+      if (role !== 'superadmin') {
+        await database.db.insert(schema.projectMembers).values({
+          projectId: overrides.projectId ?? defaultProject.id,
+          userId: user.id,
+          role,
+        });
+      }
       return user;
     },
     async login(email, password = TEST_PASSWORD) {
@@ -110,8 +151,8 @@ export async function createTestContext(
           }),
       };
     },
-    async loginAs(role) {
-      const user = await context.createUser(role);
+    async loginAs(role, options = {}) {
+      const user = await context.createUser(role, options);
       return context.login(user.email);
     },
     async destroy() {

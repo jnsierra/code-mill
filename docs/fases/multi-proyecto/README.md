@@ -10,7 +10,7 @@ Plan completo y razones: `/Users/jesussierra/.claude/plans/ayudame-con-lo-siguie
 2. **Membresía con rol por proyecto** (`project_members`: lector, operador, admin) y un rol global `superadmin` que crea proyectos y usuarios.
 3. **Suscripción de IA por perfiles en el host del runner**, elegidos por proyecto (patrón `git_account`): el proyecto guarda solo el nombre del perfil; la credencial vive en un archivo del host y se registra con `sbx secret set … --sandbox` en cada ejecución. Nada de credenciales en la base.
 4. **Migración**: todo lo existente pasa a un proyecto elegido; los demás nacen vacíos.
-5. **Sin confirmar todavía** (confirmar al entrar en la fase que lo toca): runners y ajustes de concurrencia/pausa siguen globales; la API acotada va bajo `/api/p/:projectId/...` y el panel bajo `/p/:projectId/...`.
+5. **Confirmado al entrar en la M2**: runners y ajustes de concurrencia/pausa siguen globales, y la API acotada va bajo `/api/p/:projectId/...`. **Sin confirmar todavía** (M5): el panel bajo `/p/:projectId/...`.
 
 ## Reglas que valen en todas las fases
 
@@ -25,7 +25,7 @@ Plan completo y razones: `/Users/jesussierra/.claude/plans/ayudame-con-lo-siguie
 |---|---|---|---|---|
 | M0 | [M0-viabilidad.md](M0-viabilidad.md) | Spike: qué credencial sirve por motor y por proyecto con `sbx` | — | **Terminada** (11 dic) |
 | M1 | [M1-modelo-datos.md](M1-modelo-datos.md) | Esquema, migración con backfill y esquemas Zod | — | **Terminada** (11 dic); 0018 aplicada a la base real, `agente-fabric` con la opción 1 |
-| M2 | [M2-acceso-api.md](M2-acceso-api.md) | Control de acceso por proyecto y API bajo `/api/p/:projectId` | M1 | Pendiente |
+| M2 | [M2-acceso-api.md](M2-acceso-api.md) | Control de acceso por proyecto y API bajo `/api/p/:projectId` | M1 | **Terminada** (11 dic); migración 0019 (quita `users.role`) sin aplicar a la base real; el panel trabaja con un solo proyecto hasta la M5 |
 | M3 | [M3-servicios-slack.md](M3-servicios-slack.md) | Ejecuciones, flujos y Slack con alcance de proyecto | M2 | Pendiente |
 | M4 | [M4-perfiles-ia.md](M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | M0, M1 | Pendiente |
 | M5 | [M5-panel.md](M5-panel.md) | Selector de proyecto y vistas por proyecto | M2, M3 | Pendiente |

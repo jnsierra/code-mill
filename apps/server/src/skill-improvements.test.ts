@@ -9,6 +9,8 @@ const { agents, auditLog, runners, runs, skillVersions } = schema;
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let operador: LoggedIn;
 let lector: LoggedIn;
 let projectId: string;
@@ -25,12 +27,13 @@ const skillMd = (body: string, name = 'revisar-codigo') =>
 beforeAll(async () => {
   ctx = await createTestContext();
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
@@ -41,7 +44,7 @@ beforeAll(async () => {
 
   const skill = await admin.request({
     method: 'POST',
-    url: '/api/skills',
+    url: `${ctx.projectApi}/skills`,
     payload: {
       skillMd: skillMd('Versión 1'),
       files: [{ path: 'notas.txt', contentBase64: Buffer.from('adjunto').toString('base64') }],
@@ -58,13 +61,13 @@ beforeAll(async () => {
   };
   const analyzed = await admin.request({
     method: 'POST',
-    url: '/api/agents',
+    url: `${ctx.projectApi}/agents`,
     payload: { ...body, name: 'agente-analizado', skills: [{ skillId, version: null }] },
   });
   analyzedAgentId = analyzed.json<{ agentId: string }>().agentId;
   await admin.request({
     method: 'POST',
-    url: '/api/agents',
+    url: `${ctx.projectApi}/agents`,
     payload: { ...body, name: SKILL_IMPROVER_AGENT_NAME, skills: [] },
   });
 });
@@ -80,7 +83,7 @@ beforeEach(async () => {
     .update(agents)
     .set({ active: true })
     .where(eq(agents.name, SKILL_IMPROVER_AGENT_NAME));
-  const created = await admin.request({
+  const created = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: 'r1' },
@@ -109,8 +112,8 @@ beforeEach(async () => {
 async function analyzedRun(status: 'succeeded' | 'failed' = 'failed'): Promise<string> {
   const response = await operador.request({
     method: 'POST',
-    url: '/api/runs',
-    payload: { agentId: analyzedAgentId, projectId, instruction: 'Revisa el PR', origin: 'panel' },
+    url: `${ctx.projectApi}/runs`,
+    payload: { agentId: analyzedAgentId, instruction: 'Revisa el PR', origin: 'panel' },
   });
   const id = response.json<{ run: { id: string } }>().run.id;
   await runner.call('claim');
@@ -132,7 +135,7 @@ async function analyzedRun(status: 'succeeded' | 'failed' = 'failed'): Promise<s
 async function propose(runId: string, by: LoggedIn = operador, feedback = 'Empujó con --force') {
   return by.request({
     method: 'POST',
-    url: `/api/runs/${runId}/skill-improvements`,
+    url: `${ctx.projectApi}/runs/${runId}/skill-improvements`,
     payload: { skillId, feedback },
   });
 }
@@ -177,8 +180,8 @@ describe('proponer', () => {
 
     const queued = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId: analyzedAgentId, projectId, instruction: 'x', origin: 'panel' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId: analyzedAgentId, instruction: 'x', origin: 'panel' },
     });
     const queuedId = queued.json<{ run: { id: string } }>().run.id;
     expect((await propose(queuedId)).statusCode).toBe(409);
@@ -188,7 +191,7 @@ describe('proponer', () => {
     const id = await analyzedRun();
     const other = await operador.request({
       method: 'POST',
-      url: `/api/runs/${id}/skill-improvements`,
+      url: `${ctx.projectApi}/runs/${id}/skill-improvements`,
       payload: { skillId: crypto.randomUUID(), feedback: 'x' },
     });
     expect(other.statusCode).toBe(404);
@@ -210,7 +213,10 @@ describe('aplicar y rechazar', () => {
     await finishImprover(created.improvementRunId, skillMd('Versión mejorada'));
 
     const view = viewOf(
-      await operador.request({ method: 'GET', url: `/api/skill-improvements/${created.id}` }),
+      await operador.request({
+        method: 'GET',
+        url: `${ctx.projectApi}/skill-improvements/${created.id}`,
+      }),
     );
     expect(view.proposedSkillMd).toContain('Versión mejorada');
     expect(view.currentVersion).toBe(1);
@@ -219,7 +225,7 @@ describe('aplicar y rechazar', () => {
       (
         await operador.request({
           method: 'POST',
-          url: `/api/skill-improvements/${created.id}/apply`,
+          url: `${ctx.projectApi}/skill-improvements/${created.id}/apply`,
           payload: { expectedCurrentVersion: 1 },
         })
       ).statusCode,
@@ -227,7 +233,7 @@ describe('aplicar y rechazar', () => {
 
     const applied = await admin.request({
       method: 'POST',
-      url: `/api/skill-improvements/${created.id}/apply`,
+      url: `${ctx.projectApi}/skill-improvements/${created.id}/apply`,
       payload: { expectedCurrentVersion: 1 },
     });
     expect(applied.statusCode).toBe(201);
@@ -236,7 +242,10 @@ describe('aplicar y rechazar', () => {
     expect(after.status).toBe('applied');
     expect(after.appliedVersion).toBe(2);
 
-    const detail = await admin.request({ method: 'GET', url: `/api/skills/${skillId}` });
+    const detail = await admin.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/skills/${skillId}`,
+    });
     const { current } = detail.json<{ current: { skillMd: string; files: { path: string }[] } }>();
     expect(current.skillMd).toContain('Versión mejorada');
     expect(current.files.map((file) => file.path)).toEqual(['notas.txt']);
@@ -253,7 +262,7 @@ describe('aplicar y rechazar', () => {
     // Una mejora decidida no se vuelve a decidir.
     const again = await admin.request({
       method: 'POST',
-      url: `/api/skill-improvements/${created.id}/apply`,
+      url: `${ctx.projectApi}/skill-improvements/${created.id}/apply`,
       payload: { expectedCurrentVersion: 2 },
     });
     expect(again.statusCode).toBe(409);
@@ -268,20 +277,23 @@ describe('aplicar y rechazar', () => {
         .length;
     await admin.request({
       method: 'POST',
-      url: `/api/skills/${skillId}/versions`,
+      url: `${ctx.projectApi}/skills/${skillId}/versions`,
       payload: { skillMd: skillMd('Cambio manual'), files: [] },
     });
     const before = await countVersions();
 
     const stale = await admin.request({
       method: 'POST',
-      url: `/api/skill-improvements/${created.id}/apply`,
+      url: `${ctx.projectApi}/skill-improvements/${created.id}/apply`,
       payload: { expectedCurrentVersion: 1 },
     });
     expect(stale.statusCode).toBe(409);
     expect(await countVersions()).toBe(before);
     const still = viewOf(
-      await admin.request({ method: 'GET', url: `/api/skill-improvements/${created.id}` }),
+      await admin.request({
+        method: 'GET',
+        url: `${ctx.projectApi}/skill-improvements/${created.id}`,
+      }),
     );
     expect(still.status).toBe('proposed');
   });
@@ -296,13 +308,16 @@ describe('aplicar y rechazar', () => {
       const created = viewOf(await propose(id));
       await finishImprover(created.improvementRunId, proposal);
       const view = viewOf(
-        await admin.request({ method: 'GET', url: `/api/skill-improvements/${created.id}` }),
+        await admin.request({
+          method: 'GET',
+          url: `${ctx.projectApi}/skill-improvements/${created.id}`,
+        }),
       );
       expect(view.proposedSkillMd).toBeNull();
       expect(view.proposalProblem).toContain(problem);
       const apply = await admin.request({
         method: 'POST',
-        url: `/api/skill-improvements/${created.id}/apply`,
+        url: `${ctx.projectApi}/skill-improvements/${created.id}/apply`,
         payload: { expectedCurrentVersion: 1 },
       });
       expect(apply.statusCode).toBe(409);
@@ -314,7 +329,10 @@ describe('aplicar y rechazar', () => {
     await runner.call(`runs/${created.improvementRunId}/started`);
     await runner.call(`runs/${created.improvementRunId}/finish`, { status: 'failed', error: 'x' });
     const failed = viewOf(
-      await admin.request({ method: 'GET', url: `/api/skill-improvements/${created.id}` }),
+      await admin.request({
+        method: 'GET',
+        url: `${ctx.projectApi}/skill-improvements/${created.id}`,
+      }),
     );
     expect(failed.proposalProblem).toContain('no terminó bien');
   });
@@ -328,18 +346,18 @@ describe('aplicar y rechazar', () => {
       (
         await operador.request({
           method: 'POST',
-          url: `/api/skill-improvements/${created.id}/reject`,
+          url: `${ctx.projectApi}/skill-improvements/${created.id}/reject`,
         })
       ).statusCode,
     ).toBe(403);
     const rejected = await admin.request({
       method: 'POST',
-      url: `/api/skill-improvements/${created.id}/reject`,
+      url: `${ctx.projectApi}/skill-improvements/${created.id}/reject`,
     });
     expect(viewOf(rejected).status).toBe('rejected');
     const apply = await admin.request({
       method: 'POST',
-      url: `/api/skill-improvements/${created.id}/apply`,
+      url: `${ctx.projectApi}/skill-improvements/${created.id}/apply`,
       payload: { expectedCurrentVersion: 1 },
     });
     expect(apply.statusCode).toBe(409);

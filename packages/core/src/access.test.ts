@@ -11,8 +11,15 @@ describe('roles', () => {
     expect(roleAtLeast('lector', 'lector')).toBe(true);
   });
 
-  it('el administrador ve todas las pantallas', () => {
-    expect(sectionsForRole('admin')).toHaveLength(PANEL_SECTIONS.length);
+  it('el superadmin ve todas las pantallas, sea cual sea su rol en el proyecto', () => {
+    expect(sectionsForRole('lector', true)).toHaveLength(PANEL_SECTIONS.length);
+  });
+
+  it('el admin de un proyecto ve Secretos, pero no Usuarios ni Ajustes, que son globales', () => {
+    const paths = sectionsForRole('admin').map((section) => section.path);
+    expect(paths).toContain('secretos');
+    expect(paths).not.toContain('usuarios');
+    expect(paths).not.toContain('ajustes');
   });
 
   it('operador y lector no ven Secretos, Usuarios ni Ajustes', () => {
@@ -33,13 +40,14 @@ describe('roles', () => {
 
 describe('esquemas de usuarios', () => {
   it('rechaza contraseñas cortas y correos inválidos', () => {
-    const base = { email: 'a@example.com', password: 'una-clave-larga-1', role: 'lector' };
+    const base = { email: 'a@example.com', password: 'una-clave-larga-1' };
     expect(createUserRequestSchema.safeParse(base).success).toBe(true);
     expect(createUserRequestSchema.safeParse({ ...base, password: 'corta' }).success).toBe(false);
     expect(createUserRequestSchema.safeParse({ ...base, email: 'no-es-correo' }).success).toBe(
       false,
     );
-    expect(createUserRequestSchema.safeParse({ ...base, role: 'root' }).success).toBe(false);
+    expect(createUserRequestSchema.safeParse({ ...base, isSuperadmin: 'sí' }).success).toBe(false);
+    expect(createUserRequestSchema.parse(base).isSuperadmin).toBe(false);
   });
 
   it('un cambio vacío no es válido', () => {

@@ -11,6 +11,8 @@ const { auditLog, runEvents, runSkills, runners, runs, settings, skillVersions }
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let operador: LoggedIn;
 let lector: LoggedIn;
 let agentId: string;
@@ -27,7 +29,7 @@ interface TestRunner {
 let runnerCounter = 0;
 async function createRunner(capacity = 1): Promise<TestRunner> {
   runnerCounter += 1;
-  const created = await admin.request({
+  const created = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: `runner-${runnerCounter}` },
@@ -54,8 +56,8 @@ async function createRunner(capacity = 1): Promise<TestRunner> {
 async function createRun(instruction = 'Explica el README'): Promise<string> {
   const response = await operador.request({
     method: 'POST',
-    url: '/api/runs',
-    payload: { agentId, projectId, instruction },
+    url: `${ctx.projectApi}/runs`,
+    payload: { agentId, instruction },
   });
   expect(response.statusCode).toBe(201);
   return response.json<{ run: { id: string } }>().run.id;
@@ -93,12 +95,13 @@ beforeAll(async () => {
     ])
     .onConflictDoNothing();
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
@@ -106,12 +109,12 @@ beforeAll(async () => {
       allowedNetworkHosts: ['registry.npmjs.org'],
     },
   });
-  expect(project.statusCode).toBe(201);
+  expect(project.statusCode).toBe(200);
   projectId = project.json<{ project: { id: string } }>().project.id;
 
   const skill = await admin.request({
     method: 'POST',
-    url: '/api/skills',
+    url: `${ctx.projectApi}/skills`,
     payload: {
       skillMd: '---\nname: explorar\ndescription: Explora el repo\n---\nLee el README.\n',
       files: [{ path: 'notas/guia.md', contentBase64: Buffer.from('guía').toString('base64') }],
@@ -122,7 +125,7 @@ beforeAll(async () => {
 
   const agent = await admin.request({
     method: 'POST',
-    url: '/api/agents',
+    url: `${ctx.projectApi}/agents`,
     payload: {
       name: 'agente-cola',
       description: '',
@@ -178,7 +181,7 @@ describe('crear una ejecución', () => {
     const id = await createRun();
     const edited = await admin.request({
       method: 'POST',
-      url: `/api/skills/${skillId}/versions`,
+      url: `${ctx.projectApi}/skills/${skillId}/versions`,
       payload: {
         skillMd: '---\nname: explorar\ndescription: Explora el repo\n---\nVersión nueva.\n',
         files: [],
@@ -202,43 +205,56 @@ describe('crear una ejecución', () => {
   });
 
   it('el lector no puede lanzar ni cancelar; sin sesión, 401', async () => {
-    const payload = { agentId, projectId, instruction: 'x' };
-    expect((await lector.request({ method: 'POST', url: '/api/runs', payload })).statusCode).toBe(
-      403,
-    );
-    expect((await ctx.app.inject({ method: 'POST', url: '/api/runs', payload })).statusCode).toBe(
-      401,
-    );
+    const payload = { agentId, instruction: 'x' };
+    expect(
+      (await lector.request({ method: 'POST', url: `${ctx.projectApi}/runs`, payload })).statusCode,
+    ).toBe(403);
+    expect(
+      (await ctx.app.inject({ method: 'POST', url: `${ctx.projectApi}/runs`, payload })).statusCode,
+    ).toBe(401);
     const id = await createRun();
-    const cancel = await lector.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    const cancel = await lector.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/runs/${id}/cancel`,
+    });
     expect(cancel.statusCode).toBe(403);
-    expect((await lector.request({ method: 'GET', url: `/api/runs/${id}` })).statusCode).toBe(200);
+    expect(
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs/${id}` })).statusCode,
+    ).toBe(200);
   });
 
   it('rechaza un agente inactivo o datos que no existen', async () => {
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${agentId}`,
+      url: `${ctx.projectApi}/agents/${agentId}`,
       payload: { active: false },
     });
     const inactive = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId, instruction: 'x' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, instruction: 'x' },
     });
     expect(inactive.statusCode).toBe(409);
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${agentId}`,
+      url: `${ctx.projectApi}/agents/${agentId}`,
       payload: { active: true },
     });
 
+    // El proyecto lo pone la ruta: uno que no existe es un 404, y el del cuerpo no cuenta.
     const missing = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId: '00000000-0000-4000-8000-000000000000', instruction: 'x' },
+      url: `${ctx.apiOf('00000000-0000-4000-8000-000000000000')}/runs`,
+      payload: { agentId, instruction: 'x' },
     });
-    expect(missing.statusCode).toBe(400);
+    expect(missing.statusCode).toBe(404);
+    const ignored = await operador.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, projectId: ctx.otherProjectId, instruction: 'x' },
+    });
+    expect(ignored.statusCode).toBe(201);
+    expect(ignored.json<{ run: { projectId: string } }>().run.projectId).toBe(ctx.projectId);
   });
 });
 
@@ -246,8 +262,8 @@ describe('ejecuciones que escriben', () => {
   async function launchWriter(instruction = 'Cambia el README'): Promise<string> {
     const response = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId, instruction, repoAccess: 'write' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, instruction, repoAccess: 'write' },
     });
     expect(response.statusCode, response.body).toBe(201);
     return response.json<{ run: { id: string } }>().run.id;
@@ -258,7 +274,7 @@ describe('ejecuciones que escriben', () => {
     const branch = `code-mill/${id.slice(0, 8)}`;
     expect(await statusOf(id)).toMatchObject({ repoAccess: 'write', workBranch: branch });
 
-    const detail = await lector.request({ method: 'GET', url: `/api/runs/${id}` });
+    const detail = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs/${id}` });
     expect(detail.json<{ run: object }>().run).toMatchObject({
       repoAccess: 'write',
       workBranch: branch,
@@ -276,13 +292,13 @@ describe('ejecuciones que escriben', () => {
   });
 
   it('el lector no puede lanzarla y un valor desconocido se rechaza', async () => {
-    const payload = { agentId, projectId, instruction: 'x', repoAccess: 'write' };
-    expect((await lector.request({ method: 'POST', url: '/api/runs', payload })).statusCode).toBe(
-      403,
-    );
+    const payload = { agentId, instruction: 'x', repoAccess: 'write' };
+    expect(
+      (await lector.request({ method: 'POST', url: `${ctx.projectApi}/runs`, payload })).statusCode,
+    ).toBe(403);
     const invalid = await operador.request({
       method: 'POST',
-      url: '/api/runs',
+      url: `${ctx.projectApi}/runs`,
       payload: { ...payload, repoAccess: 'force' },
     });
     expect(invalid.statusCode).toBe(400);
@@ -291,7 +307,7 @@ describe('ejecuciones que escriben', () => {
   it('el trabajo del runner lleva el branch, el aviso en el prompt y las barreras vigentes', async () => {
     const id = await launchWriter();
     // Las barreras se leen al reclamar: valen las del proyecto en ese momento.
-    const edited = await admin.request({
+    const edited = await root.request({
       method: 'PATCH',
       url: `/api/projects/${projectId}`,
       payload: {
@@ -318,7 +334,7 @@ describe('ejecuciones que escriben', () => {
     expect(job?.prompt).toContain(`se entregan en el branch ${branch}`);
     expect(job?.prompt.endsWith('<pedido>\nCambia el README\n</pedido>')).toBe(true);
 
-    await admin.request({
+    await root.request({
       method: 'PATCH',
       url: `/api/projects/${projectId}`,
       payload: { forbiddenBranches: [], protectedPaths: ['.github/'], forbiddenCommitPrefixes: [] },
@@ -376,7 +392,7 @@ describe('ejecuciones que escriben', () => {
     });
     expect(reader).toMatchObject({ repoAccess: 'read', workBranch: 'code-mill/req-7' });
 
-    await admin.request({
+    await root.request({
       method: 'PATCH',
       url: `/api/projects/${projectId}`,
       payload: { forbiddenBranches: ['code-mill/no'] },
@@ -390,7 +406,7 @@ describe('ejecuciones que escriben', () => {
       await expect(attempt, workBranch).rejects.toBeInstanceOf(HttpError);
       await expect(attempt).rejects.toMatchObject({ statusCode: 400 });
     }
-    await admin.request({
+    await root.request({
       method: 'PATCH',
       url: `/api/projects/${projectId}`,
       payload: { forbiddenBranches: [] },
@@ -435,14 +451,14 @@ describe('token del runner', () => {
 
   it('revocar deja de aceptar el token; regenerar invalida el anterior', async () => {
     const runner = await createRunner();
-    await admin.request({
+    await root.request({
       method: 'PATCH',
       url: `/api/runners/${runner.id}`,
       payload: { enabled: false },
     });
     expect((await runner.call('claim')).statusCode).toBe(401);
 
-    const regenerated = await admin.request({
+    const regenerated = await root.request({
       method: 'POST',
       url: `/api/runners/${runner.id}/token`,
     });
@@ -574,7 +590,7 @@ describe('ciclo completo', () => {
       '7 status',
     ]);
 
-    const detail = await lector.request({ method: 'GET', url: `/api/runs/${id}` });
+    const detail = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs/${id}` });
     const body = detail.json<{
       run: { status: string; runnerName: string; agentVersion: number };
       skills: { id: string }[];
@@ -587,12 +603,15 @@ describe('ciclo completo', () => {
     expect(body.artifacts).toMatchObject([{ name: 'resumen.md', sizeBytes: 10 }]);
     const download = await lector.request({
       method: 'GET',
-      url: `/api/runs/${id}/artifacts/${body.artifacts[0]?.id ?? ''}`,
+      url: `${ctx.projectApi}/runs/${id}/artifacts/${body.artifacts[0]?.id ?? ''}`,
     });
     expect(download.body).toBe('# Resumen\n');
     expect(download.headers['content-disposition']).toBe('attachment; filename="resumen.md"');
 
-    const events = await lector.request({ method: 'GET', url: `/api/runs/${id}/events?after=5` });
+    const events = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${id}/events?after=5`,
+    });
     expect(events.json<{ events: { seq: number }[] }>().events.map((event) => event.seq)).toEqual([
       6, 7,
     ]);
@@ -678,11 +697,17 @@ describe('reclamo', () => {
 describe('cancelar', () => {
   it('en cola se cancela en el acto', async () => {
     const id = await createRun();
-    const response = await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    const response = await operador.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/runs/${id}/cancel`,
+    });
     expect(response.json<{ run: { status: string } }>().run.status).toBe('cancelled');
     const runner = await createRunner();
     expect(await runner.claim()).toBeNull();
-    const again = await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    const again = await operador.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/runs/${id}/cancel`,
+    });
     expect(again.statusCode).toBe(409);
   });
 
@@ -693,7 +718,10 @@ describe('cancelar', () => {
     await runner.call(`runs/${id}/started`);
     expect((await runner.call('heartbeat', { activeRunIds: [id] })).json()).toEqual({ stop: [] });
 
-    const response = await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    const response = await operador.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/runs/${id}/cancel`,
+    });
     expect(response.json<{ run: { status: string } }>().run.status).toBe('cancelling');
     expect((await runner.call('heartbeat', { activeRunIds: [id] })).json()).toEqual({ stop: [id] });
     // El envío de eventos también avisa, sin esperar al latido.
@@ -778,7 +806,7 @@ describe('recuperación', () => {
     const id = await createRun();
     const runner = await createRunner();
     await runner.claim();
-    await operador.request({ method: 'POST', url: `/api/runs/${id}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/runs/${id}/cancel` });
     await silence(runner.id);
     expect(await recoverLostRuns(ctx.database.db)).toEqual({
       requeued: 0,
@@ -792,7 +820,7 @@ describe('recuperación', () => {
     const first = await createRun();
     const revoked = await createRunner();
     await revoked.claim();
-    await admin.request({
+    await root.request({
       method: 'PATCH',
       url: `/api/runners/${revoked.id}`,
       payload: { enabled: false },
@@ -803,7 +831,7 @@ describe('recuperación', () => {
     const deleted = await createRunner();
     expect((await deleted.claim())?.runId).toBe(first);
     expect(
-      (await admin.request({ method: 'DELETE', url: `/api/runners/${deleted.id}` })).statusCode,
+      (await root.request({ method: 'DELETE', url: `/api/runners/${deleted.id}` })).statusCode,
     ).toBe(204);
     await recoverLostRuns(ctx.database.db);
     expect(await statusOf(first)).toMatchObject({ status: 'queued', runnerId: null });
@@ -832,7 +860,7 @@ describe('herramientas bloqueadas y autor de los commits en el trabajo', () => {
     const before = await createRun();
     const saved = await admin.request({
       method: 'POST',
-      url: `/api/agents/${agentId}/versions`,
+      url: `${ctx.projectApi}/agents/${agentId}/versions`,
       payload: {
         engine: 'claude',
         model: 'sonnet',
@@ -854,7 +882,7 @@ describe('herramientas bloqueadas y autor de los commits en el trabajo', () => {
     expect(first?.project.gitAuthor).toEqual({ name: 'code-mill', email: 'code-mill@localhost' });
 
     // Como las barreras del push, el autor se lee al reclamar.
-    const edited = await admin.request({
+    const edited = await root.request({
       method: 'PATCH',
       url: `/api/projects/${projectId}`,
       payload: { gitAuthorName: 'Fábrica', gitAuthorEmail: 'fabrica@example.com' },
@@ -875,7 +903,7 @@ describe('herramientas bloqueadas y autor de los commits en el trabajo', () => {
     expect(first?.project.gitAccount).toBeNull();
 
     const setAccount = (payload: Record<string, unknown>) =>
-      admin.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
+      root.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
     const edited = await setAccount({
       repoUrl: 'git@github.com:example/demo.git',
       gitAccount: 'banco',

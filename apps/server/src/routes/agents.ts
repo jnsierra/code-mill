@@ -12,12 +12,13 @@ import {
   type User,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
+import { PROJECT_API_PREFIX } from '@code-mill/core';
 import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import type { SlackControl } from '../app.js';
 import { recordAudit } from '../audit.js';
-import { requireAuth } from '../auth/access-control.js';
+import { requireAuth, requireProject } from '../auth/access-control.js';
 import {
   describeAgentVersion,
   findAgentVersion,
@@ -25,13 +26,14 @@ import {
   latestAgentVersion,
   loadAgentInfo,
   lockAgent,
+  requireAgentInProject,
   resolveAgentSkills,
   sameAgentVersion,
   skillFilePaths,
   type AgentVersionData,
 } from '../agents/service.js';
 import { HttpError } from '../http-error.js';
-import { resolveDefaultProject } from '../projects/default-project.js';
+import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { idParamsSchema } from './params.js';
 
@@ -42,26 +44,30 @@ const previewQuerySchema = z.object({ instruction: z.string().max(10_000).option
 
 const PREVIEW_PLACEHOLDER = '(aquí va la instrucción de quien lanza la ejecución)';
 
-/** Agentes: cualquier sesión los consulta; solo `admin` los cambia. */
+const P = PROJECT_API_PREFIX;
+
+/** Agentes de un proyecto: cualquier miembro los consulta; solo un `admin` del proyecto los cambia. */
 export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackControl): void {
   /** Único camino por el que nace una versión de un agente que ya existe: editar y restaurar. */
   async function addVersion(
     actor: User,
+    projectId: string,
     agentId: string,
     data: AgentVersionData,
     action: 'agent.update' | 'agent.restore',
     details: Record<string, unknown> = {},
   ): Promise<{ agentId: string; version: number }> {
     return db.transaction(async (tx) => {
-      const agent = await lockAgent(tx, agentId);
+      const agent = await lockAgent(tx, projectId, agentId);
       const previous = await latestAgentVersion(tx, agentId);
       if (previous && sameAgentVersion(await describeAgentVersion(tx, previous), data)) {
         throw new HttpError(409, 'conflict', 'No hay cambios respecto a la versión vigente');
       }
       const version = (previous?.version ?? 0) + 1;
-      await insertAgentVersion(tx, agentId, version, data, actor.id);
+      await insertAgentVersion(tx, projectId, agentId, version, data, actor.id);
       await recordAudit(tx, {
         actorUserId: actor.id,
+        projectId,
         action,
         entityType: 'agent',
         entityId: agentId,
@@ -84,7 +90,8 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
     });
   }
 
-  app.get('/api/agents', { config: { access: 'lector' } }, async () => {
+  app.get(`${P}/agents`, { config: { access: 'lector' } }, async (request) => {
+    const projectId = requireProject(request).id;
     const rows = await db
       .select({
         id: agents.id,
@@ -103,19 +110,23 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
       .from(agents)
       .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
       .where(
-        sql`"agent_versions"."version" = (
+        inProject(
+          agents,
+          projectId,
+          sql`"agent_versions"."version" = (
           select max(v.version) from agent_versions v where v.agent_id = "agents"."id")`,
+        ),
       )
       .orderBy(asc(agents.name));
     return { agents: rows };
   });
 
   app.get(
-    '/api/agents/:id',
+    `${P}/agents/:id`,
     { config: { access: 'lector' } },
     async (request): Promise<AgentDetailResponse> => {
       const { id } = idParamsSchema.parse(request.params);
-      const agent = await loadAgentInfo(db, id);
+      const agent = await loadAgentInfo(db, requireProject(request).id, id);
       if (!agent) throw new HttpError(404, 'not_found', 'El agente no existe');
       const versions = await db
         .select({
@@ -135,20 +146,22 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
   );
 
   app.get(
-    '/api/agents/:id/versions/:version',
+    `${P}/agents/:id/versions/:version`,
     { config: { access: 'lector' } },
     async (request) => {
       const { id, version } = versionParamsSchema.parse(request.params);
+      await requireAgentInProject(db, requireProject(request).id, id);
       return describeAgentVersion(db, await findAgentVersion(db, id, version));
     },
   );
 
   app.get(
-    '/api/agents/:id/preview',
+    `${P}/agents/:id/preview`,
     { config: { access: 'lector' } },
     async (request): Promise<AgentPreviewResponse> => {
       const { id } = idParamsSchema.parse(request.params);
       const { instruction } = previewQuerySchema.parse(request.query);
+      await requireAgentInProject(db, requireProject(request).id, id);
       const current = await latestAgentVersion(db, id);
       if (!current) throw new HttpError(404, 'not_found', 'El agente no existe');
 
@@ -198,22 +211,22 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
     },
   );
 
-  app.post('/api/agents', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post(`${P}/agents`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
+    const projectId = requireProject(request).id;
     const { name, description, ...data } = createAgentRequestSchema.parse(request.body);
 
     try {
       const result = await db.transaction(async (tx) => {
-        // Temporal hasta la M2: lo que se crea por la API cae en el proyecto por defecto.
-        const projectId = await resolveDefaultProject(tx);
         const [agent] = await tx
           .insert(agents)
           .values({ projectId, name, description })
           .returning();
         if (!agent) throw new Error('no se pudo crear el agente');
-        await insertAgentVersion(tx, agent.id, 1, data, actor.id);
+        await insertAgentVersion(tx, projectId, agent.id, 1, data, actor.id);
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId,
           action: 'agent.create',
           entityType: 'agent',
           entityId: agent.id,
@@ -240,17 +253,21 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
     }
   });
 
-  app.post('/api/agents/:id/versions', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post(`${P}/agents/:id/versions`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const data = agentVersionInputSchema.parse(request.body);
-    return reply.code(201).send(await addVersion(actor, id, data, 'agent.update'));
+    return reply
+      .code(201)
+      .send(await addVersion(actor, requireProject(request).id, id, data, 'agent.update'));
   });
 
-  app.post('/api/agents/:id/restore', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post(`${P}/agents/:id/restore`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const { version } = restoreAgentRequestSchema.parse(request.body);
+    const projectId = requireProject(request).id;
+    await requireAgentInProject(db, projectId, id);
     const old = await describeAgentVersion(db, await findAgentVersion(db, id, version));
     const data: AgentVersionData = {
       engine: old.engine,
@@ -266,25 +283,28 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
     };
     return reply
       .code(201)
-      .send(await addVersion(actor, id, data, 'agent.restore', { restoredFrom: version }));
+      .send(
+        await addVersion(actor, projectId, id, data, 'agent.restore', { restoredFrom: version }),
+      );
   });
 
   // Lo no versionado: nombre, descripción, activo, el flujo asignado y qué secretos usa para
   // conectarse a Slack.
-  app.patch('/api/agents/:id', { config: { access: 'admin' } }, async (request) => {
+  app.patch(`${P}/agents/:id`, { config: { access: 'admin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const body = updateAgentRequestSchema.parse(request.body);
+    const projectId = requireProject(request).id;
 
     try {
       await db.transaction(async (tx) => {
-        const current = await lockAgent(tx, id);
+        const current = await lockAgent(tx, projectId, id);
         const secretName = async (secretId: string | null): Promise<string | null> => {
           if (secretId === null) return null;
           const [row] = await tx
             .select({ name: secrets.name })
             .from(secrets)
-            .where(eq(secrets.id, secretId));
+            .where(inProject(secrets, projectId, eq(secrets.id, secretId)));
           if (!row) throw new HttpError(400, 'invalid_request', 'El secreto elegido no existe');
           return row.name;
         };
@@ -314,7 +334,10 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         if (body.flowId !== undefined && body.flowId !== current.flowId) {
           const flowName = async (flowId: string | null, assigning: boolean) => {
             if (flowId === null) return null;
-            const [row] = await tx.select().from(flows).where(eq(flows.id, flowId));
+            const [row] = await tx
+              .select()
+              .from(flows)
+              .where(inProject(flows, projectId, eq(flows.id, flowId)));
             if (!row) throw new HttpError(400, 'invalid_request', 'El flujo elegido no existe');
             if (assigning && !row.active) {
               throw new HttpError(
@@ -335,11 +358,15 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         const set = Object.fromEntries(
           Object.entries(body).filter(([, value]) => value !== undefined),
         );
-        await tx.update(agents).set(set).where(eq(agents.id, id));
+        await tx
+          .update(agents)
+          .set(set)
+          .where(inProject(agents, projectId, eq(agents.id, id)));
 
         if (Object.keys(changes).length > 0) {
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId,
             action: 'agent.settings',
             entityType: 'agent',
             entityId: id,
@@ -349,6 +376,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         if (flowChange) {
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId,
             action: flowChange.to === null ? 'agent.flow_unassign' : 'agent.flow_assign',
             entityType: 'agent',
             entityId: id,
@@ -358,6 +386,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         if (activeChanges) {
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId,
             action: body.active === true ? 'agent.activate' : 'agent.deactivate',
             entityType: 'agent',
             entityId: id,
@@ -371,7 +400,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
       }
       throw error;
     }
-    const agent = await loadAgentInfo(db, id);
+    const agent = await loadAgentInfo(db, projectId, id);
     if (!agent) throw new HttpError(404, 'not_found', 'El agente no existe');
     // Activar, desactivar o cambiar tokens abre o cierra su listener. No se espera a Slack.
     void slack?.sync();
@@ -379,9 +408,9 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
   });
 
   // Estado de la conexión del agente con Slack. Nunca lleva tokens.
-  app.get('/api/agents/:id/slack', { config: { access: 'lector' } }, async (request) => {
+  app.get(`${P}/agents/:id/slack`, { config: { access: 'lector' } }, async (request) => {
     const { id } = idParamsSchema.parse(request.params);
-    if (!(await loadAgentInfo(db, id)))
+    if (!(await loadAgentInfo(db, requireProject(request).id, id)))
       throw new HttpError(404, 'not_found', 'El agente no existe');
     const status: SlackConnection = slack
       ? await slack.status(id)

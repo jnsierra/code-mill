@@ -79,7 +79,7 @@ export const projectSlackUsers = pgTable(
   (t) => [unique('project_slack_users_project_user_unique').on(t.projectId, t.slackUserId)],
 );
 
-/** Quién ve un proyecto y con qué rol. El rol global `users.role` rige hasta la M2. */
+/** Quién ve un proyecto y con qué rol. Un superadmin entra a todos sin estar aquí. */
 export const projectMembers = pgTable(
   'project_members',
   {

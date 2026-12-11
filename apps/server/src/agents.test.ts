@@ -29,7 +29,7 @@ beforeAll(async () => {
   const createSkill = async (name: string) => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/skills',
+      url: `${ctx.projectApi}/skills`,
       payload: { skillMd: md(name, 'v1'), files: [{ path: 'ref.txt', contentBase64: 'eA==' }] },
     });
     return response.json<{ skill: { id: string; name: string } }>().skill;
@@ -39,7 +39,7 @@ beforeAll(async () => {
   // skill-a llega a la versión 2.
   await admin.request({
     method: 'POST',
-    url: `/api/skills/${skillA.id}/versions`,
+    url: `${ctx.projectApi}/skills/${skillA.id}/versions`,
     payload: { skillMd: md('skill-a', 'v2') },
   });
 });
@@ -60,13 +60,17 @@ const base = () => ({
 
 async function createAgent(overrides: Record<string, unknown> = {}) {
   const payload = { ...base(), ...overrides };
-  const response = await admin.request({ method: 'POST', url: '/api/agents', payload });
+  const response = await admin.request({
+    method: 'POST',
+    url: `${ctx.projectApi}/agents`,
+    payload,
+  });
   expect(response.statusCode, response.body).toBe(201);
   return { id: response.json<{ agentId: string }>().agentId, payload };
 }
 
 async function detail(id: string) {
-  const response = await lector.request({ method: 'GET', url: `/api/agents/${id}` });
+  const response = await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` });
   expect(response.statusCode, response.body).toBe(200);
   return agentDetailResponseSchema.parse(response.json());
 }
@@ -118,7 +122,7 @@ describe('crear y versionar agentes', () => {
     const { id, payload } = await createAgent({ skills: [{ skillId: skillA.id, version: null }] });
     const saved = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: versionBody(payload, {
         engine: 'codex',
         model: 'gpt-5.5',
@@ -139,7 +143,9 @@ describe('crear y versionar agentes', () => {
     });
 
     const first = agentVersionContentSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}/versions/1` })).json(),
+      (
+        await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/versions/1` })
+      ).json(),
     );
     expect(first).toMatchObject({ engine: 'claude', rolePrompt: 'Eres un agente de prueba.' });
     expect(first.skills).toHaveLength(1);
@@ -149,7 +155,7 @@ describe('crear y versionar agentes', () => {
     const { id, payload } = await createAgent({ skills: [{ skillId: skillA.id, version: 2 }] });
     const response = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: versionBody(payload, {}),
     });
 
@@ -161,7 +167,7 @@ describe('crear y versionar agentes', () => {
     const { id, payload } = await createAgent({ skills: [{ skillId: skillA.id, version: 1 }] });
     const response = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: versionBody(payload, { skills: [{ skillId: skillA.id, version: null }] }),
     });
 
@@ -172,12 +178,12 @@ describe('crear y versionar agentes', () => {
     const { id, payload } = await createAgent({ skills: [{ skillId: skillA.id, version: 1 }] });
     await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: versionBody(payload, { rolePrompt: 'Cambiado.', skills: [] }),
     });
     const restored = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/restore`,
+      url: `${ctx.projectApi}/agents/${id}/restore`,
       payload: { version: 1 },
     });
 
@@ -200,7 +206,7 @@ describe('crear y versionar agentes', () => {
 
     const saved = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: versionBody(payload, { disallowedTools: ['WebSearch', 'RemoteTrigger'] }),
     });
     expect(saved.statusCode, saved.body).toBe(201);
@@ -209,27 +215,27 @@ describe('crear y versionar agentes', () => {
     // El mismo conjunto en otro orden no es un cambio.
     const same = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: versionBody(payload, { disallowedTools: ['WebSearch', 'RemoteTrigger'].reverse() }),
     });
     expect(same.statusCode).toBe(409);
 
     const bad = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/versions`,
+      url: `${ctx.projectApi}/agents/${id}/versions`,
       payload: versionBody(payload, { disallowedTools: ['--model=opus'] }),
     });
     expect(bad.statusCode).toBe(400);
 
     await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/restore`,
+      url: `${ctx.projectApi}/agents/${id}/restore`,
       payload: { version: 1 },
     });
     expect((await detail(id)).current).toMatchObject({ version: 3, disallowedTools: [] });
     await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/restore`,
+      url: `${ctx.projectApi}/agents/${id}/restore`,
       payload: { version: 2 },
     });
     expect((await detail(id)).current).toMatchObject({
@@ -241,7 +247,9 @@ describe('crear y versionar agentes', () => {
     });
 
     const preview = agentPreviewResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}/preview` })).json(),
+      (
+        await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/preview` })
+      ).json(),
     );
     expect(preview.disallowedTools).toEqual(['RemoteTrigger', 'WebSearch']);
   });
@@ -252,7 +260,7 @@ describe('crear y versionar agentes', () => {
       ['uno', 'dos', 'tres'].map((rolePrompt) =>
         admin.request({
           method: 'POST',
-          url: `/api/agents/${id}/versions`,
+          url: `${ctx.projectApi}/agents/${id}/versions`,
           payload: versionBody(payload, { rolePrompt }),
         }),
       ),
@@ -278,7 +286,7 @@ describe('crear y versionar agentes', () => {
   ])('rechaza %s', async (_name, overrides) => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: { ...base(), ...overrides },
     });
 
@@ -286,15 +294,15 @@ describe('crear y versionar agentes', () => {
   });
 
   it('rechaza una versión de skill que no existe y una skill repetida, sin crear nada', async () => {
-    const before = (await lector.request({ method: 'GET', url: '/api/agents' })).body;
+    const before = (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents` })).body;
     const missing = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: { ...base(), skills: [{ skillId: skillB.id, version: 7 }] },
     });
     const twice = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: {
         ...base(),
         skills: [
@@ -307,14 +315,16 @@ describe('crear y versionar agentes', () => {
     expect(missing.statusCode).toBe(400);
     expect(missing.json<{ error: string }>().error).toContain('no tiene la versión 7');
     expect(twice.statusCode).toBe(400);
-    expect((await lector.request({ method: 'GET', url: '/api/agents' })).body).toBe(before);
+    expect((await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents` })).body).toBe(
+      before,
+    );
   });
 
   it('no deja repetir el nombre', async () => {
     const { payload } = await createAgent();
     const response = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: { ...base(), name: payload.name },
     });
 
@@ -329,7 +339,7 @@ describe('ajustes no versionados y conexión con Slack', () => {
       (
         await admin.request({
           method: 'POST',
-          url: '/api/secrets',
+          url: `${ctx.projectApi}/secrets`,
           payload: { name, value: 'xoxb-000000000000-zzzzYYYYxxxx' },
         })
       ).json<{ secret: { id: string } }>().secret.id;
@@ -338,7 +348,7 @@ describe('ajustes no versionados y conexión con Slack', () => {
 
     const response = await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${id}`,
+      url: `${ctx.projectApi}/agents/${id}`,
       payload: {
         description: 'Nueva',
         active: false,
@@ -359,7 +369,7 @@ describe('ajustes no versionados y conexión con Slack', () => {
     expect(data.versions).toHaveLength(1);
 
     const list = agentListResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: '/api/agents' })).json(),
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents` })).json(),
     );
     expect(list.agents.find((agent) => agent.id === id)).toMatchObject({
       active: false,
@@ -384,7 +394,7 @@ describe('ajustes no versionados y conexión con Slack', () => {
     // Quitar la conexión.
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${id}`,
+      url: `${ctx.projectApi}/agents/${id}`,
       payload: { slackBotTokenSecretId: null },
     });
     expect((await detail(id)).agent.slackBotTokenSecret).toBeNull();
@@ -394,7 +404,7 @@ describe('ajustes no versionados y conexión con Slack', () => {
     const { id } = await createAgent();
     const response = await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${id}`,
+      url: `${ctx.projectApi}/agents/${id}`,
       payload: { slackBotTokenSecretId: '00000000-0000-4000-8000-000000000000' },
     });
 
@@ -415,7 +425,7 @@ describe('vista previa', () => {
       (
         await lector.request({
           method: 'GET',
-          url: `/api/agents/${id}/preview?instruction=${encodeURIComponent('¿Qué hace el repo?')}`,
+          url: `${ctx.projectApi}/agents/${id}/preview?instruction=${encodeURIComponent('¿Qué hace el repo?')}`,
         })
       ).json(),
     );
@@ -451,7 +461,9 @@ describe('vista previa', () => {
     const { id } = await createAgent({ skills: [{ skillId: skillA.id, version: null }] });
     const get = async () =>
       agentPreviewResponseSchema.parse(
-        (await lector.request({ method: 'GET', url: `/api/agents/${id}/preview` })).json(),
+        (
+          await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/preview` })
+        ).json(),
       );
 
     expect((await get()).skills[0]).toMatchObject({
@@ -461,7 +473,7 @@ describe('vista previa', () => {
     });
     await admin.request({
       method: 'POST',
-      url: `/api/skills/${skillA.id}/versions`,
+      url: `${ctx.projectApi}/skills/${skillA.id}/versions`,
       payload: { skillMd: md('skill-a', 'v3') },
     });
     expect((await get()).skills[0]).toMatchObject({ version: 3 });
@@ -475,22 +487,22 @@ describe('permisos de agentes', () => {
     for (const role of ['operador', 'lector'] as const) {
       const session = await ctx.loginAs(role);
       for (const url of [
-        '/api/agents',
-        `/api/agents/${id}`,
-        `/api/agents/${id}/versions/1`,
-        `/api/agents/${id}/preview`,
+        `${ctx.projectApi}/agents`,
+        `${ctx.projectApi}/agents/${id}`,
+        `${ctx.projectApi}/agents/${id}/versions/1`,
+        `${ctx.projectApi}/agents/${id}/preview`,
       ]) {
         expect((await session.request({ method: 'GET', url })).statusCode, url).toBe(200);
       }
       const attempts = [
-        { method: 'POST', url: '/api/agents', payload: base() },
+        { method: 'POST', url: `${ctx.projectApi}/agents`, payload: base() },
         {
           method: 'POST',
-          url: `/api/agents/${id}/versions`,
+          url: `${ctx.projectApi}/agents/${id}/versions`,
           payload: versionBody(payload, { rolePrompt: 'x' }),
         },
-        { method: 'POST', url: `/api/agents/${id}/restore`, payload: { version: 1 } },
-        { method: 'PATCH', url: `/api/agents/${id}`, payload: { active: false } },
+        { method: 'POST', url: `${ctx.projectApi}/agents/${id}/restore`, payload: { version: 1 } },
+        { method: 'PATCH', url: `${ctx.projectApi}/agents/${id}`, payload: { active: false } },
       ] as const;
       for (const attempt of attempts) {
         expect(

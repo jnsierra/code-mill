@@ -10,10 +10,11 @@ const { auditLog, runners, runs, settings } = schema;
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let operador: LoggedIn;
 let lector: LoggedIn;
 let agentId: string;
-let projectId: string;
 let runner: { id: string; call(path: string, payload?: object): Promise<LightMyRequestResponse> };
 
 interface SseMessage {
@@ -42,8 +43,8 @@ function parseSse(text: string): SseMessage[] {
 async function launch(instruction = 'Explica el README', by: LoggedIn = operador): Promise<string> {
   const response = await by.request({
     method: 'POST',
-    url: '/api/runs',
-    payload: { agentId, projectId, instruction, origin: 'panel' },
+    url: `${ctx.projectApi}/runs`,
+    payload: { agentId, instruction, origin: 'panel' },
   });
   expect(response.statusCode).toBe(201);
   return response.json<{ run: { id: string } }>().run.id;
@@ -54,22 +55,23 @@ const log = (text: string) => ({ type: 'log', payload: { text } });
 beforeAll(async () => {
   ctx = await createTestContext();
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
       defaultBranch: 'main',
     },
   });
-  projectId = project.json<{ project: { id: string } }>().project.id;
+  expect(project.statusCode, project.body).toBe(200);
   const agent = await admin.request({
     method: 'POST',
-    url: '/api/agents',
+    url: `${ctx.projectApi}/agents`,
     payload: {
       name: 'agente-panel',
       engine: 'claude',
@@ -91,7 +93,7 @@ beforeEach(async () => {
   await ctx.database.db.delete(runs);
   await ctx.database.db.delete(runners);
   await ctx.database.db.delete(settings);
-  const created = await admin.request({
+  const created = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: 'r1' },
@@ -118,7 +120,10 @@ describe('flujo de eventos (SSE)', () => {
     await runner.call(`runs/${id}/events`, { firstIndex: 0, events: [log('uno'), log('dos')] });
     await runner.call(`runs/${id}/finish`, { status: 'succeeded' });
 
-    const response = await lector.request({ method: 'GET', url: `/api/runs/${id}/stream` });
+    const response = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${id}/stream`,
+    });
     expect(response.statusCode).toBe(200);
     expect(response.headers['content-type']).toBe('text/event-stream; charset=utf-8');
     expect(response.headers['cache-control']).toBe('no-store, no-transform');
@@ -156,19 +161,25 @@ describe('flujo de eventos (SSE)', () => {
 
     const resumed = await lector.request({
       method: 'GET',
-      url: `/api/runs/${id}/stream`,
+      url: `${ctx.projectApi}/runs/${id}/stream`,
       headers: { 'last-event-id': '4' },
     });
     expect(ids(resumed)).toEqual(['5', '6', '7']);
-    const after = await lector.request({ method: 'GET', url: `/api/runs/${id}/stream?after=6` });
+    const after = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${id}/stream?after=6`,
+    });
     expect(ids(after)).toEqual(['7']);
     // Con todo ya recibido solo llega el cierre.
-    const done = await lector.request({ method: 'GET', url: `/api/runs/${id}/stream?after=7` });
+    const done = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${id}/stream?after=7`,
+    });
     expect(parseSse(done.body)).toEqual([{ event: 'end', data: { status: 'failed' } }]);
     // Una cabecera que no es un número se ignora.
     const junk = await lector.request({
       method: 'GET',
-      url: `/api/runs/${id}/stream`,
+      url: `${ctx.projectApi}/runs/${id}/stream`,
       headers: { 'last-event-id': 'abc' },
     });
     expect(ids(junk)).toHaveLength(7);
@@ -178,7 +189,7 @@ describe('flujo de eventos (SSE)', () => {
     const id = await launch();
     await ctx.app.listen({ port: 0, host: '127.0.0.1' });
     const { port } = ctx.app.server.address() as AddressInfo;
-    const response = await fetch(`http://127.0.0.1:${port}/api/runs/${id}/stream`, {
+    const response = await fetch(`http://127.0.0.1:${port}${ctx.projectApi}/runs/${id}/stream`, {
       headers: { cookie: `${SESSION_COOKIE}=${lector.token}` },
     });
     expect(response.status).toBe(200);
@@ -219,11 +230,14 @@ describe('flujo de eventos (SSE)', () => {
 
   it('sin sesión 401, y una ejecución que no existe 404, como JSON', async () => {
     const id = await launch();
-    const anonymous = await ctx.app.inject({ method: 'GET', url: `/api/runs/${id}/stream` });
+    const anonymous = await ctx.app.inject({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${id}/stream`,
+    });
     expect(anonymous.statusCode).toBe(401);
     const missing = await lector.request({
       method: 'GET',
-      url: '/api/runs/00000000-0000-4000-8000-000000000000/stream',
+      url: `${ctx.projectApi}/runs/00000000-0000-4000-8000-000000000000/stream`,
     });
     expect(missing.statusCode).toBe(404);
     expect(missing.json()).toMatchObject({ code: 'not_found' });
@@ -235,10 +249,10 @@ describe('lista, lanzar y relanzar', () => {
     const fromPanel = await launch();
     const fromApi = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId, instruction: 'x' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, instruction: 'x' },
     });
-    const list = await lector.request({ method: 'GET', url: '/api/runs' });
+    const list = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs` });
     const rows = list.json<{ runs: { id: string; origin: string; requestedByEmail: string }[] }>()
       .runs;
     expect(rows.find((run) => run.id === fromPanel)?.origin).toBe('panel');
@@ -249,23 +263,23 @@ describe('lista, lanzar y relanzar', () => {
     // Slack no se puede fingir desde la API.
     const slack = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId, instruction: 'x', origin: 'slack' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, instruction: 'x', origin: 'slack' },
     });
     expect(slack.statusCode).toBe(400);
   });
 
-  it('filtra por estado, origen, agente, proyecto y fecha', async () => {
+  it('filtra por estado, origen, agente y fecha', async () => {
     const first = await launch('uno');
     const second = await launch('dos');
-    await operador.request({ method: 'POST', url: `/api/runs/${first}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/runs/${first}/cancel` });
     await ctx.database.db
       .update(runs)
       .set({ createdAt: new Date('2026-01-10T12:00:00Z') })
       .where(eq(runs.id, first));
 
     const ids = async (query: string) =>
-      (await lector.request({ method: 'GET', url: `/api/runs?${query}` }))
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs?${query}` }))
         .json<{ runs: { id: string }[] }>()
         .runs.map((run) => run.id);
 
@@ -273,26 +287,32 @@ describe('lista, lanzar y relanzar', () => {
     expect(await ids('status=queued')).toEqual([second]);
     expect(await ids('origin=panel')).toEqual([second, first]);
     expect(await ids('origin=slack')).toEqual([]);
-    expect(await ids(`agentId=${agentId}&projectId=${projectId}`)).toHaveLength(2);
+    expect(await ids(`agentId=${agentId}`)).toHaveLength(2);
     expect(await ids('agentId=00000000-0000-4000-8000-000000000000')).toEqual([]);
     expect(await ids('to=2026-01-31T00:00:00Z')).toEqual([first]);
     expect(await ids('from=2026-01-31T00:00:00Z')).toEqual([second]);
     expect(await ids('from=2026-01-01T00:00:00Z&to=2026-01-31T00:00:00Z&status=cancelled')).toEqual(
       [first],
     );
-    const invalid = await lector.request({ method: 'GET', url: '/api/runs?status=inventado' });
+    const invalid = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs?status=inventado`,
+    });
     expect(invalid.statusCode).toBe(400);
   });
 
   it('relanzar crea otra ejecución igual, en cola, y lo audita; el lector no puede', async () => {
     const original = await launch('Pregunta original');
-    await operador.request({ method: 'POST', url: `/api/runs/${original}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/runs/${original}/cancel` });
 
-    const denied = await lector.request({ method: 'POST', url: `/api/runs/${original}/relaunch` });
+    const denied = await lector.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/runs/${original}/relaunch`,
+    });
     expect(denied.statusCode).toBe(403);
     const response = await operador.request({
       method: 'POST',
-      url: `/api/runs/${original}/relaunch`,
+      url: `${ctx.projectApi}/runs/${original}/relaunch`,
     });
     expect(response.statusCode).toBe(201);
     const run = response.json<{
@@ -318,16 +338,16 @@ describe('relanzar una ejecución que escribe', () => {
   it('la nueva también escribe, en un branch propio', async () => {
     const created = await operador.request({
       method: 'POST',
-      url: '/api/runs',
-      payload: { agentId, projectId, instruction: 'Cambia algo', repoAccess: 'write' },
+      url: `${ctx.projectApi}/runs`,
+      payload: { agentId, instruction: 'Cambia algo', repoAccess: 'write' },
     });
     const original = created.json<{ run: { id: string; workBranch: string } }>().run;
     expect(original.workBranch).toBe(`code-mill/${original.id.slice(0, 8)}`);
-    await operador.request({ method: 'POST', url: `/api/runs/${original.id}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/runs/${original.id}/cancel` });
 
     const response = await operador.request({
       method: 'POST',
-      url: `/api/runs/${original.id}/relaunch`,
+      url: `${ctx.projectApi}/runs/${original.id}/relaunch`,
     });
     expect(response.statusCode).toBe(201);
     const run = response.json<{ run: { id: string; repoAccess: string; workBranch: string } }>()
@@ -348,12 +368,12 @@ describe('ajustes', () => {
     });
     expect(denied.statusCode).toBe(403);
 
-    const initial = await admin.request({ method: 'GET', url: '/api/settings' });
+    const initial = await root.request({ method: 'GET', url: '/api/settings' });
     expect(initial.json()).toEqual({
       settings: { maxConcurrentRuns: 4, paused: false, slackProgressSeconds: 300 },
     });
 
-    const changed = await admin.request({
+    const changed = await root.request({
       method: 'PATCH',
       url: '/api/settings',
       payload: { maxConcurrentRuns: 2, paused: true },
@@ -361,7 +381,7 @@ describe('ajustes', () => {
     expect(changed.json()).toEqual({
       settings: { maxConcurrentRuns: 2, paused: true, slackProgressSeconds: 300 },
     });
-    const partial = await admin.request({
+    const partial = await root.request({
       method: 'PATCH',
       url: '/api/settings',
       payload: { paused: false },
@@ -389,23 +409,23 @@ describe('ajustes', () => {
     ['texto', { paused: 'sí' }],
     ['vacío', {}],
   ])('rechaza un valor inválido: %s', async (_label, payload) => {
-    const response = await admin.request({ method: 'PATCH', url: '/api/settings', payload });
+    const response = await root.request({ method: 'PATCH', url: '/api/settings', payload });
     expect(response.statusCode).toBe(400);
   });
 
   it('con la pausa general las ejecuciones nuevas quedan en cola; al quitarla, salen', async () => {
-    await admin.request({ method: 'PATCH', url: '/api/settings', payload: { paused: true } });
+    await root.request({ method: 'PATCH', url: '/api/settings', payload: { paused: true } });
     const id = await launch();
     expect((await runner.call('claim')).json()).toEqual({ job: null });
-    const paused = await lector.request({ method: 'GET', url: `/api/runs/${id}` });
+    const paused = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs/${id}` });
     expect(paused.json<{ run: { status: string } }>().run.status).toBe('queued');
 
-    await admin.request({ method: 'PATCH', url: '/api/settings', payload: { paused: false } });
+    await root.request({ method: 'PATCH', url: '/api/settings', payload: { paused: false } });
     expect((await runner.call('claim')).json<{ job: { runId: string } }>().job.runId).toBe(id);
   });
 
   it('bajar la concurrencia máxima limita los reclamos siguientes', async () => {
-    await admin.request({
+    await root.request({
       method: 'PATCH',
       url: '/api/settings',
       payload: { maxConcurrentRuns: 1 },
@@ -431,7 +451,7 @@ describe('tablero', () => {
     await runner.call(`runs/${running}/started`);
     const waitingOld = await launch('en cola, vieja');
     const waitingNew = await launch('en cola, nueva');
-    await admin.request({ method: 'PATCH', url: '/api/settings', payload: { paused: true } });
+    await root.request({ method: 'PATCH', url: '/api/settings', payload: { paused: true } });
     // Una de otro día no entra en el costo de hoy.
     const old = await launch('de ayer');
     await ctx.database.db
@@ -440,7 +460,10 @@ describe('tablero', () => {
       .where(eq(runs.id, old));
 
     const since = new Date(Date.now() - 3600 * 1000).toISOString();
-    const response = await lector.request({ method: 'GET', url: `/api/dashboard?since=${since}` });
+    const response = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/dashboard?since=${since}`,
+    });
     expect(response.statusCode).toBe(200);
     const body = response.json<{
       paused: boolean;
@@ -460,6 +483,8 @@ describe('tablero', () => {
   });
 
   it('sin sesión, 401', async () => {
-    expect((await ctx.app.inject({ method: 'GET', url: '/api/dashboard' })).statusCode).toBe(401);
+    expect(
+      (await ctx.app.inject({ method: 'GET', url: `${ctx.projectApi}/dashboard` })).statusCode,
+    ).toBe(401);
   });
 });

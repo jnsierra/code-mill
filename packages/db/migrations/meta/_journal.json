@@ -134,6 +134,13 @@
       "when": 1797004429471,
       "tag": "0018_multi_proyecto",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797007403901,
+      "tag": "0019_quitar_rol_global",
+      "breakpoints": true
     }
   ]
 }

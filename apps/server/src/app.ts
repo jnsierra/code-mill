@@ -10,6 +10,7 @@ import { HttpError } from './http-error.js';
 import { ArtifactStore } from './runs/artifacts.js';
 import { registerAgentRoutes } from './routes/agents.js';
 import { registerMcpCheckRoutes } from './routes/mcp-check.js';
+import { registerMemberRoutes } from './routes/members.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerDashboardRoutes } from './routes/dashboard.js';
 import { registerFlowRunFeedbackRoutes } from './flows/feedback.js';
@@ -129,6 +130,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   });
   registerUserRoutes(app, options.db);
   registerProjectRoutes(app, options.db);
+  registerMemberRoutes(app, options.db);
   registerSkillRoutes(app, options.db);
   registerSecretRoutes(app, options.db, options.secretsKey, options.slack);
   registerAgentRoutes(app, options.db, options.slack);

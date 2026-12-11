@@ -15,7 +15,7 @@ export type FirstAdminResult = 'created' | 'users-exist' | 'not-configured';
 const FIRST_ADMIN_LOCK_ID = 727_002;
 
 /**
- * Crea el primer administrador con las credenciales de `ADMIN_EMAIL` y `ADMIN_PASSWORD`, solo
+ * Crea el primer administrador (superadmin) con las credenciales de `ADMIN_EMAIL` y `ADMIN_PASSWORD`, solo
  * si la tabla de usuarios está vacía. Con algún usuario ya creado no hace nada: cambiar las
  * variables después no modifica ni resucita a nadie.
  */
@@ -31,7 +31,7 @@ export async function ensureFirstAdmin(
     email: credentials.email,
     password: credentials.password,
     name: 'Administrador',
-    role: 'admin',
+    isSuperadmin: true,
   });
   if (!parsed.success) {
     // Solo qué variable falla y por qué; el valor no se escribe en el log.
@@ -52,15 +52,21 @@ export async function ensureFirstAdmin(
 
     const [admin] = await tx
       .insert(schema.users)
-      .values({ email: parsed.data.email, name: parsed.data.name, role: 'admin', passwordHash })
+      .values({
+        email: parsed.data.email,
+        name: parsed.data.name,
+        isSuperadmin: true,
+        passwordHash,
+      })
       .returning({ id: schema.users.id, email: schema.users.email });
     if (!admin) throw new Error('no se pudo crear el primer administrador');
     await recordAudit(tx, {
       actorUserId: null,
+      projectId: null,
       action: 'user.bootstrap_admin',
       entityType: 'user',
       entityId: admin.id,
-      details: { email: admin.email, role: 'admin' },
+      details: { email: admin.email, isSuperadmin: true },
     });
     return 'created';
   });

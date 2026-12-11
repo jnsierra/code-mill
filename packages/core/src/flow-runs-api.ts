@@ -17,10 +17,12 @@ import { runStatusSchema } from './run-status.js';
  * API del panel para las ejecuciones de flujo.
  */
 
-/** Lanzar el flujo que tiene asignado un agente. El panel dice `panel`; la API, nada (`api`). */
+/**
+ * Lanzar el flujo que tiene asignado un agente. El proyecto lo pone la ruta
+ * (`/api/p/:projectId/flow-runs`). El panel dice `panel`; la API, nada (`api`).
+ */
 export const launchFlowRunRequestSchema = z.object({
   agentId: z.uuid(),
-  projectId: z.uuid(),
   instruction: z.string().trim().min(1, 'Escribe la instrucción').max(20_000),
   origin: z.enum(['panel', 'api']).default('api'),
 });
@@ -29,7 +31,6 @@ export type LaunchFlowRunRequest = z.input<typeof launchFlowRunRequestSchema>;
 export const flowRunListQuerySchema = z.object({
   status: flowRunStatusSchema.optional(),
   agentId: z.uuid().optional(),
-  projectId: z.uuid().optional(),
   flowId: z.uuid().optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
@@ -63,7 +64,7 @@ export type FlowRunSummary = z.infer<typeof flowRunSummarySchema>;
 /** Un archivo que dejó un paso: un artefacto de su ejecución. Se descarga por la ruta de ella. */
 export const flowRunStepFileViewSchema = z.object({
   id: z.uuid(),
-  /** Ejecución a la que pertenece: `/api/runs/<runId>/artifacts/<id>`. */
+  /** Ejecución a la que pertenece: `/api/p/<proyecto>/runs/<runId>/artifacts/<id>`. */
   runId: z.uuid(),
   name: z.string(),
   contentType: z.string(),

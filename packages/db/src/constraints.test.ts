@@ -371,7 +371,7 @@ describe('restricciones de la base', () => {
 
     it('el correo de un usuario es único sin distinguir mayúsculas', async () => {
       const user = (email: string) =>
-        database.db.insert(users).values({ email, passwordHash: 'x', role: 'admin' });
+        database.db.insert(users).values({ email, passwordHash: 'x' });
       await user('Admin@Example.com');
 
       expect(await violatedConstraint(user('admin@example.com'))).toBe('users_email_unique');

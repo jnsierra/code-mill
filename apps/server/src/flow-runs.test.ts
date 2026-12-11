@@ -38,6 +38,8 @@ const {
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let operador: LoggedIn;
 let lector: LoggedIn;
 let projectId: string;
@@ -60,7 +62,7 @@ interface TestRunner {
 }
 
 async function createRunner(app = ctx.app): Promise<TestRunner> {
-  const created = await admin.request({
+  const created = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: `runner-${(counter += 1)}` },
@@ -184,13 +186,13 @@ async function faceAgentWith(definition: unknown): Promise<{ agentId: string; fl
   const name = `de-cara-${(counter += 1)}`;
   const agent = await admin.request({
     method: 'POST',
-    url: '/api/agents',
+    url: `${ctx.projectApi}/agents`,
     payload: { name, ...agentPayload(name) },
   });
   expect(agent.statusCode, agent.body).toBe(201);
   const flow = await admin.request({
     method: 'POST',
-    url: '/api/flows',
+    url: `${ctx.projectApi}/flows`,
     payload: { name: `flujo-${counter}`, definition },
   });
   expect(flow.statusCode, flow.body).toBe(201);
@@ -198,7 +200,7 @@ async function faceAgentWith(definition: unknown): Promise<{ agentId: string; fl
   const id = agent.json<{ agentId: string }>().agentId;
   const assigned = await admin.request({
     method: 'PATCH',
-    url: `/api/agents/${id}`,
+    url: `${ctx.projectApi}/agents/${id}`,
     payload: { flowId },
   });
   expect(assigned.statusCode, assigned.body).toBe(200);
@@ -208,8 +210,8 @@ async function faceAgentWith(definition: unknown): Promise<{ agentId: string; fl
 function launchRaw(faceAgentId: string, instruction = 'El botón de pagar no responde') {
   return operador.request({
     method: 'POST',
-    url: '/api/flow-runs',
-    payload: { agentId: faceAgentId, projectId, instruction, origin: 'panel' },
+    url: `${ctx.projectApi}/flow-runs`,
+    payload: { agentId: faceAgentId, instruction, origin: 'panel' },
   });
 }
 
@@ -221,7 +223,10 @@ async function launch(definition: unknown, instruction?: string): Promise<string
 }
 
 async function detailOf(id: string): Promise<FlowRunDetailResponse> {
-  const response = await lector.request({ method: 'GET', url: `/api/flow-runs/${id}` });
+  const response = await lector.request({
+    method: 'GET',
+    url: `${ctx.projectApi}/flow-runs/${id}`,
+  });
   expect(response.statusCode, response.body).toBe(200);
   return flowRunDetailResponseSchema.parse(response.json());
 }
@@ -250,24 +255,25 @@ const advance = async () => {
 beforeAll(async () => {
   ctx = await createTestContext();
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
       defaultBranch: 'main',
     },
   });
-  expect(project.statusCode, project.body).toBe(201);
+  expect(project.statusCode, project.body).toBe(200);
   projectId = project.json<{ project: { id: string } }>().project.id;
 
   const skill = await admin.request({
     method: 'POST',
-    url: '/api/skills',
+    url: `${ctx.projectApi}/skills`,
     payload: {
       skillMd: '---\nname: clasificar\ndescription: Clasifica pedidos\n---\nVersión uno.\n',
       files: [],
@@ -279,7 +285,7 @@ beforeAll(async () => {
   for (const name of ['clasificador', 'arreglador', 'constructor']) {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: { name, ...agentPayload(name) },
     });
     expect(response.statusCode, response.body).toBe(201);
@@ -400,7 +406,10 @@ describe('camino feliz', () => {
     const runner = await createRunner();
     const job = await runner.work({ output: { tipo: 'feature' } });
 
-    const response = await lector.request({ method: 'GET', url: `/api/runs/${job.runId}` });
+    const response = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${job.runId}`,
+    });
     const run = runDetailResponseSchema.parse(response.json());
     expect(run.run.flowRunId).toBe(id);
     expect(run.output).toEqual({ tipo: 'feature' });
@@ -434,14 +443,14 @@ describe('camino feliz', () => {
     const edits = await Promise.all([
       admin.request({
         method: 'POST',
-        url: `/api/flows/${face.flowId}/versions`,
+        url: `${ctx.projectApi}/flows/${face.flowId}/versions`,
         payload: {
           definition: { steps: [{ key: 'otro', type: 'agent', config: { agent: 'constructor' } }] },
         },
       }),
       admin.request({
         method: 'POST',
-        url: `/api/agents/${agentId('arreglador')}/versions`,
+        url: `${ctx.projectApi}/agents/${agentId('arreglador')}/versions`,
         // También cambia de motor: el paso muestra el de la versión que resolvió.
         payload: {
           ...agentPayload('arreglador', 'Rol editado después.'),
@@ -451,7 +460,7 @@ describe('camino feliz', () => {
       }),
       admin.request({
         method: 'POST',
-        url: `/api/skills/${skillId}/versions`,
+        url: `${ctx.projectApi}/skills/${skillId}/versions`,
         payload: {
           skillMd: '---\nname: clasificar\ndescription: Clasifica pedidos\n---\nVersión dos.\n',
           files: [],
@@ -483,7 +492,7 @@ describe('camino feliz', () => {
     // Restaurar el rol para las demás pruebas.
     await admin.request({
       method: 'POST',
-      url: `/api/agents/${agentId('arreglador')}/versions`,
+      url: `${ctx.projectApi}/agents/${agentId('arreglador')}/versions`,
       payload: agentPayload('arreglador'),
     });
   });
@@ -776,7 +785,10 @@ describe('cancelar', () => {
     const job = await runner.claim();
     await runner.call(`runs/${job?.runId ?? ''}/started`);
 
-    const response = await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    const response = await operador.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/flow-runs/${id}/cancel`,
+    });
     expect(response.statusCode, response.body).toBe(200);
     expect(flowRunResponseSchema.parse(response.json()).flowRun.status).toBe('cancelling');
     const [run] = await ctx.database.db
@@ -792,7 +804,7 @@ describe('cancelar', () => {
     await advance();
     expect((await detailOf(id)).flowRun.status).toBe('cancelling');
     // Pedirlo otra vez no cambia nada ni se audita dos veces.
-    await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/flow-runs/${id}/cancel` });
 
     await runner.call(`runs/${job?.runId ?? ''}/finish`, { status: 'cancelled' });
     await advance();
@@ -820,7 +832,7 @@ describe('cancelar', () => {
     const runner = await createRunner();
     const job = await runner.claim(); // `preparing`: el runner todavía crea el sandbox
 
-    await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/flow-runs/${id}/cancel` });
     // Al avisar que el sandbox está listo, el runner recibe la orden de detenerse.
     const started = await runner.call(`runs/${job?.runId ?? ''}/started`);
     expect(started.json()).toMatchObject({ status: 'cancelling', stop: true });
@@ -834,12 +846,18 @@ describe('cancelar', () => {
 
   it('con el paso todavía en cola, se cancela en el acto', async () => {
     const id = await launch(threeSteps());
-    const response = await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    const response = await operador.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/flow-runs/${id}/cancel`,
+    });
     expect(flowRunResponseSchema.parse(response.json()).flowRun.status).toBe('cancelled');
     const [step] = await runsOf(id);
     expect(step?.run.status).toBe('cancelled');
 
-    const again = await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    const again = await operador.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/flow-runs/${id}/cancel`,
+    });
     expect(again.statusCode).toBe(409);
   });
 
@@ -848,7 +866,7 @@ describe('cancelar', () => {
     const [step] = await runsOf(id);
     const response = await operador.request({
       method: 'POST',
-      url: `/api/runs/${step?.run.id ?? ''}/cancel`,
+      url: `${ctx.projectApi}/runs/${step?.run.id ?? ''}/cancel`,
     });
     expect(response.statusCode).toBe(200);
     await advance();
@@ -862,25 +880,28 @@ describe('cancelar', () => {
     const face = await faceAgentWith(threeSteps());
     const denied = await lector.request({
       method: 'POST',
-      url: '/api/flow-runs',
-      payload: { agentId: face.agentId, projectId, instruction: 'hola' },
+      url: `${ctx.projectApi}/flow-runs`,
+      payload: { agentId: face.agentId, instruction: 'hola' },
     });
     expect(denied.statusCode).toBe(403);
     const id = flowRunResponseSchema.parse((await launchRaw(face.agentId)).json()).flowRun.id;
-    const cancel = await lector.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    const cancel = await lector.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/flow-runs/${id}/cancel`,
+    });
     expect(cancel.statusCode).toBe(403);
     expect((await detailOf(id)).flowRun.status).toBe('running');
 
     const list = await lector.request({
       method: 'GET',
-      url: `/api/flow-runs?agentId=${face.agentId}`,
+      url: `${ctx.projectApi}/flow-runs?agentId=${face.agentId}`,
     });
     expect(flowRunListResponseSchema.parse(list.json()).flowRuns.map((row) => row.id)).toEqual([
       id,
     ]);
     const missing = await lector.request({
       method: 'GET',
-      url: '/api/flow-runs/00000000-0000-4000-8000-000000000000',
+      url: `${ctx.projectApi}/flow-runs/00000000-0000-4000-8000-000000000000`,
     });
     expect(missing.statusCode).toBe(404);
   });
@@ -1176,7 +1197,7 @@ describe('paso Revisión', () => {
     await advance();
     const cancelled = await operador.request({
       method: 'POST',
-      url: `/api/flow-runs/${id}/cancel`,
+      url: `${ctx.projectApi}/flow-runs/${id}/cancel`,
     });
     expect(cancelled.statusCode, cancelled.body).toBe(200);
     // La segunda vuelta estaba en cola: se cancela en el acto.
@@ -1245,7 +1266,7 @@ describe('paso Revisión', () => {
     const definition = reviewed();
     const response = await admin.request({
       method: 'POST',
-      url: '/api/flows',
+      url: `${ctx.projectApi}/flows`,
       payload: {
         name: `flujo-lector-${(counter += 1)}`,
         definition: {
@@ -1399,7 +1420,7 @@ describe('lo que no se puede lanzar', () => {
     const face = await faceAgentWith(threeSteps());
     await admin.request({
       method: 'PATCH',
-      url: `/api/flows/${face.flowId}`,
+      url: `${ctx.projectApi}/flows/${face.flowId}`,
       payload: { active: false },
     });
     const response = await launchRaw(face.agentId);
@@ -1411,7 +1432,7 @@ describe('lo que no se puede lanzar', () => {
     const name = `temporal-${(counter += 1)}`;
     const created = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: { name, ...agentPayload(name) },
     });
     const temporalId = created.json<{ agentId: string }>().agentId;
@@ -1420,7 +1441,7 @@ describe('lo que no se puede lanzar', () => {
     });
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${temporalId}`,
+      url: `${ctx.projectApi}/agents/${temporalId}`,
       payload: { active: false },
     });
 
@@ -1433,7 +1454,7 @@ describe('lo que no se puede lanzar', () => {
     const name = `fugaz-${(counter += 1)}`;
     const created = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: { name, ...agentPayload(name) },
     });
     const fugazId = created.json<{ agentId: string }>().agentId;
@@ -1445,7 +1466,7 @@ describe('lo que no se puede lanzar', () => {
     });
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${fugazId}`,
+      url: `${ctx.projectApi}/agents/${fugazId}`,
       payload: { active: false },
     });
     const runner = await createRunner();
@@ -1463,14 +1484,14 @@ describe('lo que no se puede lanzar', () => {
   it('un paso cuyo agente usa MCP en un proyecto sin ese host falla con el host que falta, y el flujo termina', async () => {
     const secret = await admin.request({
       method: 'POST',
-      url: '/api/secrets',
+      url: `${ctx.projectApi}/secrets`,
       payload: { name: `token-mcp-${(counter += 1)}`, value: 'valor-del-token' },
     });
     const secretId = secret.json<{ secret: { id: string } }>().secret.id;
     const name = `con-mcp-${(counter += 1)}`;
     const created = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: {
         name,
         ...agentPayload(name),
@@ -1501,7 +1522,7 @@ describe('vista previa de un paso', () => {
     const face = await faceAgentWith(threeSteps());
     const response = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/arreglar/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/arreglar/preview`,
     });
     expect(response.statusCode, response.body).toBe(200);
     const preview = flowStepPreviewResponseSchema.parse(response.json());
@@ -1536,7 +1557,7 @@ describe('vista previa de un paso', () => {
     const face = await faceAgentWith(threeSteps());
     const response = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/clasificar/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/clasificar/preview`,
     });
     const preview = flowStepPreviewResponseSchema.parse(response.json());
     expect(preview.prompt).toContain('/home/agent/salida/salida.json');
@@ -1547,11 +1568,11 @@ describe('vista previa de un paso', () => {
     const face = await faceAgentWith(threeSteps());
     const saved = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/arreglar/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/arreglar/preview`,
     });
     const draft = await admin.request({
       method: 'POST',
-      url: '/api/flows/preview',
+      url: `${ctx.projectApi}/flows/preview`,
       payload: { definition: threeSteps(), step: 'arreglar' },
     });
     expect(draft.statusCode, draft.body).toBe(200);
@@ -1569,7 +1590,7 @@ describe('vista previa de un paso', () => {
     };
     const loose = await admin.request({
       method: 'POST',
-      url: '/api/flows/preview',
+      url: `${ctx.projectApi}/flows/preview`,
       payload: { definition: withLoose, step: 'arreglar' },
     });
     expect(loose.statusCode, loose.body).toBe(200);
@@ -1582,19 +1603,23 @@ describe('vista previa de un paso', () => {
       { definition: { steps: [{ key: 'X', type: 'agent' }] }, step: 'arreglar' },
       { definition: threeSteps(), step: 'decidir' },
     ]) {
-      const response = await admin.request({ method: 'POST', url: '/api/flows/preview', payload });
+      const response = await admin.request({
+        method: 'POST',
+        url: `${ctx.projectApi}/flows/preview`,
+        payload,
+      });
       expect(response.statusCode, response.body).toBe(400);
     }
     const missing = await admin.request({
       method: 'POST',
-      url: '/api/flows/preview',
+      url: `${ctx.projectApi}/flows/preview`,
       payload: { definition: threeSteps(), step: 'no-existe' },
     });
     expect(missing.statusCode).toBe(404);
     // Solo quien edita borradores: los demás ven la de la versión guardada.
     const reader = await lector.request({
       method: 'POST',
-      url: '/api/flows/preview',
+      url: `${ctx.projectApi}/flows/preview`,
       payload: { definition: threeSteps(), step: 'arreglar' },
     });
     expect(reader.statusCode).toBe(403);
@@ -1618,7 +1643,7 @@ describe('vista previa de un paso', () => {
     };
     const response = await admin.request({
       method: 'POST',
-      url: '/api/flows/preview',
+      url: `${ctx.projectApi}/flows/preview`,
       payload: { definition, step: 'revisar' },
     });
     expect(response.statusCode, response.body).toBe(200);
@@ -1643,12 +1668,12 @@ describe('vista previa de un paso', () => {
     const face = await faceAgentWith(threeSteps());
     const condition = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/decidir/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/decidir/preview`,
     });
     expect(condition.statusCode).toBe(400);
     const missing = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/no-existe/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/no-existe/preview`,
     });
     expect(missing.statusCode).toBe(404);
   });
@@ -1692,7 +1717,7 @@ describe('carpeta de evidencias (evidencias del host)', () => {
     const face = await faceAgentWith(withEvidence());
     const response = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/verificar/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/verificar/preview`,
     });
     expect(response.statusCode, response.body).toBe(200);
     const preview = flowStepPreviewResponseSchema.parse(response.json());
@@ -1703,7 +1728,7 @@ describe('carpeta de evidencias (evidencias del host)', () => {
     );
     const other = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/arreglar/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/arreglar/preview`,
     });
     expect(flowStepPreviewResponseSchema.parse(other.json()).prompt).not.toContain(
       '/home/agent/evidencias',
@@ -2059,7 +2084,7 @@ describe('archivos entre pasos', () => {
     const face = await faceAgentWith(withFiles());
     const response = await lector.request({
       method: 'GET',
-      url: `/api/flows/${face.flowId}/steps/armar/preview`,
+      url: `${ctx.projectApi}/flows/${face.flowId}/steps/armar/preview`,
     });
     expect(response.statusCode, response.body).toBe(200);
     const preview = flowStepPreviewResponseSchema.parse(response.json());
@@ -2073,7 +2098,7 @@ describe('archivos entre pasos', () => {
     const first = await workWithFiles(runner, { 'recorrido.mp4': '0123456789' });
     await advance();
     const [file] = stepOf(await detailOf(id), 'producir').files;
-    const url = `/api/runs/${first.runId}/artifacts/${file?.id ?? ''}`;
+    const url = `${ctx.projectApi}/runs/${first.runId}/artifacts/${file?.id ?? ''}`;
 
     const whole = await lector.request({ method: 'GET', url });
     expect(whole.statusCode).toBe(200);
@@ -2100,7 +2125,7 @@ describe('archivos entre pasos', () => {
 describe('estado del flujo', () => {
   it('solo cambia por el servicio: cada cambio deja su evento y no hay saltos inválidos', async () => {
     const id = await launch(threeSteps());
-    await operador.request({ method: 'POST', url: `/api/flow-runs/${id}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/flow-runs/${id}/cancel` });
     const detail = await detailOf(id);
     const statuses = detail.events
       .filter((event) => event.type === 'status')
@@ -2176,7 +2201,7 @@ describe('paso Grabación', () => {
 
   it('el trabajo de una grabación lleva el nombre de la cuenta de git del proyecto', async () => {
     const setAccount = (payload: Record<string, unknown>) =>
-      admin.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
+      root.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
     const edited = await setAccount({
       repoUrl: 'git@github.com:example/demo.git',
       gitAccount: 'banco',
@@ -2275,7 +2300,7 @@ describe('paso Grabación', () => {
     expect(await flowStatuses(id)).toEqual(['running', 'waiting_emulator', 'running', 'succeeded']);
 
     // La ejecución se ve en el panel como grabación, sin agente.
-    const run = await lector.request({ method: 'GET', url: `/api/runs/${job.runId}` });
+    const run = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs/${job.runId}` });
     expect(run.statusCode, run.body).toBe(200);
     expect(runDetailResponseSchema.parse(run.json()).run).toMatchObject({
       kind: 'recording',
@@ -2285,14 +2310,14 @@ describe('paso Grabación', () => {
       recordingTest: 'movimientos/lista.yaml',
       flowRunId: id,
     });
-    const list = await lector.request({ method: 'GET', url: '/api/runs' });
+    const list = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs` });
     expect(list.json<{ runs: { id: string }[] }>().runs.map((item) => item.id)).toContain(
       job.runId,
     );
     // Una grabación no se relanza sola.
     const relaunch = await operador.request({
       method: 'POST',
-      url: `/api/runs/${job.runId}/relaunch`,
+      url: `${ctx.projectApi}/runs/${job.runId}/relaunch`,
     });
     expect(relaunch.statusCode).toBe(409);
   });
@@ -2374,7 +2399,7 @@ describe('paso Grabación', () => {
       recordingTest: 'auth/ayuda.yaml',
     });
     expect(stepOf(await detailOf(good), 'grabar').status).toBe('running');
-    await operador.request({ method: 'POST', url: `/api/flow-runs/${good}/cancel` });
+    await operador.request({ method: 'POST', url: `${ctx.projectApi}/flow-runs/${good}/cancel` });
 
     for (const bad of ['../../etc/passwd', '-rf', 'a b.yaml']) {
       const id = await launch(definition);
@@ -2400,7 +2425,7 @@ describe('paso Grabación', () => {
     expect((await detailOf(id)).flowRun.status).toBe('waiting_emulator');
     const cancelled = await operador.request({
       method: 'POST',
-      url: `/api/flow-runs/${id}/cancel`,
+      url: `${ctx.projectApi}/flow-runs/${id}/cancel`,
     });
     expect(cancelled.statusCode, cancelled.body).toBe(200);
     const detail = await detailOf(id);

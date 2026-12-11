@@ -1,5 +1,6 @@
 import {
   FLOW_STEP_KEY_PATTERN,
+  PROJECT_API_PREFIX,
   createFlowRequestSchema,
   flowDefinitionSchema,
   previewFlowStepRequestSchema,
@@ -16,7 +17,7 @@ import { asc, desc, eq, sql } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { recordAudit } from '../audit.js';
-import { requireAuth } from '../auth/access-control.js';
+import { requireAuth, requireProject } from '../auth/access-control.js';
 import {
   checkFlowDefinition,
   findFlowVersion,
@@ -25,6 +26,7 @@ import {
 } from '../flows/definitions.js';
 import { previewFlowStep } from '../flows/preview.js';
 import { HttpError } from '../http-error.js';
+import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { idParamsSchema } from './params.js';
 
@@ -34,10 +36,16 @@ const versionParamsSchema = z.object({ id: z.uuid(), version: z.coerce.number().
 const exportQuerySchema = z.object({ version: z.coerce.number().int().min(1).optional() });
 const stepParamsSchema = z.object({ id: z.uuid(), key: z.string().regex(FLOW_STEP_KEY_PATTERN) });
 
-/** Flujos: cualquier sesión los consulta y exporta; solo `admin` los cambia. */
+const P = PROJECT_API_PREFIX;
+
+/** Flujos de un proyecto: cualquier miembro los consulta y exporta; solo su `admin` los cambia. */
 export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
-  async function findFlow(id: string) {
-    const [flow] = await db.select().from(flows).where(eq(flows.id, id));
+  /** El flujo, si es del proyecto; si no, el mismo 404 que si no existiera. */
+  async function findFlow(projectId: string, id: string) {
+    const [flow] = await db
+      .select()
+      .from(flows)
+      .where(inProject(flows, projectId, eq(flows.id, id)));
     if (!flow) throw new HttpError(404, 'not_found', 'El flujo no existe');
     return flow;
   }
@@ -52,7 +60,7 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
   }
 
   // Las subconsultas van en SQL literal con alias propios (ver routes/skills.ts).
-  app.get('/api/flows', { config: { access: 'lector' } }, async () => {
+  app.get(`${P}/flows`, { config: { access: 'lector' } }, async (request) => {
     const rows = await db
       .select({
         flow: flows,
@@ -66,17 +74,19 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
           select count(*)::int from agents a where a.flow_id = "flows"."id")`,
       })
       .from(flows)
+      .where(inProject(flows, requireProject(request).id))
       .orderBy(asc(flows.name));
     const list: FlowSummary[] = rows.map(({ flow, ...extra }) => ({ ...flow, ...extra }));
     return { flows: list };
   });
 
   app.get(
-    '/api/flows/:id',
+    `${P}/flows/:id`,
     { config: { access: 'lector' } },
     async (request): Promise<FlowDetailResponse> => {
       const { id } = idParamsSchema.parse(request.params);
-      const flow = await findFlow(id);
+      const projectId = requireProject(request).id;
+      const flow = await findFlow(projectId, id);
       const versions = await db
         .select({
           id: flowVersions.id,
@@ -94,7 +104,7 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
       const assigned = await db
         .select({ id: agents.id, name: agents.name, active: agents.active })
         .from(agents)
-        .where(eq(agents.flowId, id))
+        .where(inProject(agents, projectId, eq(agents.flowId, id)))
         .orderBy(asc(agents.name));
 
       return {
@@ -114,16 +124,17 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
           stepCount: row.definition.steps.length,
         })),
         agents: assigned,
-        problems: (await checkFlowDefinition(db, current.definition)).problems,
+        problems: (await checkFlowDefinition(db, projectId, current.definition)).problems,
       };
     },
   );
 
   app.get(
-    '/api/flows/:id/versions/:version',
+    `${P}/flows/:id/versions/:version`,
     { config: { access: 'lector' } },
     async (request): Promise<FlowVersionContent> => {
       const { id, version } = versionParamsSchema.parse(request.params);
+      await findFlow(requireProject(request).id, id);
       const row = await findFlowVersion(db, id, version);
       return {
         id: row.id,
@@ -138,18 +149,19 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
   // Lo que recibiría el agente de un paso Agente o Revisión de una versión guardada (la vigente
   // si no se pide otra). Ver `previewFlowStep`.
   app.get(
-    '/api/flows/:id/steps/:key/preview',
+    `${P}/flows/:id/steps/:key/preview`,
     { config: { access: 'lector' } },
     async (request): Promise<FlowStepPreviewResponse> => {
       const { id, key } = stepParamsSchema.parse(request.params);
       const query = exportQuerySchema.parse(request.query);
-      await findFlow(id);
+      const projectId = requireProject(request).id;
+      await findFlow(projectId, id);
       const row =
         query.version === undefined
           ? await latestFlowVersion(db, id)
           : await findFlowVersion(db, id, query.version);
       if (!row) throw new Error(`el flujo ${id} no tiene versiones`);
-      return previewFlowStep(db, flowDefinitionSchema.parse(row.definition), key);
+      return previewFlowStep(db, projectId, flowDefinitionSchema.parse(row.definition), key);
     },
   );
 
@@ -159,7 +171,7 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
   // No cambia nada, así que no se audita. La definición tiene que tener la forma esperada; sus
   // demás problemas vuelven en la respuesta.
   app.post(
-    '/api/flows/preview',
+    `${P}/flows/preview`,
     { config: { access: 'admin' } },
     async (request): Promise<FlowStepPreviewResponse> => {
       const body = previewFlowStepRequestSchema.parse(request.body);
@@ -171,15 +183,15 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
           'La definición no tiene la forma esperada: corrígela para ver la vista previa',
         );
       }
-      return previewFlowStep(db, parsed.data, body.step);
+      return previewFlowStep(db, requireProject(request).id, parsed.data, body.step);
     },
   );
 
   // El mismo archivo que el panel sabe importar: nombre, descripción y definición.
-  app.get('/api/flows/:id/export', { config: { access: 'lector' } }, async (request, reply) => {
+  app.get(`${P}/flows/:id/export`, { config: { access: 'lector' } }, async (request, reply) => {
     const { id } = idParamsSchema.parse(request.params);
     const query = exportQuerySchema.parse(request.query);
-    const flow = await findFlow(id);
+    const flow = await findFlow(requireProject(request).id, id);
     const row =
       query.version === undefined
         ? await latestFlowVersion(db, id)
@@ -197,27 +209,38 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
       .send(`${JSON.stringify(file, null, 2)}\n`);
   });
 
-  app.post('/api/flows', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post(`${P}/flows`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { definition, ...create } = createFlowRequestSchema.parse(request.body);
-    const result = await saveFlow(db, actor, definition, { create, action: 'flow.create' });
+    const result = await saveFlow(db, actor, definition, {
+      projectId: requireProject(request).id,
+      create,
+      action: 'flow.create',
+    });
     return reply.code(201).send(result);
   });
 
-  app.post('/api/flows/:id/versions', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post(`${P}/flows/:id/versions`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const { definition } = saveFlowVersionRequestSchema.parse(request.body);
-    const result = await saveFlow(db, actor, definition, { flowId: id, action: 'flow.update' });
+    const result = await saveFlow(db, actor, definition, {
+      projectId: requireProject(request).id,
+      flowId: id,
+      action: 'flow.update',
+    });
     return reply.code(201).send(result);
   });
 
-  app.post('/api/flows/:id/restore', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post(`${P}/flows/:id/restore`, { config: { access: 'admin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const { version } = restoreFlowRequestSchema.parse(request.body);
+    const projectId = requireProject(request).id;
+    await findFlow(projectId, id);
     const old = await findFlowVersion(db, id, version);
     const result = await saveFlow(db, actor, old.definition, {
+      projectId,
       flowId: id,
       action: 'flow.restore',
       details: { restoredFrom: version },
@@ -226,14 +249,19 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
   });
 
   // Lo no versionado: nombre, descripción y activo.
-  app.patch('/api/flows/:id', { config: { access: 'admin' } }, async (request) => {
+  app.patch(`${P}/flows/:id`, { config: { access: 'admin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const body = updateFlowRequestSchema.parse(request.body);
+    const projectId = requireProject(request).id;
 
     try {
       return await db.transaction(async (tx) => {
-        const [current] = await tx.select().from(flows).where(eq(flows.id, id)).for('update');
+        const [current] = await tx
+          .select()
+          .from(flows)
+          .where(inProject(flows, projectId, eq(flows.id, id)))
+          .for('update');
         if (!current) throw new HttpError(404, 'not_found', 'El flujo no existe');
 
         const changes: Record<string, { from: unknown; to: unknown }> = {};
@@ -249,12 +277,17 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
         const set = Object.fromEntries(
           Object.entries(body).filter(([, value]) => value !== undefined),
         );
-        const [flow] = await tx.update(flows).set(set).where(eq(flows.id, id)).returning();
+        const [flow] = await tx
+          .update(flows)
+          .set(set)
+          .where(inProject(flows, projectId, eq(flows.id, id)))
+          .returning();
         if (!flow) throw new Error('no se pudo actualizar el flujo');
 
         if (Object.keys(changes).length > 0) {
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId,
             action: 'flow.settings',
             entityType: 'flow',
             entityId: id,
@@ -264,6 +297,7 @@ export function registerFlowRoutes(app: FastifyInstance, db: Db): void {
         if (activeChanges) {
           await recordAudit(tx, {
             actorUserId: actor.id,
+            projectId,
             action: body.active === true ? 'flow.activate' : 'flow.deactivate',
             entityType: 'flow',
             entityId: id,

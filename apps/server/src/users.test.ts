@@ -10,10 +10,11 @@ const { auditLog, sessions, users } = schema;
 let ctx: TestContext;
 let admin: LoggedIn;
 
-// Base nueva por prueba: las del último administrador dependen de cuántos administradores hay.
+// Base nueva por prueba: las del último superadmin dependen de cuántos hay.
+// `admin` es un superadmin: los usuarios son globales y solo él los administra.
 beforeEach(async () => {
   ctx = await createTestContext();
-  admin = await ctx.loginAs('admin');
+  admin = await ctx.loginAs('superadmin');
 });
 
 afterEach(async () => {
@@ -41,13 +42,16 @@ describe('crear usuarios', () => {
         email: 'Nueva@Example.com',
         name: 'Nueva Persona',
         password: 'una-contraseña-larga',
-        role: 'operador',
       },
     });
 
     expect(response.statusCode).toBe(201);
     const { user } = userResponseSchema.parse(response.json());
-    expect(user).toMatchObject({ email: 'Nueva@Example.com', role: 'operador', active: true });
+    expect(user).toMatchObject({
+      email: 'Nueva@Example.com',
+      isSuperadmin: false,
+      active: true,
+    });
     expect(response.body).not.toMatch(/password|hash|argon2/i);
 
     const [row] = await ctx.database.db.select().from(users).where(eq(users.id, user.id));
@@ -58,14 +62,28 @@ describe('crear usuarios', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({
       actorUserId: admin.user.id,
+      projectId: null,
       action: 'user.create',
-      details: { email: 'Nueva@Example.com', name: 'Nueva Persona', role: 'operador' },
+      details: { email: 'Nueva@Example.com', name: 'Nueva Persona', isSuperadmin: false },
     });
     // Ni la contraseña ni su hash llegan a auditoría.
     expect(JSON.stringify(entries)).not.toMatch(/una-contraseña-larga|argon2/);
 
-    // Y el usuario nuevo puede entrar.
-    await expect(ctx.login('nueva@example.com', 'una-contraseña-larga')).resolves.toBeDefined();
+    // Y el usuario nuevo puede entrar; nace sin ningún proyecto.
+    const session = await ctx.login('nueva@example.com', 'una-contraseña-larga');
+    const me = await session.request({ method: 'GET', url: '/api/auth/me' });
+    expect(me.json()).toMatchObject({ isSuperadmin: false, projects: [] });
+  });
+
+  it('puede crear otro superadmin', async () => {
+    const response = await admin.request({
+      method: 'POST',
+      url: '/api/users',
+      payload: { email: 'otra-raiz@example.com', password: TEST_PASSWORD, isSuperadmin: true },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(userResponseSchema.parse(response.json()).user.isSuperadmin).toBe(true);
   });
 
   it('rechaza un correo repetido aunque cambien las mayúsculas', async () => {
@@ -73,7 +91,7 @@ describe('crear usuarios', () => {
     const response = await admin.request({
       method: 'POST',
       url: '/api/users',
-      payload: { email: 'REPETIDO@example.com', password: TEST_PASSWORD, role: 'lector' },
+      payload: { email: 'REPETIDO@example.com', password: TEST_PASSWORD },
     });
 
     expect(response.statusCode).toBe(409);
@@ -81,10 +99,13 @@ describe('crear usuarios', () => {
   });
 
   it.each([
-    ['contraseña corta', { email: 'a@example.com', password: 'corta', role: 'lector' }],
-    ['correo inválido', { email: 'no-es-correo', password: TEST_PASSWORD, role: 'lector' }],
-    ['rol desconocido', { email: 'a@example.com', password: TEST_PASSWORD, role: 'root' }],
-    ['sin contraseña', { email: 'a@example.com', role: 'lector' }],
+    ['contraseña corta', { email: 'a@example.com', password: 'corta' }],
+    ['correo inválido', { email: 'no-es-correo', password: TEST_PASSWORD }],
+    [
+      'superadmin que no es booleano',
+      { email: 'a@example.com', password: TEST_PASSWORD, isSuperadmin: 'sí' },
+    ],
+    ['sin contraseña', { email: 'a@example.com' }],
   ])('rechaza %s con 400 y no escribe nada', async (_name, payload) => {
     const response = await admin.request({ method: 'POST', url: '/api/users', payload });
 
@@ -103,32 +124,37 @@ describe('listar usuarios', () => {
     const body = userListResponseSchema.parse(response.json());
     expect(body.users).toHaveLength(2);
     expect(Object.keys(response.json<{ users: object[] }>().users[0] ?? {}).sort()).toEqual(
-      ['active', 'createdAt', 'email', 'id', 'isSuperadmin', 'name', 'role', 'updatedAt'].sort(),
+      ['active', 'createdAt', 'email', 'id', 'isSuperadmin', 'name', 'updatedAt'].sort(),
     );
     expect(response.body).not.toMatch(/password|hash|argon2/i);
   });
 });
 
-describe('cambiar rol y desactivar', () => {
-  it('cambia el rol y lo audita con el valor anterior y el nuevo', async () => {
+describe('nombrar superadmin y desactivar', () => {
+  it('nombra y quita un superadmin, y lo audita', async () => {
     const target = await ctx.createUser('lector');
-    const response = await patch(admin, target.id, { role: 'operador' });
+    const response = await patch(admin, target.id, { isSuperadmin: true });
 
     expect(response.statusCode).toBe(200);
-    expect(userResponseSchema.parse(response.json()).user.role).toBe('operador');
+    expect(userResponseSchema.parse(response.json()).user.isSuperadmin).toBe(true);
+    await patch(admin, target.id, { isSuperadmin: false });
     const entries = await auditFor(target.id);
-    expect(entries.map((entry) => [entry.action, entry.details])).toEqual([
-      ['user.change_role', { email: target.email, from: 'lector', to: 'operador' }],
+    expect(entries.map((entry) => [entry.action, entry.projectId, entry.details])).toEqual([
+      ['user.grant_superadmin', null, { email: target.email }],
+      ['user.revoke_superadmin', null, { email: target.email }],
     ]);
   });
 
-  it('el nuevo rol vale de inmediato en la sesión ya abierta', async () => {
+  it('ser superadmin vale de inmediato en la sesión ya abierta, y da entrada a todos los proyectos', async () => {
     const operador = await ctx.loginAs('operador');
     expect((await operador.request({ method: 'GET', url: '/api/users' })).statusCode).toBe(403);
+    const other = { method: 'GET' as const, url: `${ctx.otherProjectApi}/agents` };
+    expect((await operador.request(other)).statusCode).toBe(404);
 
-    await patch(admin, operador.user.id, { role: 'admin' });
+    await patch(admin, operador.user.id, { isSuperadmin: true });
 
     expect((await operador.request({ method: 'GET', url: '/api/users' })).statusCode).toBe(200);
+    expect((await operador.request(other)).statusCode).toBe(200);
   });
 
   it('desactivar invalida las sesiones abiertas del usuario y lo audita', async () => {
@@ -178,7 +204,7 @@ describe('cambiar rol y desactivar', () => {
 
   it('un cambio que no cambia nada no escribe auditoría', async () => {
     const target = await ctx.createUser('lector');
-    const response = await patch(admin, target.id, { role: 'lector', active: true });
+    const response = await patch(admin, target.id, { isSuperadmin: false, active: true });
 
     expect(response.statusCode).toBe(200);
     expect(await auditFor(target.id)).toHaveLength(0);
@@ -193,35 +219,36 @@ describe('cambiar rol y desactivar', () => {
   });
 });
 
-describe('último administrador', () => {
+describe('último superadmin', () => {
   it('no se puede desactivar', async () => {
     const response = await patch(admin, admin.user.id, { active: false });
 
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ code: 'last_admin' });
     const [row] = await ctx.database.db.select().from(users).where(eq(users.id, admin.user.id));
-    expect(row).toMatchObject({ role: 'admin', active: true });
+    expect(row).toMatchObject({ isSuperadmin: true, active: true });
     expect(await auditFor(admin.user.id)).toHaveLength(1); // solo su auth.login
   });
 
-  it.each(['operador', 'lector'])('no se le puede cambiar el rol a %s', async (role) => {
-    const response = await patch(admin, admin.user.id, { role });
+  it('no puede dejar de serlo', async () => {
+    const response = await patch(admin, admin.user.id, { isSuperadmin: false });
 
     expect(response.statusCode).toBe(409);
     expect(response.json()).toMatchObject({ code: 'last_admin' });
   });
 
-  it('un administrador inactivo no cuenta como respaldo', async () => {
-    await ctx.createUser('admin', { active: false });
-    const response = await patch(admin, admin.user.id, { role: 'operador' });
+  it('un superadmin inactivo no cuenta como respaldo, ni el admin de un proyecto', async () => {
+    await ctx.createUser('superadmin', { active: false });
+    await ctx.createUser('admin');
+    const response = await patch(admin, admin.user.id, { isSuperadmin: false });
 
     expect(response.statusCode).toBe(409);
   });
 
-  it('con dos administradores activos sí se puede quitar uno, pero no el que queda', async () => {
-    const second = await ctx.loginAs('admin');
+  it('con dos superadmin activos sí se puede quitar uno, pero no el que queda', async () => {
+    const second = await ctx.loginAs('superadmin');
 
-    const first = await patch(second, admin.user.id, { role: 'lector' });
+    const first = await patch(second, admin.user.id, { isSuperadmin: false });
     expect(first.statusCode).toBe(200);
 
     const last = await patch(second, second.user.id, { active: false });
@@ -229,8 +256,8 @@ describe('último administrador', () => {
     expect(last.json()).toMatchObject({ code: 'last_admin' });
   });
 
-  it('dos cambios simultáneos no dejan el sistema sin administrador', async () => {
-    const second = await ctx.loginAs('admin');
+  it('dos cambios simultáneos no dejan el sistema sin superadmin', async () => {
+    const second = await ctx.loginAs('superadmin');
 
     const results = await Promise.all([
       patch(admin, second.user.id, { active: false }),
@@ -240,7 +267,7 @@ describe('último administrador', () => {
     const active = await ctx.database.db
       .select()
       .from(users)
-      .where(and(eq(users.role, 'admin'), eq(users.active, true)));
+      .where(and(eq(users.isSuperadmin, true), eq(users.active, true)));
     expect(active).toHaveLength(1);
     // Una gana; la otra choca con la regla o llega con la sesión ya cerrada.
     expect(results.map((response) => response.statusCode).sort()).toContain(200);

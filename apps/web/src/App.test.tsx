@@ -8,18 +8,24 @@ import { ProblemList, checkDraft, formatDefinition } from './pages/FlowsPage.js'
 import { Timeline } from './pages/RunsPage.js';
 import { SESSION_KEY, SESSION_NOTICE_KEY, createPanelQueryClient } from './session.js';
 
-function session(role: UserRole): SessionResponse {
+const SESSION_PROJECT = '5b0c5f0e-2a53-4a44-9d53-7d1f0f6c1a01';
+
+/**
+ * Sesión de alguien con ese rol en su único proyecto. `admin` es además superadmin, salvo que se
+ * diga que no: así se distingue al admin de un proyecto de quien administra lo global.
+ */
+function session(role: UserRole, isSuperadmin = role === 'admin'): SessionResponse {
   return {
     user: {
       id: '7f1f0a3e-8d4c-4a57-9d0e-2a4a6a3a9b10',
       email: `${role}@example.com`,
       name: `Persona ${role}`,
-      role,
-      isSuperadmin: role === 'admin',
+      isSuperadmin,
       active: true,
       createdAt: new Date(),
       updatedAt: new Date(),
     },
+    projects: [{ id: SESSION_PROJECT, name: 'proyecto-de-la-sesion', active: true, role }],
     csrfToken: 'token',
     expiresAt: new Date(Date.now() + 60_000),
   };
@@ -89,6 +95,23 @@ describe('App', () => {
     for (const label of ALL) expect(html).toMatch(link(label));
     expect(html).toContain('Persona admin');
     expect(html).toContain('Cerrar sesión');
+  });
+
+  it('el admin de un proyecto ve Secretos, pero no Usuarios ni Ajustes, que son de un superadmin', () => {
+    const html = render('/tablero', session('admin', false));
+
+    expect(html).toMatch(link('Secretos'));
+    for (const label of ['Usuarios', 'Ajustes']) expect(html).not.toMatch(link(label));
+    expect(render('/usuarios', session('admin', false))).toContain('Sin permiso');
+    // En la barra, su rol en el proyecto y el proyecto con el que trabaja el panel.
+    expect(html).toContain('proyecto-de-la-sesion');
+  });
+
+  it('un superadmin sin proyectos entra igual a todas las pantallas', () => {
+    const html = render('/tablero', { ...session('lector', true), projects: [] });
+
+    for (const label of ALL) expect(html).toMatch(link(label));
+    expect(html).toContain('superadmin');
   });
 
   it.each(['operador', 'lector'] as const)('%s no ve las pantallas de administración', (role) => {

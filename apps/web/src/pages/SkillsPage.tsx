@@ -12,7 +12,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type ChangeEvent } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
-import { apiRequest, errorMessage } from '../api.js';
+import { apiPath, apiRequest, errorMessage } from '../api.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
 import { fileToBase64, formatBytes, formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
@@ -390,7 +390,7 @@ function SkillDetail() {
           <p className="muted">{skill.description}</p>
         </div>
         <div className="toolbar">
-          <a className="button" href={`/api/skills/${id}/export`} download>
+          <a className="button" href={apiPath(`/api/skills/${id}/export`)} download>
             Exportar zip
           </a>
           {canEdit && (
@@ -483,7 +483,7 @@ function SkillDetail() {
                           <td className="actions">
                             <a
                               className="button quiet"
-                              href={`/api/skills/${id}/export?version=${version.version}`}
+                              href={apiPath(`/api/skills/${id}/export?version=${version.version}`)}
                               download
                             >
                               Exportar

@@ -49,14 +49,17 @@ async function loadRunner(db: DbOrTx, id: string): Promise<RunnerSummary> {
   return withOnline(row);
 }
 
-/** Runners: todos los roles los ven; solo `admin` los crea, revoca o borra. */
+/**
+ * Runners: son globales (atienden a todos los proyectos). Cualquier sesión los ve, sin datos de
+ * ninguna ejecución; solo un `superadmin` los crea, revoca o borra.
+ */
 export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
   app.get('/api/runners', { config: { access: 'lector' } }, async () => ({
     runners: await listRunners(db),
   }));
 
   // Crea el runner y su token. El token solo viaja en esta respuesta.
-  app.post('/api/runners', { config: { access: 'admin' } }, async (request, reply) => {
+  app.post('/api/runners', { config: { access: 'superadmin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const body = createRunnerRequestSchema.parse(request.body);
     const token = generateRunnerToken();
@@ -69,6 +72,7 @@ export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
         if (!row) throw new Error('no se pudo crear el runner');
         await recordAudit(tx, {
           actorUserId: actor.id,
+          projectId: null,
           action: 'runner.create',
           entityType: 'runner',
           entityId: row.id,
@@ -86,7 +90,7 @@ export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
   });
 
   // Token nuevo: el anterior deja de servir en el acto.
-  app.post('/api/runners/:id/token', { config: { access: 'admin' } }, async (request) => {
+  app.post('/api/runners/:id/token', { config: { access: 'superadmin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const token = generateRunnerToken();
@@ -99,6 +103,7 @@ export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
       if (!row) throw new HttpError(404, 'not_found', 'El runner no existe');
       await recordAudit(tx, {
         actorUserId: actor.id,
+        projectId: null,
         action: 'runner.regenerate',
         entityType: 'runner',
         entityId: id,
@@ -111,7 +116,7 @@ export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
 
   // Revocar (`enabled: false`) o volver a habilitar. Las ejecuciones de un runner revocado las
   // recupera el plano de control en su siguiente revisión.
-  app.patch('/api/runners/:id', { config: { access: 'admin' } }, async (request) => {
+  app.patch('/api/runners/:id', { config: { access: 'superadmin' } }, async (request) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     const body = updateRunnerRequestSchema.parse(request.body);
@@ -124,6 +129,7 @@ export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
       if (!row) throw new HttpError(404, 'not_found', 'El runner no existe');
       await recordAudit(tx, {
         actorUserId: actor.id,
+        projectId: null,
         action: body.enabled ? 'runner.enable' : 'runner.revoke',
         entityType: 'runner',
         entityId: id,
@@ -134,7 +140,7 @@ export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
     return { runner };
   });
 
-  app.delete('/api/runners/:id', { config: { access: 'admin' } }, async (request, reply) => {
+  app.delete('/api/runners/:id', { config: { access: 'superadmin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const { id } = idParamsSchema.parse(request.params);
     await db.transaction(async (tx) => {
@@ -144,6 +150,7 @@ export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
       if (!row) throw new HttpError(404, 'not_found', 'El runner no existe');
       await recordAudit(tx, {
         actorUserId: actor.id,
+        projectId: null,
         action: 'runner.delete',
         entityType: 'runner',
         entityId: id,

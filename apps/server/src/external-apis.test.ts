@@ -10,6 +10,8 @@ const TOKEN = 'figd_tok-ultra-secreto-123';
 
 let ctx: TestContext;
 let admin: LoggedIn;
+/** Superadmin: lo global (proyectos, runners, ajustes, usuarios). */
+let root: LoggedIn;
 let lector: LoggedIn;
 let operador: LoggedIn;
 let projectId: string;
@@ -43,13 +45,17 @@ const withApi = (over: Record<string, unknown> = {}) => ({
 });
 
 const createAgent = (extra: Record<string, unknown> = withApi()) =>
-  admin.request({ method: 'POST', url: '/api/agents', payload: { ...baseAgent(), ...extra } });
+  admin.request({
+    method: 'POST',
+    url: `${ctx.projectApi}/agents`,
+    payload: { ...baseAgent(), ...extra },
+  });
 const idOf = (response: { json: () => unknown }) =>
   (response.json() as { agentId: string }).agentId;
 const errorOf = (response: { json: () => unknown }) => (response.json() as { error: string }).error;
 
 async function setHosts(hosts: string[]) {
-  const response = await admin.request({
+  const response = await root.request({
     method: 'PATCH',
     url: `/api/projects/${projectId}`,
     payload: { allowedNetworkHosts: hosts },
@@ -67,22 +73,29 @@ const claim = () =>
 const launch = (agentId: string) =>
   operador.request({
     method: 'POST',
-    url: '/api/runs',
-    payload: { agentId, projectId, instruction: 'Haz algo', origin: 'panel' },
+    url: `${ctx.projectApi}/runs`,
+    payload: { agentId, instruction: 'Haz algo', origin: 'panel' },
   });
 const createSecret = async (name: string, value: string) =>
-  (await admin.request({ method: 'POST', url: '/api/secrets', payload: { name, value } })).json<{
+  (
+    await admin.request({
+      method: 'POST',
+      url: `${ctx.projectApi}/secrets`,
+      payload: { name, value },
+    })
+  ).json<{
     secret: { id: string };
   }>().secret.id;
 
 beforeAll(async () => {
   ctx = await createTestContext();
   admin = await ctx.loginAs('admin');
+  root = await ctx.loginAs('superadmin');
   lector = await ctx.loginAs('lector');
   operador = await ctx.loginAs('operador');
-  const project = await admin.request({
-    method: 'POST',
-    url: '/api/projects',
+  const project = await root.request({
+    method: 'PATCH',
+    url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
       repoUrl: 'https://github.com/example/demo.git',
@@ -95,7 +108,7 @@ beforeAll(async () => {
     (
       await admin.request({
         method: 'POST',
-        url: '/api/skills',
+        url: `${ctx.projectApi}/skills`,
         payload: {
           skillMd: `---\nname: ${name}\ndescription: Skill de prueba ${name}.\n---\n\n# ${name}\n`,
           files: [],
@@ -114,7 +127,7 @@ beforeEach(async () => {
   await ctx.database.db.delete(runs);
   await ctx.database.db.delete(runners);
   await setHosts([]);
-  const created = await admin.request({
+  const created = await root.request({
     method: 'POST',
     url: '/api/runners',
     payload: { name: 'r' },
@@ -137,15 +150,18 @@ describe('versión de agente con APIs externas y parámetros', () => {
     const id = idOf(created);
 
     const bodies = [
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}` })).body,
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}/preview` })).body,
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}/versions/1` })).body,
-      (await admin.request({ method: 'GET', url: '/api/secrets' })).body,
-      (await admin.request({ method: 'GET', url: '/api/agents' })).body,
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` })).body,
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/preview` })).body,
+      (await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/versions/1` }))
+        .body,
+      (await admin.request({ method: 'GET', url: `${ctx.projectApi}/secrets` })).body,
+      (await admin.request({ method: 'GET', url: `${ctx.projectApi}/agents` })).body,
     ];
     for (const body of bodies) expect(body).not.toContain(TOKEN);
 
-    const detail = (await lector.request({ method: 'GET', url: `/api/agents/${id}` })).json<{
+    const detail = (
+      await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` })
+    ).json<{
       current: { externalApis: unknown[]; parameters: unknown[] };
     }>();
     expect(detail.current.externalApis).toEqual([api()]);
@@ -154,7 +170,9 @@ describe('versión de agente con APIs externas y parámetros', () => {
     ]);
 
     const preview = agentPreviewResponseSchema.parse(
-      (await lector.request({ method: 'GET', url: `/api/agents/${id}/preview` })).json(),
+      (
+        await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}/preview` })
+      ).json(),
     );
     expect(preview.externalApis).toEqual([
       {
@@ -209,7 +227,7 @@ describe('versión de agente con APIs externas y parámetros', () => {
     const id = idOf(await createAgent());
     const same = { ...baseAgent(), ...withApi() };
     const save = (who: LoggedIn, payload: Record<string, unknown>) =>
-      who.request({ method: 'POST', url: `/api/agents/${id}/versions`, payload });
+      who.request({ method: 'POST', url: `${ctx.projectApi}/agents/${id}/versions`, payload });
 
     expect((await save(operador, same)).statusCode).toBe(403);
     expect((await save(admin, same)).statusCode).toBe(409);
@@ -238,11 +256,13 @@ describe('versión de agente con APIs externas y parámetros', () => {
 
     const restored = await admin.request({
       method: 'POST',
-      url: `/api/agents/${id}/restore`,
+      url: `${ctx.projectApi}/agents/${id}/restore`,
       payload: { version: 3 },
     });
     expect(restored.statusCode).toBe(201);
-    const detail = (await lector.request({ method: 'GET', url: `/api/agents/${id}` })).json<{
+    const detail = (
+      await lector.request({ method: 'GET', url: `${ctx.projectApi}/agents/${id}` })
+    ).json<{
       current: { version: number; externalApis: unknown[]; parameters: unknown[] };
     }>();
     expect(detail.current.version).toBe(5);
@@ -284,8 +304,11 @@ describe('ejecuciones con APIs externas', () => {
     expect(claimed.prompt).toContain('- sitio_jira: banco.atlassian.net');
     expect(claimed.prompt).not.toContain(TOKEN);
 
-    const detail = await lector.request({ method: 'GET', url: `/api/runs/${run}` });
-    const events = await lector.request({ method: 'GET', url: `/api/runs/${run}/events` });
+    const detail = await lector.request({ method: 'GET', url: `${ctx.projectApi}/runs/${run}` });
+    const events = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${run}/events`,
+    });
     expect(detail.body).not.toContain(TOKEN);
     expect(events.body).not.toContain(TOKEN);
     const stored = await ctx.database.db.select().from(runEvents).where(eq(runEvents.runId, run));
@@ -329,19 +352,21 @@ describe('ejecuciones con APIs externas', () => {
 describe('secretos y skills usados por una API externa', () => {
   it('el secreto aparece en usedBy y no se borra mientras la versión vigente lo use', async () => {
     const id = idOf(await createAgent());
-    const list = (await admin.request({ method: 'GET', url: '/api/secrets' })).json<{
+    const list = (await admin.request({ method: 'GET', url: `${ctx.projectApi}/secrets` })).json<{
       secrets: { id: string; usedBy: { agentId: string }[] }[];
     }>();
     expect(list.secrets.find((s) => s.id === secretId)?.usedBy.map((u) => u.agentId)).toContain(id);
     expect(
-      (await admin.request({ method: 'DELETE', url: `/api/secrets/${secretId}` })).statusCode,
+      (await admin.request({ method: 'DELETE', url: `${ctx.projectApi}/secrets/${secretId}` }))
+        .statusCode,
     ).toBe(409);
   });
 
   it('la skill de una API no se puede borrar: está asignada al agente', async () => {
     await createAgent();
     expect(
-      (await admin.request({ method: 'DELETE', url: `/api/skills/${skillId}` })).statusCode,
+      (await admin.request({ method: 'DELETE', url: `${ctx.projectApi}/skills/${skillId}` }))
+        .statusCode,
     ).toBe(409);
   });
 
@@ -354,13 +379,14 @@ describe('secretos y skills usados por una API externa', () => {
       (
         await admin.request({
           method: 'POST',
-          url: `/api/agents/${id}/versions`,
+          url: `${ctx.projectApi}/agents/${id}/versions`,
           payload: baseAgent(),
         })
       ).statusCode,
     ).toBe(201);
     expect(
-      (await admin.request({ method: 'DELETE', url: `/api/secrets/${otherId}` })).statusCode,
+      (await admin.request({ method: 'DELETE', url: `${ctx.projectApi}/secrets/${otherId}` }))
+        .statusCode,
     ).toBe(204);
     expect((await claim()).json<{ job: unknown }>().job).toBeNull();
     const [row] = await ctx.database.db.select().from(runs).where(eq(runs.id, run));

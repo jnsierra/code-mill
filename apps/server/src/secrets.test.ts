@@ -4,7 +4,11 @@ import { schema } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { decryptSecret, encryptSecret, parseMasterKey, secretHint } from './secrets/crypto.js';
-import { assertMasterKeyMatches, readSecretValue } from './secrets/store.js';
+import {
+  assertMasterKeyMatches,
+  readProjectSecretValue,
+  readSecretValue,
+} from './secrets/store.js';
 import { createTestContext, type LoggedIn, type TestContext } from './testing.js';
 
 const { agents, auditLog, secrets } = schema;
@@ -81,7 +85,7 @@ describe('API de secretos', () => {
   async function create(name = nextName(), value = VALUE) {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/secrets',
+      url: `${ctx.projectApi}/secrets`,
       payload: { name, value },
     });
     expect(response.statusCode, response.body).toBe(201);
@@ -114,7 +118,7 @@ describe('API de secretos', () => {
     const secret = await create();
     const response = await admin.request({
       method: 'PUT',
-      url: `/api/secrets/${secret.id}/value`,
+      url: `${ctx.projectApi}/secrets/${secret.id}/value`,
       payload: { value: ROTATED },
     });
 
@@ -129,7 +133,7 @@ describe('API de secretos', () => {
   it('rechaza nombre repetido, nombre inválido y valor vacío', async () => {
     const secret = await create();
     const post = (payload: Record<string, unknown>) =>
-      admin.request({ method: 'POST', url: '/api/secrets', payload });
+      admin.request({ method: 'POST', url: `${ctx.projectApi}/secrets`, payload });
 
     expect((await post({ name: secret.name, value: VALUE })).statusCode).toBe(409);
     expect((await post({ name: 'con espacio', value: VALUE })).statusCode).toBe(400);
@@ -139,7 +143,7 @@ describe('API de secretos', () => {
   it('un error de validación no devuelve el valor enviado', async () => {
     const response = await admin.request({
       method: 'POST',
-      url: '/api/secrets',
+      url: `${ctx.projectApi}/secrets`,
       payload: { name: 'nombre inválido', value: VALUE },
     });
 
@@ -160,18 +164,22 @@ describe('API de secretos', () => {
       .returning();
 
     const list = secretListResponseSchema.parse(
-      (await admin.request({ method: 'GET', url: '/api/secrets' })).json(),
+      (await admin.request({ method: 'GET', url: `${ctx.projectApi}/secrets` })).json(),
     );
     expect(list.secrets.find((secret) => secret.id === used.id)?.usedBy).toEqual([
       { agentId: agent?.id, agentName: 'agente-con-token' },
     ]);
 
-    const blocked = await admin.request({ method: 'DELETE', url: `/api/secrets/${used.id}` });
+    const blocked = await admin.request({
+      method: 'DELETE',
+      url: `${ctx.projectApi}/secrets/${used.id}`,
+    });
     expect(blocked.statusCode).toBe(409);
     expect(blocked.json<{ error: string }>().error).toContain('agente-con-token');
 
     expect(
-      (await admin.request({ method: 'DELETE', url: `/api/secrets/${free.id}` })).statusCode,
+      (await admin.request({ method: 'DELETE', url: `${ctx.projectApi}/secrets/${free.id}` }))
+        .statusCode,
     ).toBe(204);
     expect(await readSecretValue(ctx.database.db, key, free.id)).toBeNull();
   });
@@ -180,10 +188,10 @@ describe('API de secretos', () => {
     const secret = await create();
     await admin.request({
       method: 'PUT',
-      url: `/api/secrets/${secret.id}/value`,
+      url: `${ctx.projectApi}/secrets/${secret.id}/value`,
       payload: { value: ROTATED },
     });
-    await admin.request({ method: 'DELETE', url: `/api/secrets/${secret.id}` });
+    await admin.request({ method: 'DELETE', url: `${ctx.projectApi}/secrets/${secret.id}` });
 
     const entries = await ctx.database.db
       .select()
@@ -202,15 +210,73 @@ describe('API de secretos', () => {
     for (const role of ['operador', 'lector'] as const) {
       const session = await ctx.loginAs(role);
       const attempts = [
-        { method: 'GET', url: '/api/secrets' },
-        { method: 'POST', url: '/api/secrets', payload: { name: nextName(), value: VALUE } },
-        { method: 'PUT', url: `/api/secrets/${secret.id}/value`, payload: { value: ROTATED } },
-        { method: 'DELETE', url: `/api/secrets/${secret.id}` },
+        { method: 'GET', url: `${ctx.projectApi}/secrets` },
+        {
+          method: 'POST',
+          url: `${ctx.projectApi}/secrets`,
+          payload: { name: nextName(), value: VALUE },
+        },
+        {
+          method: 'PUT',
+          url: `${ctx.projectApi}/secrets/${secret.id}/value`,
+          payload: { value: ROTATED },
+        },
+        { method: 'DELETE', url: `${ctx.projectApi}/secrets/${secret.id}` },
       ] as const;
       for (const attempt of attempts) {
         expect((await session.request(attempt)).statusCode, `${role} ${attempt.method}`).toBe(403);
       }
     }
+  });
+
+  it('un secreto es de su proyecto: desde otro no se lista, ni se rota, ni se borra', async () => {
+    const secret = await create();
+    const foreign = await ctx.loginAs('admin', { projectId: ctx.otherProjectId });
+
+    const list = await foreign.request({ method: 'GET', url: `${ctx.otherProjectApi}/secrets` });
+    expect(list.statusCode).toBe(200);
+    expect(list.body).not.toContain(secret.id);
+    expect(list.body).not.toContain(secret.name);
+
+    const rotate = await foreign.request({
+      method: 'PUT',
+      url: `${ctx.otherProjectApi}/secrets/${secret.id}/value`,
+      payload: { value: ROTATED },
+    });
+    const drop = await foreign.request({
+      method: 'DELETE',
+      url: `${ctx.otherProjectApi}/secrets/${secret.id}`,
+    });
+    expect(rotate.statusCode).toBe(404);
+    expect(drop.statusCode).toBe(404);
+    // Tampoco entrando por el proyecto del secreto, del que no es miembro.
+    const direct = await foreign.request({
+      method: 'PUT',
+      url: `${ctx.projectApi}/secrets/${secret.id}/value`,
+      payload: { value: ROTATED },
+    });
+    expect(direct.statusCode).toBe(404);
+    expect(await readSecretValue(ctx.database.db, key, secret.id)).toBe(VALUE);
+
+    // El mismo nombre en el otro proyecto es otro secreto, con su propio valor.
+    const twin = await foreign.request({
+      method: 'POST',
+      url: `${ctx.otherProjectApi}/secrets`,
+      payload: { name: secret.name, value: ROTATED },
+    });
+    expect(twin.statusCode, twin.body).toBe(201);
+    const twinId = secretResponseSchema.parse(twin.json()).secret.id;
+    expect(twinId).not.toBe(secret.id);
+    expect(await readProjectSecretValue(ctx.database.db, key, ctx.otherProjectId, twinId)).toBe(
+      ROTATED,
+    );
+    // `readProjectSecretValue` no entrega el valor de un secreto de otro proyecto.
+    expect(
+      await readProjectSecretValue(ctx.database.db, key, ctx.otherProjectId, secret.id),
+    ).toBeNull();
+    expect(await readProjectSecretValue(ctx.database.db, key, ctx.projectId, secret.id)).toBe(
+      VALUE,
+    );
   });
 
   it('el arranque detecta una clave maestra distinta', async () => {
@@ -226,7 +292,7 @@ describe('API de secretos', () => {
     const bot = await create(nextName(), VALUE);
     const created = await admin.request({
       method: 'POST',
-      url: '/api/agents',
+      url: `${ctx.projectApi}/agents`,
       payload: {
         name: 'agente-fugas',
         engine: 'claude',
@@ -239,17 +305,36 @@ describe('API de secretos', () => {
     const { agentId } = created.json<{ agentId: string }>();
     await admin.request({
       method: 'PATCH',
-      url: `/api/agents/${agentId}`,
+      url: `${ctx.projectApi}/agents/${agentId}`,
       payload: { slackBotTokenSecretId: bot.id, slackAppTokenSecretId: bot.id },
     });
     for (const url of [
-      '/api/secrets',
-      '/api/agents',
-      `/api/agents/${agentId}`,
-      `/api/agents/${agentId}/preview`,
+      `${ctx.projectApi}/secrets`,
+      `${ctx.projectApi}/agents`,
+      `${ctx.projectApi}/agents/${agentId}`,
+      `${ctx.projectApi}/agents/${agentId}/preview`,
+      `${ctx.projectApi}/audit`,
+      `${ctx.projectApi}/members`,
       '/api/auth/session',
+      '/api/auth/me',
+      '/api/projects',
     ]) {
       await admin.request({ method: 'GET', url });
+    }
+    // Y lo que responde a quien lo busca desde otro proyecto, o como superadmin.
+    const foreign = await ctx.loginAs('admin', { projectId: ctx.otherProjectId });
+    const root = await ctx.loginAs('superadmin');
+    for (const session of [foreign, root]) {
+      for (const base of [ctx.projectApi, ctx.otherProjectApi]) {
+        await session.request({ method: 'GET', url: `${base}/secrets` });
+        await session.request({ method: 'GET', url: `${base}/agents/${agentId}` });
+        await session.request({ method: 'GET', url: `${base}/audit` });
+        await session.request({
+          method: 'PUT',
+          url: `${base}/secrets/${bot.id}/value`,
+          payload: { value: VALUE },
+        });
+      }
     }
 
     expect(responses.length).toBeGreaterThan(40);
