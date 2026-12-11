@@ -33,7 +33,7 @@ Con dos proyectos y dos usuarios con membresías distintas, cada uno ve solo lo 
 
 ## Notas de cierre
 
-**Estado: terminada; falta revisar en navegador los dos temas (11 dic 2026).** `pnpm lint`, `pnpm typecheck`, `pnpm test` y `pnpm build` en verde. Sin migración y **sin ningún cambio en el servidor**: todo está en `apps/web` y en `packages/core/src/access.ts`. No se abrió en un navegador (no había servidor de desarrollo): lo que sigue se comprobó con pruebas `renderToString`, con pruebas de funciones puras y con el build.
+**Estado: terminada (11 dic 2026); revisada en navegador en los dos temas como superadmin y como lector.** `pnpm lint`, `pnpm typecheck`, `pnpm test` y `pnpm build` en verde. Sin migración y **sin ningún cambio en el servidor**: todo está en `apps/web` y en `packages/core/src/access.ts`. Al cerrar la fase no se abrió en un navegador: lo que sigue se comprobó con pruebas `renderToString`, con pruebas de funciones puras y con el build. Después, el 11 dic, el usuario recorrió el panel real (servidor de `app` reconstruido): selector, Agentes, Flujos y Usuarios en claro y oscuro como superadmin, y el menú, el «Sin permiso» y el formulario de un agente como lector.
 
 ### Qué quedó
 

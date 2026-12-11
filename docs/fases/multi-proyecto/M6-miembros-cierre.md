@@ -86,7 +86,7 @@ Recorrido manual con el usuario, anotando lo medido; `pnpm lint && pnpm typechec
 
 ## Pendiente con el usuario
 
-Nada de esto se hizo. En este orden:
+Hecho el 11 dic: 1 (volcado `pre-0019-2026-12-11-1500.sql`), 2 (0019 y `app` reconstruido; 4 miembros por proyecto, un superadmin, panel abre) y parte del 3 (tema claro y oscuro como superadmin; lector: menú, «Sin permiso» y 403 por API). Falta lo demás, en este orden:
 
 1. **Volcado de la base real** (`pg_dump` a `~/code-mill-backups/`). La migración 0019 borra `users.role` y no tiene vuelta.
 2. **Aplicar la 0019 y reconstruir `app`** (`docker compose up -d --build`; la migración corre sola al arrancar). Ese arranque **escribe**: crea en `ejemplo` y en `hnba-digitalapp` los agentes de sistema (y sus skills) que les faltan. Comprobar después: 4 miembros por proyecto, un superadmin, y que el panel abre.
