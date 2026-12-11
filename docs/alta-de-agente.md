@@ -30,7 +30,7 @@ El nombre que aparece tras "conectado como" es el nombre de usuario interno del 
 
 ## 4. Canal y personas
 
-En **Proyectos**, en el proyecto sobre el que debe trabajar, que tiene que ser **el mismo proyecto del agente** (lo hace un administrador de ese proyecto):
+En **Ajustes del proyecto** (pestañas *Canales de Slack* y *Usuarios de Slack*), con el proyecto sobre el que debe trabajar elegido en el selector de arriba, que tiene que ser **el mismo proyecto del agente** (lo hace un administrador de ese proyecto):
 
 - agrega el ID del canal (en Slack: clic derecho en el canal → *Ver detalles del canal*, al final; empieza por `C`);
 - agrega el ID de cada persona que puede pedirle trabajo (en Slack: perfil → ⋮ → *Copiar ID de miembro*; empieza por `U`).

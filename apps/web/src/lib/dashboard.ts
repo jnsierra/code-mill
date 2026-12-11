@@ -2,6 +2,7 @@ import { dashboardResponseSchema } from '@code-mill/core';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { apiRequest } from '../api.js';
+import { useProjectScope } from '../project.js';
 
 /** Medianoche de hoy en la hora local de quien mira. */
 function startOfToday(): string {
@@ -15,11 +16,12 @@ function startOfToday(): string {
  * comparten una sola consulta; cada uno dice cada cuánto quiere refrescarla.
  */
 export function useDashboard(refetchInterval: number) {
+  const scope = useProjectScope();
   const [since] = useState(startOfToday);
   return useQuery({
-    queryKey: ['dashboard', since],
+    queryKey: scope.key('dashboard', since),
     queryFn: () =>
-      apiRequest(`/api/dashboard?since=${encodeURIComponent(since)}`, {
+      apiRequest(scope.api(`/dashboard?since=${encodeURIComponent(since)}`), {
         schema: dashboardResponseSchema,
       }),
     refetchInterval,

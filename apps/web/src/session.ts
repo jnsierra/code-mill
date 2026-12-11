@@ -16,41 +16,17 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { createContext, useContext } from 'react';
-import { ApiRequestError, apiRequest, setCsrfToken, setCurrentProject } from './api.js';
+import { ApiRequestError, apiRequest, setCsrfToken } from './api.js';
+import { resolveProject } from './lib/project-routes.js';
 
 export const SESSION_KEY = ['session'] as const;
 /** Aviso para la pantalla de inicio de sesión: por qué se está viendo. */
 export const SESSION_NOTICE_KEY = ['session-notice'] as const;
 export type SessionNotice = 'expired' | null;
 
-/** Dónde se recuerda el proyecto con el que trabaja el panel en este navegador. */
-export const PROJECT_STORAGE_KEY = 'code-mill-project';
-
-/**
- * TEMPORAL (multi-proyecto, fase M2; lo sustituye la M5). El panel trabaja con un solo proyecto:
- * el guardado en `localStorage` (`code-mill-project`, un id) si la persona lo tiene; si no, su
- * primer proyecto activo. Todavía no hay selector: para cambiar de proyecto se guarda otro id en
- * esa clave y se recarga. `null`: la persona no tiene ningún proyecto.
- */
-export function pickProject(projects: readonly UserProject[]): UserProject | null {
-  let saved: string | null = null;
-  try {
-    saved = typeof localStorage === 'undefined' ? null : localStorage.getItem(PROJECT_STORAGE_KEY);
-  } catch {
-    saved = null; // un navegador sin almacenamiento: vale el primero
-  }
-  return (
-    projects.find((project) => project.id === saved) ??
-    projects.find((project) => project.active) ??
-    projects[0] ??
-    null
-  );
-}
-
-/** Deja listos el token CSRF y el proyecto con el que van las peticiones. */
+/** Deja listo el token CSRF de las peticiones que modifican datos. */
 function applySession(session: SessionResponse | null): void {
   setCsrfToken(session?.csrfToken);
-  setCurrentProject(session ? pickProject(session.projects)?.id : undefined);
 }
 
 function storeSession(client: QueryClient, session: SessionResponse | null): void {
@@ -163,18 +139,29 @@ export function useCurrentUser(): User {
 
 /** Con qué proyecto trabaja el panel y qué puede hacer en él quien tiene la sesión. */
 export interface PanelAccess {
-  /** `null`: la persona no tiene ningún proyecto. */
+  /** Los proyectos de la persona, por nombre: lo que ofrece el selector. Un superadmin, todos. */
+  projects: readonly UserProject[];
+  /** El proyecto actual. `null`: la persona no tiene ninguno. */
   project: UserProject | null;
-  /** Rol en ese proyecto; `lector` si no tiene ninguno. Un superadmin es `admin` en todos. */
-  role: UserRole;
+  /** Rol en el proyecto actual; `null` si no hay proyecto. Un superadmin es `admin` en todos. */
+  role: UserRole | null;
   isSuperadmin: boolean;
 }
 
-export function panelAccess(session: SessionResponse): PanelAccess {
-  const project = pickProject(session.projects);
+/**
+ * El proyecto actual es el de la dirección (`/p/<proyecto>/…`) si la persona lo tiene; si no, el
+ * último que abrió en este navegador o el primero de su lista (`resolveProject`).
+ */
+export function panelAccess(
+  session: SessionResponse,
+  urlProjectId: string | undefined,
+  remembered: string | null,
+): PanelAccess {
+  const project = resolveProject(session.projects, urlProjectId, remembered);
   return {
+    projects: session.projects,
     project,
-    role: session.user.isSuperadmin ? 'admin' : (project?.role ?? 'lector'),
+    role: project === null ? null : session.user.isSuperadmin ? 'admin' : project.role,
     isSuperadmin: session.user.isSuperadmin,
   };
 }
@@ -188,16 +175,30 @@ export function usePanelAccess(): PanelAccess {
   return access;
 }
 
-/**
- * `true` si quien está en el panel puede cambiar la configuración del proyecto (skills, agentes,
- * flujos, secretos). Lo global (proyectos, usuarios, runners, ajustes) es de un superadmin: la
- * API lo impide aunque el panel muestre el botón.
- */
-export function useCanAdminister(): boolean {
-  return roleAtLeast(usePanelAccess().role, 'admin');
+function roleReaches(role: UserRole | null, required: UserRole): boolean {
+  return role !== null && roleAtLeast(role, required);
 }
 
-/** `true` si quien está en el panel puede lanzar, cancelar y relanzar ejecuciones. */
+/**
+ * `true` si quien está en el panel puede cambiar la configuración del proyecto actual (skills,
+ * agentes, flujos, secretos, canales y usuarios de Slack). Lo global (proyectos, usuarios,
+ * runners, ajustes) es de un superadmin: ver `useIsSuperadmin`.
+ */
+export function useCanAdminister(): boolean {
+  return roleReaches(usePanelAccess().role, 'admin');
+}
+
+/** `true` si quien está en el panel puede lanzar, cancelar y relanzar en el proyecto actual. */
 export function useCanOperate(): boolean {
-  return roleAtLeast(usePanelAccess().role, 'operador');
+  return roleReaches(usePanelAccess().role, 'operador');
+}
+
+/** `true` si quien está en el panel administra lo que no es de ningún proyecto. */
+export function useIsSuperadmin(): boolean {
+  return usePanelAccess().isSuperadmin;
+}
+
+/** Vuelve a pedir la sesión: su lista de proyectos cambió (se creó, renombró o desactivó uno). */
+export function refreshSession(client: QueryClient): Promise<void> {
+  return client.invalidateQueries({ queryKey: SESSION_KEY });
 }

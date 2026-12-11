@@ -5,7 +5,6 @@ import {
   agentListResponseSchema,
   flowRunResponseSchema,
   isTerminalRunStatus,
-  projectListResponseSchema,
   pushEventPayloadSchema,
   runDetailResponseSchema,
   runListResponseSchema,
@@ -17,7 +16,7 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams, useSearchParams } from 'react-router';
-import { apiPath, apiRequest, errorMessage } from '../api.js';
+import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import { Icon, type IconName } from '../icons.js';
 import { formatBytes, formatDate } from '../lib/files.js';
@@ -32,11 +31,12 @@ import {
   runDuration,
 } from '../lib/runs.js';
 import { Empty, Loading } from '../Loading.js';
-import { useCanOperate, usePanelAccess } from '../session.js';
+import { useCanOperate } from '../session.js';
 import { StatusBadge } from '../StatusBadge.js';
 import { FLOW_RUNS_KEY, FlowRunDetailRoute, FlowRunList } from './FlowRunsPage.js';
 import { Message } from './Message.js';
 import { SkillImprovements } from '../SkillImprovements.js';
+import { useProjectScope } from '../project.js';
 
 export const RUNS_KEY = ['runs'] as const;
 
@@ -68,21 +68,20 @@ export function useNow(active: boolean): number {
   return now;
 }
 
-function useAgentsAndProjects() {
+/** Los agentes del proyecto actual: para filtrar la lista y para lanzar. */
+function useAgents() {
+  const scope = useProjectScope();
   const agents = useQuery({
-    queryKey: ['agents'],
-    queryFn: () => apiRequest('/api/agents', { schema: agentListResponseSchema }),
+    queryKey: scope.key('agents'),
+    queryFn: () => apiRequest(scope.api('/agents'), { schema: agentListResponseSchema }),
   });
-  const projects = useQuery({
-    queryKey: ['projects'],
-    queryFn: () => apiRequest('/api/projects', { schema: projectListResponseSchema }),
-  });
-  return { agents: agents.data?.agents ?? [], projects: projects.data?.projects ?? [] };
+  return agents.data?.agents ?? [];
 }
 
 // ---------- Lista ----------
 
-const FILTERS = ['status', 'origin', 'agentId', 'projectId', 'desde', 'hasta'] as const;
+// El proyecto no es un filtro: lo pone el selector de arriba, y la lista es la de ese proyecto.
+const FILTERS = ['status', 'origin', 'agentId', 'desde', 'hasta'] as const;
 
 const ORIGIN_ICONS: Record<RunSummary['origin'], IconName> = {
   slack: 'slack',
@@ -106,6 +105,7 @@ export function RunsTable(props: {
   compact?: boolean;
   foot?: string;
 }) {
+  const scope = useProjectScope();
   const { runs, now, compact = false, foot } = props;
   return (
     <div className="card table-card">
@@ -114,7 +114,6 @@ export function RunsTable(props: {
           <tr>
             <th>Agente</th>
             {!compact && <th>Pedido</th>}
-            <th>Proyecto</th>
             <th>Estado</th>
             <th>Origen</th>
             <th className="num">Duración</th>
@@ -126,7 +125,7 @@ export function RunsTable(props: {
           {runs.map((run) => (
             <tr key={run.id} className="row-link">
               <td>
-                <Link className="stretched" to={`/ejecuciones/${run.id}`}>
+                <Link className="stretched" to={scope.to(`/ejecuciones/${run.id}`)}>
                   {run.kind === 'recording' ? 'Grabación' : run.agentName}
                 </Link>
                 <span className="cell-sub">
@@ -138,7 +137,6 @@ export function RunsTable(props: {
                 </span>
               </td>
               {!compact && <td className="wrap muted">{excerpt(run.instruction, 80)}</td>}
-              <td className="mono muted">{run.projectName}</td>
               <td>
                 <StatusBadge status={run.status} />
               </td>
@@ -158,15 +156,16 @@ export function RunsTable(props: {
 }
 
 function RunList() {
+  const scope = useProjectScope();
   const canOperate = useCanOperate();
   const [params, setParams] = useSearchParams();
-  const { agents, projects } = useAgentsAndProjects();
+  const agents = useAgents();
   const filters = Object.fromEntries(
     FILTERS.map((name) => [name, params.get(name) ?? '']),
   ) as Record<(typeof FILTERS)[number], string>;
 
   const query = new URLSearchParams();
-  for (const name of ['status', 'origin', 'agentId', 'projectId'] as const) {
+  for (const name of ['status', 'origin', 'agentId'] as const) {
     if (filters[name] !== '') query.set(name, filters[name]);
   }
   const from = dayBoundary(filters.desde, 'start');
@@ -177,8 +176,8 @@ function RunList() {
   const search = query.toString();
 
   const list = useQuery({
-    queryKey: [...RUNS_KEY, 'list', search],
-    queryFn: () => apiRequest(`/api/runs?${search}`, { schema: runListResponseSchema }),
+    queryKey: scope.key(...RUNS_KEY, 'list', search),
+    queryFn: () => apiRequest(scope.api(`/runs?${search}`), { schema: runListResponseSchema }),
     refetchInterval: 4000,
   });
   const runs = list.data?.runs ?? [];
@@ -254,11 +253,6 @@ function RunList() {
           agents.map((agent) => ({ value: agent.id, label: agent.name })),
         )}
         {select(
-          'projectId',
-          'Proyecto',
-          projects.map((project) => ({ value: project.id, label: project.name })),
-        )}
-        {select(
           'origin',
           'Origen',
           RUN_ORIGINS.map((origin) => ({ value: origin, label: ORIGIN_LABELS[origin] })),
@@ -331,19 +325,13 @@ function RunList() {
 // ---------- Nueva ----------
 
 function NewRun() {
+  const scope = useProjectScope();
   const canOperate = useCanOperate();
   const navigate = useNavigate();
   const client = useQueryClient();
-  const { agents, projects } = useAgentsAndProjects();
+  const agents = useAgents();
   const activeAgents = agents.filter((agent) => agent.active);
-  // El proyecto lo pone la ruta de la API, y el panel trabaja con uno solo (ver `apiPath`): se
-  // ofrece solo ese, para que lo que se lanza caiga donde dice el formulario.
-  const current = usePanelAccess().project;
-  const activeProjects = projects.filter(
-    (project) => project.active && (current === null || project.id === current.id),
-  );
   const [agentId, setAgentId] = useState('');
-  const [projectId, setProjectId] = useState('');
   const [instruction, setInstruction] = useState('');
   const [writes, setWrites] = useState(false);
   const agent = activeAgents.find((candidate) => candidate.id === agentId) ?? activeAgents[0];
@@ -352,20 +340,20 @@ function NewRun() {
   const launch = useMutation({
     mutationFn: async (): Promise<string> => {
       const common = {
+        // El proyecto no va en el cuerpo: es el de la ruta, el del selector.
         agentId: agent?.id,
-        projectId: projectId || activeProjects[0]?.id,
         instruction,
         origin: 'panel',
       };
       if (flowName !== null) {
-        const result = await apiRequest('/api/flow-runs', {
+        const result = await apiRequest(scope.api('/flow-runs'), {
           method: 'POST',
           body: common,
           schema: flowRunResponseSchema,
         });
         return `../flujos/${result.flowRun.id}`;
       }
-      const result = await apiRequest('/api/runs', {
+      const result = await apiRequest(scope.api('/runs'), {
         method: 'POST',
         body: { ...common, repoAccess: writes ? 'write' : 'read' },
         schema: runResponseSchema,
@@ -373,8 +361,8 @@ function NewRun() {
       return `../${result.run.id}`;
     },
     onSuccess: async (target) => {
-      await client.invalidateQueries({ queryKey: RUNS_KEY });
-      await client.invalidateQueries({ queryKey: FLOW_RUNS_KEY });
+      await client.invalidateQueries({ queryKey: scope.key(...RUNS_KEY) });
+      await client.invalidateQueries({ queryKey: scope.key(...FLOW_RUNS_KEY) });
       await navigate(target);
     },
   });
@@ -413,19 +401,12 @@ function NewRun() {
           </label>
           <label>
             Proyecto
-            <select
-              required
-              value={projectId || (activeProjects[0]?.id ?? '')}
-              onChange={(event) => {
-                setProjectId(event.target.value);
-              }}
-            >
-              {activeProjects.map((project) => (
-                <option key={project.id} value={project.id}>
-                  {project.name}
-                </option>
-              ))}
-            </select>
+            <input className="mono" value={scope.name} readOnly />
+            <small className="muted">
+              {scope.active
+                ? 'El elegido en el selector de arriba.'
+                : 'Este proyecto está inactivo: no acepta ejecuciones nuevas.'}
+            </small>
           </label>
         </div>
         <label>
@@ -498,22 +479,27 @@ const STREAM_SIGNALS: Record<StreamState, { label: string; icon: IconName | null
   lost: { label: 'Sin conexión: recarga la página', icon: 'x-circle' },
 };
 
-/** Con `key`, pasar de una ejecución a otra (al relanzar) monta el detalle de cero. */
+/**
+ * Con `key`, pasar de una ejecución a otra (al relanzar) o de un proyecto a otro monta el detalle
+ * de cero, y con él su flujo en vivo.
+ */
 function RunDetailRoute() {
   const { id = '' } = useParams();
-  return <RunDetail key={id} id={id} />;
+  const scope = useProjectScope();
+  return <RunDetail key={`${scope.id}:${id}`} id={id} />;
 }
 
 function RunDetail({ id }: { id: string }) {
+  const scope = useProjectScope();
   const canOperate = useCanOperate();
   const navigate = useNavigate();
   const client = useQueryClient();
-  const detailKey = [...RUNS_KEY, id];
+  const detailKey = scope.key(...RUNS_KEY, id);
   const detail = useQuery({
     queryKey: detailKey,
-    queryFn: () => apiRequest(`/api/runs/${id}`, { schema: runDetailResponseSchema }),
+    queryFn: () => apiRequest(scope.api(`/runs/${id}`), { schema: runDetailResponseSchema }),
   });
-  const reload = () => client.invalidateQueries({ queryKey: RUNS_KEY });
+  const reload = () => client.invalidateQueries({ queryKey: scope.key(...RUNS_KEY) });
   const stream = useRunStream(id, () => void client.invalidateQueries({ queryKey: detailKey }));
   const run = detail.data?.run;
   const finished = run ? isTerminalRunStatus(run.status) : false;
@@ -521,12 +507,12 @@ function RunDetail({ id }: { id: string }) {
 
   const cancel = useMutation({
     mutationFn: () =>
-      apiRequest(`/api/runs/${id}/cancel`, { method: 'POST', schema: runResponseSchema }),
+      apiRequest(scope.api(`/runs/${id}/cancel`), { method: 'POST', schema: runResponseSchema }),
     onSuccess: reload,
   });
   const relaunch = useMutation({
     mutationFn: () =>
-      apiRequest(`/api/runs/${id}/relaunch`, { method: 'POST', schema: runResponseSchema }),
+      apiRequest(scope.api(`/runs/${id}/relaunch`), { method: 'POST', schema: runResponseSchema }),
     onSuccess: async (result) => {
       await reload();
       await navigate(`../${result.run.id}`);
@@ -637,7 +623,9 @@ function RunDetail({ id }: { id: string }) {
           <Icon name="flujos" size={18} />
           <span>
             Esta ejecución es un paso de un flujo.{' '}
-            <Link to={`/ejecuciones/flujos/${run.flowRunId}`}>Ver la ejecución del flujo</Link>
+            <Link to={scope.to(`/ejecuciones/flujos/${run.flowRunId}`)}>
+              Ver la ejecución del flujo
+            </Link>
           </span>
         </p>
       )}
@@ -701,7 +689,7 @@ function RunDetail({ id }: { id: string }) {
                 </div>
                 <a
                   className="button icon-button"
-                  href={apiPath(`/api/runs/${run.id}/artifacts/${artifact.id}`)}
+                  href={scope.api(`/runs/${run.id}/artifacts/${artifact.id}`)}
                   download={artifact.name}
                   aria-label={`Descargar ${artifact.name}`}
                   title={`Descargar ${artifact.name}`}
@@ -736,7 +724,7 @@ function RunDetail({ id }: { id: string }) {
                 <div>
                   <dt>Agente</dt>
                   <dd>
-                    <Link className="mono" to={`/agentes/${run.agentId ?? ''}`}>
+                    <Link className="mono" to={scope.to(`/agentes/${run.agentId ?? ''}`)}>
                       {run.agentName} v{run.agentVersion}
                     </Link>
                   </dd>

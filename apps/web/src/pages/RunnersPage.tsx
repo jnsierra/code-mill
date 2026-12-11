@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
 import { formatDate } from '../lib/files.js';
-import { useCanAdminister } from '../session.js';
+import { useIsSuperadmin } from '../session.js';
 
 const RUNNERS_KEY = ['runners'] as const;
 
@@ -18,7 +18,8 @@ interface IssuedToken {
 }
 
 export function RunnersPage() {
-  const canEdit = useCanAdminister();
+  // Los runners son globales: los da de alta y los cambia un superadmin.
+  const canEdit = useIsSuperadmin();
   const [issued, setIssued] = useState<IssuedToken | null>(null);
   const list = useQuery({
     queryKey: RUNNERS_KEY,

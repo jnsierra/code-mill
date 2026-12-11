@@ -12,6 +12,7 @@ import { FlowEditor, FlowSettings, flowSettingsSavedText } from './pages/FlowsPa
 import { SettingsForm } from './pages/SettingsPage.js';
 import { SaveStatus, saveResultOf, type SaveResult } from './SaveStatus.js';
 import { createPanelQueryClient } from './session.js';
+import { InTestProject } from './test-project.js';
 
 const apiError = new ApiRequestError(409, undefined, 'Ya existe un flujo con ese nombre');
 const saved = (text: string): SaveResult => ({ kind: 'saved', text });
@@ -20,7 +21,9 @@ const failed: SaveResult = { kind: 'error', error: apiError };
 function withClient(node: ReactNode) {
   return renderToString(
     <QueryClientProvider client={createPanelQueryClient()}>
-      <MemoryRouter>{node}</MemoryRouter>
+      <MemoryRouter>
+        <InTestProject>{node}</InTestProject>
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }

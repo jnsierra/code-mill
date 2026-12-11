@@ -2,6 +2,8 @@ import {
   AGENT_LIMITS,
   CLAUDE_HOST_ACCOUNT_TOOLS,
   ENGINES,
+  FLOW_ANALYST_AGENT_NAME,
+  SKILL_IMPROVER_AGENT_NAME,
   agentDetailResponseSchema,
   agentListResponseSchema,
   agentPreviewResponseSchema,
@@ -54,8 +56,12 @@ import { Message } from './Message.js';
 import { SaveStatus, saveResultOf, type SaveResult } from '../SaveStatus.js';
 import { SECRETS_KEY } from './SecretsPage.js';
 import { DiffBlock } from './SkillsPage.js';
+import { useProjectScope } from '../project.js';
 
 const AGENTS_KEY = ['agents'] as const;
+
+/** Agentes que cada proyecto trae de fábrica y que el servidor busca por su nombre. */
+const SYSTEM_AGENTS: readonly string[] = [SKILL_IMPROVER_AGENT_NAME, FLOW_ANALYST_AGENT_NAME];
 
 export function AgentsPage() {
   return (
@@ -69,10 +75,11 @@ export function AgentsPage() {
 }
 
 function AgentList() {
+  const scope = useProjectScope();
   const canEdit = useCanAdminister();
   const list = useQuery({
-    queryKey: AGENTS_KEY,
-    queryFn: () => apiRequest('/api/agents', { schema: agentListResponseSchema }),
+    queryKey: scope.key(...AGENTS_KEY),
+    queryFn: () => apiRequest(scope.api('/agents'), { schema: agentListResponseSchema }),
   });
 
   return (
@@ -115,6 +122,17 @@ function AgentList() {
                 <tr key={agent.id} className={agent.active ? undefined : 'inactive'}>
                   <td>
                     <Link to={agent.id}>{agent.name}</Link>
+                    {SYSTEM_AGENTS.includes(agent.name) && (
+                      <>
+                        {' '}
+                        <span
+                          className="badge outline"
+                          title="Lo usa la fábrica (mejora de skills o informe de una corrida). Si se desactiva o se renombra, esa función deja de estar disponible en este proyecto."
+                        >
+                          de sistema
+                        </span>
+                      </>
+                    )}
                   </td>
                   <td>{agent.engine}</td>
                   <td className="mono">{agent.model}</td>
@@ -347,10 +365,11 @@ function VersionFields(props: {
   withMcp?: boolean;
   onChange: (form: VersionForm) => void;
 }) {
+  const scope = useProjectScope();
   const { form, onChange } = props;
   const skills = useQuery({
-    queryKey: ['skills'],
-    queryFn: () => apiRequest('/api/skills', { schema: skillListResponseSchema }),
+    queryKey: scope.key('skills'),
+    queryFn: () => apiRequest(scope.api('/skills'), { schema: skillListResponseSchema }),
   });
   const set = <K extends keyof VersionForm>(field: K, value: VersionForm[K]) => {
     onChange({ ...form, [field]: value });
@@ -512,6 +531,7 @@ function VersionFields(props: {
 }
 
 function NewAgent() {
+  const scope = useProjectScope();
   const canEdit = useCanAdminister();
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -520,13 +540,13 @@ function NewAgent() {
   const [form, setForm] = useState(EMPTY_VERSION);
   const create = useMutation({
     mutationFn: () =>
-      apiRequest('/api/agents', {
+      apiRequest(scope.api('/agents'), {
         method: 'POST',
         body: { name, description, ...toInput(form) },
         schema: agentSaveResponseSchema,
       }),
     onSuccess: async (result) => {
-      await client.invalidateQueries({ queryKey: AGENTS_KEY });
+      await client.invalidateQueries({ queryKey: scope.key(...AGENTS_KEY) });
       await navigate(`../${result.agentId}`);
     },
   });
@@ -592,17 +612,18 @@ function NewAgent() {
 // ---------- Detalle ----------
 
 function AgentDetail() {
+  const scope = useProjectScope();
   const { id = '' } = useParams();
   const canEdit = useCanAdminister();
   const client = useQueryClient();
   const detail = useQuery({
-    queryKey: [...AGENTS_KEY, id],
-    queryFn: () => apiRequest(`/api/agents/${id}`, { schema: agentDetailResponseSchema }),
+    queryKey: scope.key(...AGENTS_KEY, id),
+    queryFn: () => apiRequest(scope.api(`/agents/${id}`), { schema: agentDetailResponseSchema }),
   });
-  const reload = () => client.invalidateQueries({ queryKey: AGENTS_KEY });
+  const reload = () => client.invalidateQueries({ queryKey: scope.key(...AGENTS_KEY) });
   const restore = useMutation({
     mutationFn: (version: number) =>
-      apiRequest(`/api/agents/${id}/restore`, {
+      apiRequest(scope.api(`/agents/${id}/restore`), {
         method: 'POST',
         body: { version },
         schema: agentSaveResponseSchema,
@@ -613,7 +634,7 @@ function AgentDetail() {
   // guardado vive aquí, para que el letrero no se pierda con ellos.
   const saveVersion = useMutation({
     mutationFn: (input: AgentVersionInput) =>
-      apiRequest(`/api/agents/${id}/versions`, {
+      apiRequest(scope.api(`/agents/${id}/versions`), {
         method: 'POST',
         body: input,
         schema: agentSaveResponseSchema,
@@ -622,7 +643,11 @@ function AgentDetail() {
   });
   const update = useMutation({
     mutationFn: (body: AgentSettingsChange) =>
-      apiRequest(`/api/agents/${id}`, { method: 'PATCH', body, schema: agentResponseSchema }),
+      apiRequest(scope.api(`/agents/${id}`), {
+        method: 'PATCH',
+        body,
+        schema: agentResponseSchema,
+      }),
     onSuccess: reload,
   });
 
@@ -940,14 +965,15 @@ export function AgentSettings(props: {
   result: SaveResult;
   onSave: (change: AgentSettingsChange) => void;
 }) {
+  const scope = useProjectScope();
   const { agent } = props;
   const [description, setDescription] = useState(agent.description);
   const [bot, setBot] = useState(agent.slackBotTokenSecret?.id ?? '');
   const [appToken, setAppToken] = useState(agent.slackAppTokenSecret?.id ?? '');
   const [flowId, setFlowId] = useState(agent.flow?.id ?? '');
   const flows = useQuery({
-    queryKey: FLOWS_KEY,
-    queryFn: () => apiRequest('/api/flows', { schema: flowListResponseSchema }),
+    queryKey: scope.key(...FLOWS_KEY),
+    queryFn: () => apiRequest(scope.api('/flows'), { schema: flowListResponseSchema }),
   });
   // Solo se ofrecen los activos, más el que ya tiene aunque lo hayan desactivado después.
   const flowOptions = (flows.data?.flows ?? (agent.flow ? [agent.flow] : [])).filter(
@@ -955,8 +981,8 @@ export function AgentSettings(props: {
   );
   // La lista de secretos es solo de administradores; los demás ven el nombre del asignado.
   const secrets = useQuery({
-    queryKey: SECRETS_KEY,
-    queryFn: () => apiRequest('/api/secrets', { schema: secretListResponseSchema }),
+    queryKey: scope.key(...SECRETS_KEY),
+    queryFn: () => apiRequest(scope.api('/secrets'), { schema: secretListResponseSchema }),
     enabled: props.canEdit,
   });
   const secretSelect = (
@@ -1062,10 +1088,11 @@ export function AgentSettings(props: {
 }
 
 function AgentPreview({ agentId, version }: { agentId: string; version: number }) {
+  const scope = useProjectScope();
   const preview = useQuery({
-    queryKey: [...AGENTS_KEY, agentId, 'preview', version],
+    queryKey: scope.key(...AGENTS_KEY, agentId, 'preview', version),
     queryFn: () =>
-      apiRequest(`/api/agents/${agentId}/preview`, { schema: agentPreviewResponseSchema }),
+      apiRequest(scope.api(`/agents/${agentId}/preview`), { schema: agentPreviewResponseSchema }),
   });
 
   return (
@@ -1167,13 +1194,14 @@ function AgentPreview({ agentId, version }: { agentId: string; version: number }
 }
 
 function AgentCompare(props: { agentId: string; versions: AgentDetailResponse['versions'] }) {
+  const scope = useProjectScope();
   const numbers = props.versions.map((version) => version.version);
   const [from, setFrom] = useState(numbers[1] ?? 1);
   const [to, setTo] = useState(numbers[0] ?? 1);
   const load = (version: number) => ({
-    queryKey: [...AGENTS_KEY, props.agentId, 'version', version] as const,
+    queryKey: scope.key(...AGENTS_KEY, props.agentId, 'version', version),
     queryFn: () =>
-      apiRequest(`/api/agents/${props.agentId}/versions/${version}`, {
+      apiRequest(scope.api(`/agents/${props.agentId}/versions/${version}`), {
         schema: agentVersionContentSchema,
       }),
     staleTime: Infinity, // una versión no cambia nunca

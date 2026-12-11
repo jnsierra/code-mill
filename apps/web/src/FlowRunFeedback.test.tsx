@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 import { FlowFeedbackCard, FlowFeedbackReport } from './FlowRunFeedback.js';
 import { CAUSE_LABELS, PIECE_LABELS, lostStepLabel } from './lib/flow-feedback.js';
+import { InTestProject, TEST_PROJECT } from './test-project.js';
 
 const view = (over: Partial<FlowRunFeedbackView> = {}): FlowRunFeedbackView => ({
   id: '10000000-0000-4000-8000-000000000001',
@@ -23,7 +24,9 @@ const view = (over: Partial<FlowRunFeedbackView> = {}): FlowRunFeedbackView => (
 const card = (item: FlowRunFeedbackView) =>
   renderToString(
     <MemoryRouter>
-      <FlowFeedbackCard item={item} />
+      <InTestProject>
+        <FlowFeedbackCard item={item} />
+      </InTestProject>
     </MemoryRouter>,
   );
 
@@ -94,7 +97,9 @@ describe('FlowFeedbackCard', () => {
     expect(html).toContain('La pantalla igual al diseño');
     expect(html).toContain('ana@example.com');
     expect(html).toContain('US$ 2.50');
-    expect(html).toContain('href="/ejecuciones/10000000-0000-4000-8000-000000000003"');
+    expect(html).toContain(
+      `href="/p/${TEST_PROJECT.id}/ejecuciones/10000000-0000-4000-8000-000000000003"`,
+    );
     expect(html).toContain('Qué falló');
   });
 

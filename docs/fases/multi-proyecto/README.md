@@ -10,7 +10,7 @@ Plan completo y razones: `/Users/jesussierra/.claude/plans/ayudame-con-lo-siguie
 2. **Membresía con rol por proyecto** (`project_members`: lector, operador, admin) y un rol global `superadmin` que crea proyectos y usuarios.
 3. **Suscripción de IA por perfiles en el host del runner**, elegidos por proyecto (patrón `git_account`): el proyecto guarda solo el nombre del perfil; la credencial vive en un archivo del host y se registra con `sbx secret set … --sandbox` en cada ejecución. Nada de credenciales en la base.
 4. **Migración**: todo lo existente pasa a un proyecto elegido; los demás nacen vacíos.
-5. **Confirmado al entrar en la M2**: runners y ajustes de concurrencia/pausa siguen globales, y la API acotada va bajo `/api/p/:projectId/...`. **Sin confirmar todavía** (M5): el panel bajo `/p/:projectId/...`.
+5. **Confirmado al entrar en la M2**: runners y ajustes de concurrencia/pausa siguen globales, y la API acotada va bajo `/api/p/:projectId/...`. **Confirmado al entrar en la M5**: el panel bajo `/p/:projectId/...`, con las pantallas globales (proyectos, usuarios, runners, ajustes) fuera de ese prefijo.
 
 ## Reglas que valen en todas las fases
 
@@ -28,7 +28,7 @@ Plan completo y razones: `/Users/jesussierra/.claude/plans/ayudame-con-lo-siguie
 | M2 | [M2-acceso-api.md](M2-acceso-api.md) | Control de acceso por proyecto y API bajo `/api/p/:projectId` | M1 | **Terminada** (11 dic); migración 0019 (quita `users.role`) sin aplicar a la base real; el panel trabaja con un solo proyecto hasta la M5 |
 | M3 | [M3-servicios-slack.md](M3-servicios-slack.md) | Ejecuciones, flujos y Slack con alcance de proyecto | M2 | **Terminada** (11 dic); sin migración; al arrancar el servidor de esta rama, cada proyecto activo recibe sus agentes de sistema; canales y usuarios de Slack pasan al admin del proyecto |
 | M4 | [M4-perfiles-ia.md](M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | M0, M1 | **Código terminado, falta prueba real** (11 dic); sin migración; pendiente con el usuario: `pnpm test:sbx`, dos credenciales distintas, `claude setup-token`, API key de OpenAI y refresco de una fuente `command` |
-| M5 | [M5-panel.md](M5-panel.md) | Selector de proyecto y vistas por proyecto | M2, M3 | Pendiente |
+| M5 | [M5-panel.md](M5-panel.md) | Selector de proyecto y vistas por proyecto | M2, M3 | **Terminada; falta revisar en navegador los dos temas** (11 dic); sin migración ni cambios en el servidor; los enlaces de Slack al panel siguen siendo los viejos y el panel los redirige |
 | M6 | [M6-miembros-cierre.md](M6-miembros-cierre.md) | Miembros, clonado entre proyectos, prueba manual y documentación | M3, M4, M5 | Pendiente |
 
 Orden: M0 y M1 pueden ir en paralelo; M4 puede correr junto a M2 y M3.

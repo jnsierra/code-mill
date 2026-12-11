@@ -17,6 +17,7 @@ import { formatCost } from './lib/runs.js';
 import { Loading } from './Loading.js';
 import { StatusBadge } from './StatusBadge.js';
 import { useCanOperate } from './session.js';
+import { useProjectScope } from './project.js';
 
 const feedbackKey = (flowRunId: string) => ['flow-run-feedback', flowRunId] as const;
 
@@ -30,15 +31,16 @@ interface Props {
  * deja un informe con la causa, sugerencias y predicciones. El informe solo sugiere.
  */
 export function FlowRunFeedback({ flowRunId, finished }: Props) {
+  const scope = useProjectScope();
   const canOperate = useCanOperate();
   const client = useQueryClient();
   const [expected, setExpected] = useState('');
   const [delivered, setDelivered] = useState('');
 
   const list = useQuery({
-    queryKey: feedbackKey(flowRunId),
+    queryKey: scope.key(...feedbackKey(flowRunId)),
     queryFn: () =>
-      apiRequest(`/api/flow-runs/${flowRunId}/feedback`, {
+      apiRequest(scope.api(`/flow-runs/${flowRunId}/feedback`), {
         schema: flowRunFeedbackListResponseSchema,
       }),
     // Mientras el analista trabaja, se vuelve a preguntar hasta que su ejecución termine.
@@ -50,7 +52,7 @@ export function FlowRunFeedback({ flowRunId, finished }: Props) {
 
   const ask = useMutation({
     mutationFn: () =>
-      apiRequest(`/api/flow-runs/${flowRunId}/feedback`, {
+      apiRequest(scope.api(`/flow-runs/${flowRunId}/feedback`), {
         method: 'POST',
         body: { expected, delivered },
         schema: flowRunFeedbackResponseSchema,
@@ -58,7 +60,7 @@ export function FlowRunFeedback({ flowRunId, finished }: Props) {
     onSuccess: async () => {
       setExpected('');
       setDelivered('');
-      await client.invalidateQueries({ queryKey: feedbackKey(flowRunId) });
+      await client.invalidateQueries({ queryKey: scope.key(...feedbackKey(flowRunId)) });
     },
   });
 
@@ -142,6 +144,7 @@ export function FlowRunFeedback({ flowRunId, finished }: Props) {
 
 /** Un feedback con su informe, o con el motivo por el que todavía no lo hay. */
 export function FlowFeedbackCard({ item }: { item: FlowRunFeedbackView }) {
+  const scope = useProjectScope();
   const status = item.runStatus as RunStatus;
   const done = isTerminalRunStatus(status);
   return (
@@ -153,7 +156,7 @@ export function FlowFeedbackCard({ item }: { item: FlowRunFeedbackView }) {
           {item.createdByEmail !== null && ` · ${item.createdByEmail}`}
           {item.costUsd !== null && ` · ${formatCost(item.costUsd)}`}
         </span>
-        <Link to={`/ejecuciones/${item.analysisRunId}`} className="cell-sub">
+        <Link to={scope.to(`/ejecuciones/${item.analysisRunId}`)} className="cell-sub">
           Ver ejecución del análisis
         </Link>
       </div>

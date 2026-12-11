@@ -26,7 +26,10 @@ export function SettingsPage() {
       apiRequest('/api/settings', { method: 'PATCH', body, schema: settingsResponseSchema }),
     onSuccess: (result) => {
       client.setQueryData(SETTINGS_KEY, result);
-      return client.invalidateQueries({ queryKey: ['dashboard'] });
+      // El tablero de cada proyecto muestra la pausa: se refrescan todos los que estén en caché.
+      return client.invalidateQueries({
+        predicate: (query) => query.queryKey[0] === 'p' && query.queryKey[2] === 'dashboard',
+      });
     },
   });
   const changed = update.variables;

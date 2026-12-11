@@ -1,7 +1,7 @@
 import type { FlowRunStepFileView } from '@code-mill/core';
-import { apiPath } from './api.js';
 import { Icon } from './icons.js';
 import { formatBytes } from './lib/files.js';
+import { useProjectScope } from './project.js';
 
 /** Cómo se muestra un archivo dentro del panel, según el tipo con el que lo sirve el servidor. */
 export function previewKind(contentType: string): 'image' | 'video' | null {
@@ -10,15 +10,15 @@ export function previewKind(contentType: string): 'image' | 'video' | null {
   return null;
 }
 
-const fileUrl = (file: FlowRunStepFileView): string =>
-  apiPath(`/api/runs/${file.runId}/artifacts/${file.id}`);
-
 /**
  * Los archivos que dejó un paso de un flujo. Imágenes y video se ven aquí mismo: `<img>` y
  * `<video>` no ejecutan nada de lo que traiga el archivo, y el servidor nunca los sirve como
  * página. Todo lo demás, y también estos, se descarga.
  */
 export function StepFiles({ files, label }: { files: FlowRunStepFileView[]; label: string }) {
+  const scope = useProjectScope();
+  const fileUrl = (file: FlowRunStepFileView): string =>
+    scope.api(`/runs/${file.runId}/artifacts/${file.id}`);
   if (files.length === 0) return null;
   return (
     <div className="step-files">

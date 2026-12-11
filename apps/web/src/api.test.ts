@@ -1,14 +1,8 @@
 import { sessionResponseSchema } from '@code-mill/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiRequestError, apiPath, apiRequest, setCsrfToken, setCurrentProject } from './api.js';
-import {
-  PROJECT_STORAGE_KEY,
-  SESSION_KEY,
-  SESSION_NOTICE_KEY,
-  createPanelQueryClient,
-  panelAccess,
-  pickProject,
-} from './session.js';
+import { ApiRequestError, apiRequest, setCsrfToken } from './api.js';
+import { projectKey, projectScope } from './project.js';
+import { SESSION_KEY, SESSION_NOTICE_KEY, createPanelQueryClient, panelAccess } from './session.js';
 
 function mockFetch(status: number, body?: unknown) {
   const fetchMock = vi.fn<typeof fetch>(() =>
@@ -30,7 +24,6 @@ function sentHeaders(fetchMock: ReturnType<typeof mockFetch>): Record<string, st
 afterEach(() => {
   vi.unstubAllGlobals();
   setCsrfToken(undefined);
-  setCurrentProject(undefined);
 });
 
 describe('apiRequest', () => {
@@ -127,66 +120,34 @@ describe('sesión vencida', () => {
 describe('proyecto con el que trabaja el panel', () => {
   const A = '5b0c5f0e-2a53-4a44-9d53-7d1f0f6c1a01';
   const B = '9d3c1b7a-6f0e-4c11-8a55-0e2b7c4d9f02';
-  const projects = [
-    { id: A, name: 'a', active: false, role: 'lector' as const },
-    { id: B, name: 'b', active: true, role: 'operador' as const },
-  ];
+  const first = { id: A, name: 'a', active: false, role: 'lector' as const };
+  const second = { id: B, name: 'b', active: true, role: 'operador' as const };
+  const projects = [first, second];
 
-  it('antepone el proyecto a las rutas de datos de un proyecto y deja igual las globales', () => {
-    setCurrentProject(A);
+  it('el proyecto da la ruta de la API, la dirección del panel y la clave de consulta', () => {
+    const scope = projectScope(first);
 
-    expect(apiPath('/api/agents')).toBe(`/api/p/${A}/agents`);
-    expect(apiPath('/api/runs/abc/stream?after=3')).toBe(`/api/p/${A}/runs/abc/stream?after=3`);
-    expect(apiPath('/api/flow-runs?status=running')).toBe(`/api/p/${A}/flow-runs?status=running`);
-    expect(apiPath('/api/mcp/check')).toBe(`/api/p/${A}/mcp/check`);
-    expect(apiPath('/api/skill-improvements/x/apply')).toBe(
-      `/api/p/${A}/skill-improvements/x/apply`,
-    );
-    for (const global of [
-      '/api/auth/session',
-      '/api/projects',
-      `/api/projects/${A}`,
-      // Ya lleva su proyecto: los canales y usuarios de Slack de cualquier proyecto de la lista.
-      `/api/p/${A}/slack-users`,
-      '/api/users',
-      '/api/runners',
-      '/api/settings',
-      '/health',
-    ]) {
-      expect(apiPath(global)).toBe(global);
-    }
+    expect(scope.api('/agents')).toBe(`/api/p/${A}/agents`);
+    expect(scope.api('/runs/abc/stream?after=3')).toBe(`/api/p/${A}/runs/abc/stream?after=3`);
+    expect(scope.api('/slack-users')).toBe(`/api/p/${A}/slack-users`);
+    expect(scope.to('/ejecuciones/abc')).toBe(`/p/${A}/ejecuciones/abc`);
+    expect(scope.key('agents', 'x')).toEqual(['p', A, 'agents', 'x']);
+    expect(scope.key('agents')).toEqual(projectKey(A, 'agents'));
+    // El mismo dato de otro proyecto es otra entrada de la caché.
+    expect(projectScope(second).key('agents')).not.toEqual(scope.key('agents'));
   });
 
-  it('sin proyecto no cambia nada', () => {
-    expect(apiPath('/api/agents')).toBe('/api/agents');
-  });
-
-  it('apiRequest pide la ruta ya con el proyecto', async () => {
-    setCurrentProject(B);
+  it('apiRequest pide la ruta tal como llega, sin anteponer ningún proyecto', async () => {
     const fetchMock = mockFetch(204);
 
-    await apiRequest('/api/runs/1/cancel', { method: 'POST' });
+    await apiRequest(projectScope(second).api('/runs/1/cancel'), { method: 'POST' });
+    await apiRequest('/api/runners');
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe(`/api/p/${B}/runs/1/cancel`);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/runners');
   });
 
-  it('elige el proyecto guardado si la persona lo tiene; si no, el primero activo', () => {
-    vi.stubGlobal('localStorage', { getItem: () => null });
-    expect(pickProject(projects)?.id).toBe(B);
-    expect(pickProject([])).toBeNull();
-
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => (key === PROJECT_STORAGE_KEY ? A : null),
-    });
-    expect(pickProject(projects)?.id).toBe(A);
-
-    // Un id guardado que ya no es suyo no vale.
-    vi.stubGlobal('localStorage', { getItem: () => 'otro-proyecto' });
-    expect(pickProject(projects)?.id).toBe(B);
-  });
-
-  it('el rol del panel es el del proyecto elegido; un superadmin es admin en todos', () => {
-    vi.stubGlobal('localStorage', { getItem: () => null });
+  it('el rol del panel es el del proyecto actual; un superadmin es admin en todos', () => {
     const user = {
       id: A,
       email: 'a@example.com',
@@ -198,9 +159,22 @@ describe('proyecto con el que trabaja el panel', () => {
     };
     const base = { user, projects, csrfToken: 't', expiresAt: new Date() };
 
-    expect(panelAccess(base)).toMatchObject({ role: 'operador', isSuperadmin: false });
-    expect(panelAccess({ ...base, projects: [] })).toMatchObject({ project: null, role: 'lector' });
-    expect(panelAccess({ ...base, user: { ...user, isSuperadmin: true } })).toMatchObject({
+    // Sin proyecto en la dirección ni recordado: el primero activo.
+    expect(panelAccess(base, undefined, null)).toMatchObject({
+      project: { id: B },
+      role: 'operador',
+      isSuperadmin: false,
+    });
+    // El de la dirección manda sobre el recordado, y el rol es el de ese proyecto.
+    expect(panelAccess(base, A, B)).toMatchObject({ project: { id: A }, role: 'lector' });
+    expect(panelAccess(base, undefined, A)).toMatchObject({ project: { id: A }, role: 'lector' });
+    expect(panelAccess(base, undefined, null).projects).toBe(projects);
+    // Sin proyectos no hay rol: no se ve ninguna pantalla de proyecto.
+    expect(panelAccess({ ...base, projects: [] }, A, A)).toMatchObject({
+      project: null,
+      role: null,
+    });
+    expect(panelAccess({ ...base, user: { ...user, isSuperadmin: true } }, A, null)).toMatchObject({
       role: 'admin',
       isSuperadmin: true,
     });

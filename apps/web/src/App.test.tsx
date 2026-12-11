@@ -2,13 +2,17 @@ import type { SessionResponse, UserRole } from '@code-mill/core';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { renderToString } from 'react-dom/server';
 import { MemoryRouter } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App.js';
 import { ProblemList, checkDraft, formatDefinition } from './pages/FlowsPage.js';
 import { Timeline } from './pages/RunsPage.js';
 import { SESSION_KEY, SESSION_NOTICE_KEY, createPanelQueryClient } from './session.js';
+import { TEST_PROJECT, testKey } from './test-project.js';
 
-const SESSION_PROJECT = '5b0c5f0e-2a53-4a44-9d53-7d1f0f6c1a01';
+const SESSION_PROJECT = TEST_PROJECT.id;
+const OTHER_PROJECT = '9d3c1b7a-6f0e-4c11-8a55-0e2b7c4d9f02';
+/** Raíz de las pantallas del proyecto de la sesión. */
+const P = `/p/${SESSION_PROJECT}`;
 
 /**
  * Sesión de alguien con ese rol en su único proyecto. `admin` es además superadmin, salvo que se
@@ -25,13 +29,32 @@ function session(role: UserRole, isSuperadmin = role === 'admin'): SessionRespon
       createdAt: new Date(),
       updatedAt: new Date(),
     },
-    projects: [{ id: SESSION_PROJECT, name: 'proyecto-de-la-sesion', active: true, role }],
+    projects: [{ id: SESSION_PROJECT, name: TEST_PROJECT.name, active: true, role }],
     csrfToken: 'token',
     expiresAt: new Date(Date.now() + 60_000),
   };
 }
 
-/** Pinta el panel en `path` con la sesión dada (`null`: sin sesión; `undefined`: aún no se sabe). */
+/** La misma persona, además con otro rol en un segundo proyecto. */
+function sessionInTwo(role: UserRole, otherRole: UserRole): SessionResponse {
+  const base = session(role, false);
+  return {
+    ...base,
+    projects: [
+      ...base.projects,
+      { id: OTHER_PROJECT, name: 'otro-proyecto', active: true, role: otherRole },
+    ],
+  };
+}
+
+/** Datos que no son de ningún proyecto: su clave no lleva el proyecto. */
+const GLOBAL_DATA = ['projects', 'users', 'runners', 'settings'];
+
+/**
+ * Pinta el panel en `path` con la sesión dada (`null`: sin sesión; `undefined`: aún no se sabe).
+ * Las claves de `seed` se escriben sin proyecto: las de datos de un proyecto se guardan bajo el
+ * proyecto de la sesión, con el mismo constructor de claves que usan las pantallas.
+ */
 function render(
   path: string,
   data?: SessionResponse | null,
@@ -39,7 +62,9 @@ function render(
   seed: [readonly unknown[], unknown][] = [],
 ) {
   const client = createPanelQueryClient();
-  for (const [key, value] of seed) client.setQueryData(key, value);
+  for (const [key, value] of seed) {
+    client.setQueryData(GLOBAL_DATA.includes(String(key[0])) ? key : testKey(...key), value);
+  }
   if (data !== undefined) client.setQueryData(SESSION_KEY, data);
   if (notice) client.setQueryData(SESSION_NOTICE_KEY, notice);
   return renderToString(
@@ -51,25 +76,32 @@ function render(
   );
 }
 
-const ALL = [
+const PROJECT_LABELS = [
   'Tablero',
   'Ejecuciones',
   'Agentes',
   'Flujos',
   'Skills',
-  'Proyectos',
-  'Runners',
   'Secretos',
-  'Usuarios',
-  'Ajustes',
+  'Ajustes del proyecto',
 ];
-const ADMIN_ONLY = ['Secretos', 'Usuarios', 'Ajustes'];
-const link = (label: string) =>
-  new RegExp(`<a[^>]*class="nav-link[^>]*>(?:<svg.*?</svg>)?<span>${label}</span></a>`);
+const GLOBAL_LABELS = ['Proyectos', 'Usuarios', 'Runners', 'Ajustes globales'];
+/** El enlace de una pantalla en la barra lateral, con su destino. */
+const link = (label: string, href?: string) =>
+  new RegExp(
+    `<a[^>]*class="nav-link[^>]*${href === undefined ? '' : `href="${href}"`}[^>]*>(?:<svg.*?</svg>)?<span>${label}</span></a>`,
+  );
+/** La opción elegida del selector de proyecto. */
+const selected = (projectId: string, name: string) =>
+  new RegExp(`<option value="${projectId}" selected="">${name}</option>`);
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('App', () => {
   it('mientras no se sabe si hay sesión no muestra ni el panel ni el formulario', () => {
-    const html = render('/tablero');
+    const html = render(`${P}/tablero`);
 
     expect(html).toContain('Cargando…');
     expect(html).not.toContain('Contraseña');
@@ -86,85 +118,263 @@ describe('App', () => {
   });
 
   it('avisa cuando la sesión venció', () => {
-    expect(render('/tablero', null, 'expired')).toContain('Tu sesión terminó');
+    expect(render(`${P}/tablero`, null, 'expired')).toContain('Tu sesión terminó');
   });
 
-  it('el administrador ve toda la navegación', () => {
-    const html = render('/tablero', session('admin'));
+  it('el superadmin ve las pantallas del proyecto y las globales', () => {
+    const html = render(`${P}/tablero`, session('admin'));
 
-    for (const label of ALL) expect(html).toMatch(link(label));
+    for (const label of [...PROJECT_LABELS, ...GLOBAL_LABELS]) expect(html).toMatch(link(label));
     expect(html).toContain('Persona admin');
+    expect(html).toContain('superadmin');
     expect(html).toContain('Cerrar sesión');
   });
 
-  it('el admin de un proyecto ve Secretos, pero no Usuarios ni Ajustes, que son de un superadmin', () => {
-    const html = render('/tablero', session('admin', false));
+  it('las pantallas del proyecto enlazan dentro de /p/<proyecto>; las globales, fuera', () => {
+    const html = render(`${P}/tablero`, session('admin'));
 
-    expect(html).toMatch(link('Secretos'));
-    for (const label of ['Usuarios', 'Ajustes']) expect(html).not.toMatch(link(label));
-    expect(render('/usuarios', session('admin', false))).toContain('Sin permiso');
-    // En la barra, su rol en el proyecto y el proyecto con el que trabaja el panel.
-    expect(html).toContain('proyecto-de-la-sesion');
+    expect(html).toMatch(link('Agentes', `${P}/agentes`));
+    expect(html).toMatch(link('Ajustes del proyecto', `${P}/ajustes`));
+    expect(html).toMatch(link('Ajustes globales', '/ajustes'));
+    expect(html).toMatch(link('Runners', '/runners'));
+    expect(html).toContain('aria-label="Secciones globales"');
   });
 
-  it('un superadmin sin proyectos entra igual a todas las pantallas', () => {
-    const html = render('/tablero', { ...session('lector', true), projects: [] });
+  it('el admin de un proyecto ve Secretos y los ajustes de su proyecto, pero nada global', () => {
+    const html = render(`${P}/tablero`, session('admin', false));
 
-    for (const label of ALL) expect(html).toMatch(link(label));
-    expect(html).toContain('superadmin');
+    for (const label of PROJECT_LABELS) expect(html).toMatch(link(label));
+    for (const label of GLOBAL_LABELS) expect(html).not.toMatch(link(label));
+    expect(html).not.toContain('Secciones globales');
+    for (const path of ['/usuarios', '/runners', '/ajustes']) {
+      const denied = render(path, session('admin', false));
+      expect(denied).toContain('Sin permiso');
+      expect(denied).toContain('solo la ve un superadmin');
+      expect(denied).not.toContain('Nuevo usuario');
+      expect(denied).not.toContain('Crear runner');
+    }
+    // En la barra, su rol en el proyecto actual.
+    expect(html).toContain(
+      '<span class="badge outline" title="Tu rol en este proyecto">admin</span>',
+    );
   });
 
-  it.each(['operador', 'lector'] as const)('%s no ve las pantallas de administración', (role) => {
-    const html = render('/tablero', session(role));
+  it.each(['operador', 'lector'] as const)('%s no ve Secretos ni nada global', (role) => {
+    const html = render(`${P}/tablero`, session(role));
 
-    for (const label of ALL.filter((item) => !ADMIN_ONLY.includes(item))) {
+    for (const label of PROJECT_LABELS.filter((item) => item !== 'Secretos')) {
       expect(html).toMatch(link(label));
     }
-    for (const label of ADMIN_ONLY) expect(html).not.toMatch(link(label));
+    for (const label of ['Secretos', ...GLOBAL_LABELS]) expect(html).not.toMatch(link(label));
   });
 
   it.each(['operador', 'lector'] as const)(
-    '%s no entra a las pantallas de administración escribiendo la dirección',
+    '%s no entra a Secretos ni a lo global escribiendo la dirección',
     (role) => {
-      for (const path of ['/usuarios', '/secretos', '/ajustes']) {
+      for (const path of ['/usuarios', `${P}/secretos`, '/ajustes', '/runners']) {
         const html = render(path, session(role));
         expect(html).toContain('Sin permiso');
         expect(html).not.toContain('Nuevo usuario');
+        expect(html).not.toContain('Nuevo secreto');
       }
+      // El motivo nombra el proyecto y el rol que la persona tiene en él.
+      expect(render(`${P}/secretos`, session(role))).toContain(
+        `Tu rol en <!-- -->${TEST_PROJECT.name}<!-- --> (<!-- -->${role}<!-- -->) no puede ver`,
+      );
     },
   );
 
-  it('el administrador entra a Usuarios', () => {
+  it('el superadmin entra a Usuarios', () => {
     const html = render('/usuarios', session('admin'));
 
     expect(html).toContain('Nuevo usuario');
     expect(html).not.toContain('Sin permiso');
   });
 
-  it('Tablero, Ejecuciones y Ajustes tienen contenido propio', () => {
+  it('Tablero, Ejecuciones y los dos Ajustes tienen contenido propio', () => {
     for (const [path, title] of [
-      ['/tablero', 'Tablero'],
-      ['/ejecuciones', 'Ejecuciones'],
-      ['/ajustes', 'Ajustes'],
+      [`${P}/tablero`, '<h1>Tablero</h1>'],
+      [`${P}/ejecuciones`, '<h1>Ejecuciones</h1>'],
+      [`${P}/ajustes`, '<h1>Ajustes del proyecto</h1>'],
+      ['/ajustes', '<h1>Ajustes</h1>'],
     ] as const) {
       const html = render(path, session('admin'));
-      expect(html).toContain(`<h1>${title}</h1>`);
+      expect(html).toContain(title);
       expect(html).not.toContain('todavía no tiene contenido');
+      expect(html).not.toContain('Página no encontrada');
     }
   });
 
   it('solo operador y admin ven "Nueva ejecución"', () => {
-    expect(render('/ejecuciones', session('lector'))).not.toContain('Nueva ejecución');
-    expect(render('/ejecuciones', session('operador'))).toContain('Nueva ejecución');
-    expect(render('/ejecuciones/nueva', session('lector'))).toContain('Sin permiso');
-    expect(render('/ejecuciones/nueva', session('operador'))).toContain('Lanzar');
+    const list = render(`${P}/ejecuciones`, session('lector'));
+    expect(list).toContain('<h1>Ejecuciones</h1>');
+    expect(list).not.toContain('Nueva ejecución');
+    expect(render(`${P}/ejecuciones`, session('operador'))).toContain('Nueva ejecución');
+    expect(render(`${P}/ejecuciones/nueva`, session('lector'))).toContain('Sin permiso');
+    expect(render(`${P}/ejecuciones/nueva`, session('operador'))).toContain('Lanzar');
   });
 
   it('una dirección desconocida muestra "no encontrada" dentro del panel', () => {
-    const html = render('/no-existe', session('lector'));
+    for (const path of ['/no-existe', `${P}/no-existe`]) {
+      const html = render(path, session('lector'));
 
-    expect(html).toContain('Página no encontrada');
-    expect(html).toMatch(link('Tablero'));
+      expect(html).toContain('Página no encontrada');
+      expect(html).toMatch(link('Tablero'));
+    }
+  });
+
+  describe('selector de proyecto', () => {
+    it('ofrece los proyectos de la persona y marca el de la dirección', () => {
+      const html = render(`/p/${OTHER_PROJECT}/agentes`, sessionInTwo('admin', 'lector'));
+
+      expect(html).toContain('class="project-switch"');
+      expect(html).toMatch(selected(OTHER_PROJECT, 'otro-proyecto'));
+      expect(html).toContain(`<option value="${SESSION_PROJECT}">${TEST_PROJECT.name}</option>`);
+      // Toda la navegación es del proyecto de la dirección.
+      expect(html).toMatch(link('Agentes', `/p/${OTHER_PROJECT}/agentes`));
+      expect(html).not.toContain(`href="${P}/agentes"`);
+    });
+
+    it('la navegación sale del rol en el proyecto actual, no del de otro', () => {
+      // Admin en el de la sesión, lector en el otro.
+      const person = sessionInTwo('admin', 'lector');
+
+      const own = render(`${P}/tablero`, person);
+      expect(own).toMatch(link('Secretos', `${P}/secretos`));
+      expect(own).toContain('title="Tu rol en este proyecto">admin</span>');
+
+      const other = render(`/p/${OTHER_PROJECT}/tablero`, person);
+      expect(other).toMatch(link('Tablero', `/p/${OTHER_PROJECT}/tablero`));
+      expect(other).not.toMatch(link('Secretos'));
+      expect(other).toContain('title="Tu rol en este proyecto">lector</span>');
+      expect(render(`/p/${OTHER_PROJECT}/secretos`, person)).toContain('Sin permiso');
+      expect(render(`${P}/secretos`, person)).not.toContain('Sin permiso');
+    });
+
+    it('marca los proyectos inactivos', () => {
+      const person = sessionInTwo('lector', 'lector');
+      const html = render(`${P}/tablero`, {
+        ...person,
+        projects: person.projects.map((project) =>
+          project.id === OTHER_PROJECT ? { ...project, active: false } : project,
+        ),
+      });
+
+      expect(html).toContain(`<option value="${OTHER_PROJECT}">otro-proyecto (inactivo)</option>`);
+    });
+
+    it('en una pantalla global el proyecto actual es el último que se abrió', () => {
+      const person = { ...sessionInTwo('admin', 'admin'), user: session('admin').user };
+
+      // Sin nada recordado, el primero de la lista.
+      const first = render('/runners', person);
+      expect(first).toMatch(selected(SESSION_PROJECT, TEST_PROJECT.name));
+      expect(first).toMatch(link('Tablero', `${P}/tablero`));
+
+      vi.stubGlobal('localStorage', { getItem: () => OTHER_PROJECT, setItem: () => undefined });
+      const remembered = render('/runners', person);
+      expect(remembered).toMatch(selected(OTHER_PROJECT, 'otro-proyecto'));
+      expect(remembered).toMatch(link('Tablero', `/p/${OTHER_PROJECT}/tablero`));
+      expect(remembered).toContain('<h1>Runners</h1>');
+    });
+
+    it('un proyecto que no es de la persona no se pinta: ni su pantalla ni su navegación', () => {
+      // La puerta redirige al primero disponible (`resolveProject`, probado aparte); lo que aquí
+      // se ve es que nada del panel queda apuntando al proyecto ajeno.
+      const html = render(`/p/${OTHER_PROJECT}/agentes`, session('admin', false));
+
+      expect(html).not.toContain('<h1>Agentes</h1>');
+      expect(html).not.toContain(OTHER_PROJECT);
+      expect(html).toMatch(selected(SESSION_PROJECT, TEST_PROJECT.name));
+      expect(html).toMatch(link('Agentes', `${P}/agentes`));
+    });
+  });
+
+  it('la lista de agentes distingue los de sistema', () => {
+    const agent = (id: string, name: string) => ({
+      id,
+      name,
+      description: '',
+      active: true,
+      version: 1,
+      engine: 'claude',
+      model: 'sonnet',
+      skillCount: 0,
+      slackConfigured: false,
+      flowName: null,
+    });
+    const html = render(`${P}/agentes`, session('lector'), undefined, [
+      [
+        ['agents'],
+        {
+          agents: [
+            agent('44444444-4444-4444-8444-444444444441', 'agente-question'),
+            agent('44444444-4444-4444-8444-444444444442', 'mejorador-de-skills'),
+            agent('44444444-4444-4444-8444-444444444443', 'analista-de-corridas'),
+          ],
+        },
+      ],
+    ]);
+
+    expect(html).toContain('agente-question');
+    expect(html.match(/>de sistema<\/span>/g)).toHaveLength(2);
+  });
+
+  it('en el tablero, lo global (pausa y runners) solo se le ofrece a un superadmin', () => {
+    const dashboard = {
+      paused: true,
+      maxConcurrentRuns: 2,
+      active: [],
+      queued: [],
+      queuedCount: 0,
+      runners: [],
+      today: { runs: 0, succeeded: 0, failed: 0, costUsd: 0 },
+    };
+    // La clave del tablero lleva la medianoche local de hoy, como en `useDashboard`.
+    const since = new Date();
+    since.setHours(0, 0, 0, 0);
+    const board = (person: SessionResponse) =>
+      render(`${P}/tablero`, person, undefined, [[['dashboard', since.toISOString()], dashboard]]);
+
+    const admin = board(session('admin', false));
+    expect(admin).toContain('La fábrica está en pausa.');
+    expect(admin).not.toContain('Ir a Ajustes globales');
+    expect(admin).toContain('Los da de alta un superadmin.');
+    expect(admin).not.toContain('href="/runners"');
+
+    const root = board(session('admin'));
+    expect(root).toContain('Ir a Ajustes globales');
+    expect(root).toContain('Crea uno en');
+  });
+
+  describe('sin proyectos', () => {
+    it('quien no tiene ninguno ve un mensaje claro y ninguna pantalla', () => {
+      for (const path of ['/', `${P}/tablero`, '/tablero', '/proyectos']) {
+        const html = render(path, { ...session('lector'), projects: [] });
+
+        expect(html).not.toContain('nav-link');
+        expect(html).not.toContain('project-switch');
+        expect(html).not.toContain('<h1>Tablero</h1>');
+        expect(html).toContain('Cerrar sesión');
+      }
+      const home = render('/', { ...session('lector'), projects: [] });
+      expect(home).toContain('class="empty"');
+      expect(home).toContain('Todavía no tienes proyectos asignados');
+      expect(home).toContain('Pídele a un administrador que te agregue a uno.');
+    });
+
+    it('un superadmin sin proyectos solo ve lo global, y ahí puede crear el primero', () => {
+      const person = { ...session('admin'), projects: [] };
+      const html = render('/proyectos', person, undefined, [[['projects'], { projects: [] }]]);
+
+      for (const label of GLOBAL_LABELS) expect(html).toMatch(link(label));
+      for (const label of PROJECT_LABELS) expect(html).not.toMatch(link(label));
+      expect(html).not.toContain('project-switch');
+      expect(html).toContain('Todavía no hay proyectos');
+      expect(html).toContain('Nuevo proyecto');
+      // Una dirección vieja de proyecto no lo deja en una pantalla rota.
+      expect(render('/agentes', person)).toContain('Todavía no hay proyectos');
+    });
   });
 
   describe('proyectos y skills', () => {
@@ -202,53 +412,106 @@ describe('App', () => {
         },
       ],
     };
+    const projectDetail = {
+      project: {
+        ...projects.projects[0],
+        id: SESSION_PROJECT,
+        name: TEST_PROJECT.name,
+        gitAuthorName: 'code-mill',
+        gitAuthorEmail: 'code-mill@localhost',
+        gitAccount: null,
+        engineProfile: 'banco',
+      },
+      slackChannels: [
+        {
+          id: '66666666-6666-4666-8666-666666666661',
+          projectId: SESSION_PROJECT,
+          slackChannelId: 'C0123ABCDEF',
+          name: 'pedidos',
+          createdAt: now,
+        },
+      ],
+      slackUsers: [
+        {
+          id: '66666666-6666-4666-8666-666666666662',
+          projectId: SESSION_PROJECT,
+          slackUserId: 'U0123ABCDEF',
+          name: null,
+          createdAt: now,
+        },
+      ],
+    };
     const seed: [readonly unknown[], unknown][] = [
       [['projects'], projects],
       [['skills'], skills],
+      [['project'], projectDetail],
     ];
 
     it.each(['operador', 'lector'] as const)(
-      '%s los ve pero sin botones para cambiarlos',
+      '%s ve las skills sin botones para cambiarlas',
       (role) => {
-        const projectsHtml = render('/proyectos', session(role), undefined, seed);
-        expect(projectsHtml).toContain('ejemplo');
-        expect(projectsHtml).not.toContain('Nuevo proyecto');
-
-        const skillsHtml = render('/skills', session(role), undefined, seed);
+        const skillsHtml = render(`${P}/skills`, session(role), undefined, seed);
         expect(skillsHtml).toContain('explorar-repo');
         expect(skillsHtml).toContain('Recorre un repositorio.');
         expect(skillsHtml).not.toContain('Nueva skill');
         expect(skillsHtml).not.toContain('Importar zip');
-
-        expect(render('/proyectos/nuevo', session(role))).toContain('Sin permiso');
-        expect(render('/skills/nueva', session(role))).toContain('Sin permiso');
+        expect(render(`${P}/skills/nueva`, session(role))).toContain('Sin permiso');
       },
     );
 
-    it('el administrador ve los botones y los formularios', () => {
-      expect(render('/proyectos', session('admin'), undefined, seed)).toContain('Nuevo proyecto');
-      expect(render('/skills', session('admin'), undefined, seed)).toContain('Importar zip');
+    it('el admin del proyecto ve los botones y los formularios de skills', () => {
+      expect(render(`${P}/skills`, session('admin', false), undefined, seed)).toContain(
+        'Importar zip',
+      );
+      expect(render(`${P}/skills/nueva`, session('admin', false))).toContain('Frontmatter válido');
+    });
+
+    it('la lista global de proyectos es de un superadmin, y cada proyecto lleva a sus ajustes', () => {
+      const html = render('/proyectos', session('admin'), undefined, seed);
+
+      expect(html).toContain('<h1>Proyectos</h1>');
+      expect(html).toContain('Nuevo proyecto');
+      expect(html).toContain('<th>Branch base</th>');
+      expect(html).toContain(
+        `<a title="Ajustes de ejemplo" href="/p/${projects.projects[0]?.id ?? ''}/ajustes"`,
+      );
       expect(render('/proyectos/nuevo', session('admin'))).toContain('URL del repo');
-      expect(render('/skills/nueva', session('admin'))).toContain('Frontmatter válido');
+    });
+
+    it('quien no es superadmin no ve la lista global ni crea proyectos, aunque sea admin del suyo', () => {
+      for (const role of ['admin', 'operador', 'lector'] as const) {
+        const person = { ...session(role, false), projects: [] };
+        // Sin proyecto no hay a dónde llevarlo: se queda sin permiso, y sin la lista.
+        const html = render('/proyectos', person, undefined, seed);
+        expect(html).toContain('Sin permiso');
+        expect(html).not.toContain('ejemplo');
+        expect(html).not.toContain('Nuevo proyecto');
+        const form = render('/proyectos/nuevo', person);
+        expect(form).toContain('Sin permiso');
+        expect(form).not.toContain('URL del repo');
+      }
+      // Con proyecto, /proyectos lo lleva a sus ajustes (`legacyRedirect`): tampoco pinta la lista.
+      const withProject = render('/proyectos', session('admin', false), undefined, seed);
+      expect(withProject).toMatch(link('Tablero', `${P}/tablero`));
+      expect(withProject).toContain('Cerrar sesión');
+      expect(withProject).not.toContain('Nuevo proyecto');
+      expect(withProject).not.toContain('<h1>Proyectos</h1>');
     });
 
     it('la lista y el alta de proyectos avisan de que registrar es confiar en el contenido', () => {
       const notice = 'Registrar un proyecto es confiar en su contenido.';
-      expect(render('/proyectos', session('lector'), undefined, seed)).toContain(notice);
       expect(render('/proyectos', session('admin'), undefined, seed)).toContain(notice);
       expect(render('/proyectos/nuevo', session('admin'))).toContain(notice);
     });
 
-    it('el proyecto presenta su branch base y las barreras del push', () => {
-      expect(render('/proyectos', session('lector'), undefined, seed)).toContain(
-        '<th>Branch base</th>',
-      );
+    it('el alta de un proyecto presenta su branch base y las barreras del push', () => {
       const form = render('/proyectos/nuevo', session('admin'));
       for (const label of [
         'Branch base',
         'Branches prohibidos',
         'Rutas protegidas',
         'Prefijos de commit prohibidos',
+        'Perfil de IA del runner',
       ]) {
         expect(form).toContain(label);
       }
@@ -259,6 +522,76 @@ describe('App', () => {
       expect(form).toContain('Autor de los commits');
       expect(form).toMatch(/<input[^>]*value="code-mill"/);
       expect(form).toMatch(/<input[^>]*value="code-mill@localhost"/);
+    });
+
+    describe('ajustes del proyecto', () => {
+      const path = `${P}/ajustes`;
+      const saveButton = 'Guardar cambios';
+      const addChannel = '<form class="inline-form" aria-label="Canales de Slack asociados"';
+      const addUser = '<form class="inline-form" aria-label="Usuarios de Slack permitidos"';
+
+      it('muestra los datos del proyecto actual, su perfil de IA, sus canales y sus usuarios', () => {
+        const html = render(path, session('lector'), undefined, seed);
+
+        expect(html).toContain('<h1>Ajustes del proyecto');
+        expect(html).toContain(TEST_PROJECT.name);
+        expect(html).toContain('Perfil de IA del runner');
+        expect(html).toMatch(/<input[^>]*placeholder="banco"[^>]*value="banco"/);
+        expect(html).toContain('C0123ABCDEF');
+        expect(html).toContain('pedidos');
+        expect(html).toContain('U0123ABCDEF');
+      });
+
+      it('un superadmin cambia los datos, activa o desactiva y cambia Slack', () => {
+        const html = render(path, session('admin'), undefined, seed);
+
+        expect(html).toContain(saveButton);
+        expect(html).toContain('>Desactivar</button>');
+        expect(html).toContain(addChannel);
+        expect(html).toContain(addUser);
+        expect(html).not.toContain('los cambia un superadmin');
+        expect(html).not.toMatch(/<fieldset disabled=""/);
+      });
+
+      it('el admin del proyecto cambia canales y usuarios de Slack, y ve los datos de solo lectura', () => {
+        const html = render(path, session('admin', false), undefined, seed);
+
+        expect(html).toContain(addChannel);
+        expect(html).toContain(addUser);
+        expect(html).toContain('aria-label="Quitar C0123ABCDEF"');
+        // Los datos los guarda una ruta global de superadmin: aquí no se ofrecen.
+        expect(html).toContain('los cambia un superadmin');
+        expect(html).toMatch(/<fieldset disabled="" class="stack">/);
+        expect(html).not.toContain(saveButton);
+        expect(html).not.toContain('>Desactivar</button>');
+      });
+
+      it.each(['operador', 'lector'] as const)('%s lo ve todo de solo lectura', (role) => {
+        const html = render(path, session(role), undefined, seed);
+
+        expect(html).toContain('C0123ABCDEF');
+        expect(html).toContain('los cambia un superadmin');
+        expect(html).not.toContain(saveButton);
+        expect(html).not.toContain(addChannel);
+        expect(html).not.toContain(addUser);
+        expect(html).not.toContain('aria-label="Quitar C0123ABCDEF"');
+      });
+
+      it('el permiso es el del proyecto que se edita, no el de otro proyecto de la persona', () => {
+        // Admin en el otro proyecto, lector en este: aquí no cambia Slack.
+        const person = sessionInTwo('lector', 'admin');
+        const html = render(path, person, undefined, seed);
+
+        expect(html).toContain('C0123ABCDEF');
+        expect(html).not.toContain(addChannel);
+        expect(html).not.toContain('aria-label="Quitar C0123ABCDEF"');
+      });
+
+      it('mientras llegan los datos muestra la carga, no una pantalla rota', () => {
+        const html = render(path, session('admin', false));
+        expect(html).toContain('<h1>Ajustes del proyecto</h1>');
+        expect(html).toContain('aria-busy="true"');
+      });
     });
   });
 
@@ -322,7 +655,7 @@ describe('App', () => {
     ];
 
     it('la lista muestra versión, pasos y estado, y dice cómo se lanza un flujo', () => {
-      const html = render('/flujos', session('lector'), undefined, seed());
+      const html = render(`${P}/flujos`, session('lector'), undefined, seed());
 
       expect(html).toContain('<h1>Flujos</h1>');
       expect(html).toContain('flujo-de-ayuda');
@@ -333,10 +666,10 @@ describe('App', () => {
     });
 
     it.each(['operador', 'lector'] as const)('%s los ve pero no los cambia', (role) => {
-      expect(render('/flujos', session(role), undefined, seed())).not.toContain('Nuevo flujo');
-      expect(render('/flujos/nuevo', session(role))).toContain('Sin permiso');
+      expect(render(`${P}/flujos`, session(role), undefined, seed())).not.toContain('Nuevo flujo');
+      expect(render(`${P}/flujos/nuevo`, session(role))).toContain('Sin permiso');
 
-      const html = render(`/flujos/${flowId}`, session(role), undefined, seed());
+      const html = render(`${P}/flujos/${flowId}`, session(role), undefined, seed());
       expect(html).toContain('Exportar JSON');
       expect(html).toContain('Definición válida: 2 pasos');
       expect(html).not.toContain('Guardar como versión nueva');
@@ -346,9 +679,9 @@ describe('App', () => {
     });
 
     it('el administrador crea un flujo con el formulario y puede importar un archivo', () => {
-      expect(render('/flujos', session('admin'), undefined, seed())).toContain('Nuevo flujo');
+      expect(render(`${P}/flujos`, session('admin'), undefined, seed())).toContain('Nuevo flujo');
 
-      const html = render('/flujos/nuevo', session('admin'), undefined, seed());
+      const html = render(`${P}/flujos/nuevo`, session('admin'), undefined, seed());
       // Abre en el formulario; el JSON es la vista avanzada.
       expect(html).toMatch(/aria-selected="true"[^>]*>Formulario</);
       expect(html).toContain('JSON (avanzado)');
@@ -365,7 +698,7 @@ describe('App', () => {
 
     it('el editor muestra cada problema del validador junto a su campo, y no deja guardar', () => {
       // Sin el agente que cita la plantilla, el validador lo dice junto al selector del agente.
-      const html = render('/flujos/nuevo', session('admin'), undefined, [
+      const html = render(`${P}/flujos/nuevo`, session('admin'), undefined, [
         [['agents'], { agents: [] }],
       ]);
 
@@ -381,7 +714,7 @@ describe('App', () => {
     });
 
     it('el detalle muestra el formulario de la versión vigente, el historial y los agentes', () => {
-      const html = render(`/flujos/${flowId}`, session('admin'), undefined, seed());
+      const html = render(`${P}/flujos/${flowId}`, session('admin'), undefined, seed());
 
       expect(html).toContain('flujo-de-ayuda');
       expect(html).toContain('aria-label="Pasos del flujo"');
@@ -392,15 +725,15 @@ describe('App', () => {
       expect(html).toContain('Sin cambios respecto a la versión vigente.');
       expect(html).toContain('Restaurar');
       expect(html).toContain('(vigente)');
-      expect(html).toContain(`/api/flows/${flowId}/export?version=1`);
+      expect(html).toContain(`/api/p/${SESSION_PROJECT}/flows/${flowId}/export?version=1`);
       expect(html).toContain('Comparar versiones');
       expect(html).toContain('Desactivar flujo');
-      expect(html).toContain(`href="/agentes/${agentId}?tab=slack"`);
+      expect(html).toContain(`href="${P}/agentes/${agentId}?tab=slack"`);
     });
 
     it('el detalle avisa si la versión vigente dejó de ser válida', () => {
       const html = render(
-        `/flujos/${flowId}`,
+        `${P}/flujos/${flowId}`,
         session('lector'),
         undefined,
         seed({
@@ -452,7 +785,7 @@ describe('App', () => {
         [['agents', agentId], { agent: info, current, versions: [] }],
       ];
 
-      const html = render(`/agentes/${agentId}`, session('admin'), undefined, agentSeed);
+      const html = render(`${P}/agentes/${agentId}`, session('admin'), undefined, agentSeed);
       expect(html).toContain('(sin flujo)');
       expect(html).toMatch(
         new RegExp(`<option value="${flowId}" selected="">flujo-de-ayuda</option>`),
@@ -462,7 +795,7 @@ describe('App', () => {
       );
       expect(html).not.toContain('todavía no se ejecutan');
 
-      const list = render('/agentes', session('lector'), undefined, agentSeed);
+      const list = render(`${P}/agentes`, session('lector'), undefined, agentSeed);
       expect(list).toContain('<th>Flujo</th>');
       expect(list).toContain('flujo-de-ayuda');
     });
@@ -496,7 +829,7 @@ describe('App', () => {
         skills: [],
       });
       const page = (engine: string) =>
-        render(`/agentes/${agentId}`, session('admin'), undefined, [
+        render(`${P}/agentes/${agentId}`, session('admin'), undefined, [
           ...seed(),
           [['agents', agentId], { agent: info, current: current(engine), versions: [] }],
         ]);
@@ -588,14 +921,16 @@ describe('App', () => {
       ];
 
     it('al lanzar, el operador puede marcar "Escribe en un branch"', () => {
-      const html = render('/ejecuciones/nueva', session('operador'));
+      const html = render(`${P}/ejecuciones/nueva`, session('operador'));
       expect(html).toContain('Escribe en un branch');
       expect(html).toMatch(/<input type="checkbox"/);
-      expect(render('/ejecuciones/nueva', session('lector'))).not.toContain('Escribe en un branch');
+      expect(render(`${P}/ejecuciones/nueva`, session('lector'))).not.toContain(
+        'Escribe en un branch',
+      );
     });
 
     it('una grabación se muestra sin agente ni motor, con su prueba, y no se relanza sola', () => {
-      const html = render(`/ejecuciones/${id}`, session('operador'), undefined, [
+      const html = render(`${P}/ejecuciones/${id}`, session('operador'), undefined, [
         detail({
           kind: 'recording',
           recordingTest: 'movimientos/lista.yaml',
@@ -613,20 +948,20 @@ describe('App', () => {
       expect(html).toContain('Qué se grabó');
       expect(html).not.toContain('Relanzar');
       expect(html).not.toContain('Motor');
-      expect(render(`/ejecuciones/${id}`, session('operador'), undefined, [detail()])).toContain(
-        'Relanzar',
-      );
+      expect(
+        render(`${P}/ejecuciones/${id}`, session('operador'), undefined, [detail()]),
+      ).toContain('Relanzar');
     });
 
     it('el detalle muestra el branch con su botón de copiar', () => {
-      const html = render(`/ejecuciones/${id}`, session('lector'), undefined, [detail()]);
+      const html = render(`${P}/ejecuciones/${id}`, session('lector'), undefined, [detail()]);
       expect(html).toContain('Branch en el que escribe');
       expect(html).toContain('code-mill/33333333');
       expect(html).toContain('Copiar branch');
     });
 
     it('una ejecución de solo lectura sin branch no lo muestra', () => {
-      const html = render(`/ejecuciones/${id}`, session('lector'), undefined, [
+      const html = render(`${P}/ejecuciones/${id}`, session('lector'), undefined, [
         detail({ repoAccess: 'read', workBranch: null }),
       ]);
       expect(html).toContain('agente-fabric');
@@ -830,18 +1165,18 @@ describe('App', () => {
       ] as [readonly unknown[], unknown];
 
     it('la lista de ejecuciones lleva a las de flujo, y esta las muestra con su estado y costo', () => {
-      expect(render('/ejecuciones', session('lector'))).toContain('Ejecuciones de flujo');
+      expect(render(`${P}/ejecuciones`, session('lector'))).toContain('Ejecuciones de flujo');
 
-      const html = render('/ejecuciones/flujos', session('lector'), undefined, seed());
+      const html = render(`${P}/ejecuciones/flujos`, session('lector'), undefined, seed());
       expect(html).toContain('<h1>Ejecuciones de flujo</h1>');
-      expect(html).toContain(`href="/ejecuciones/flujos/${id}"`);
+      expect(html).toContain(`href="${P}/ejecuciones/flujos/${id}"`);
       expect(html).toContain('flujo-de-desarrollo');
       expect(html).toContain('US$ 0.3500');
       expect(html).toContain('En curso');
     });
 
     it('la vista muestra cada paso con su estado, su salida, el costo total, el branch y el enlace a su ejecución', () => {
-      const html = render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, seed());
+      const html = render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, seed());
 
       expect(html).toContain('flujo-de-desarrollo');
       expect(html).toContain('Costo total');
@@ -853,7 +1188,7 @@ describe('App', () => {
       // Pasos: el terminado con su salida y su enlace, la condición con la rama, el pendiente.
       expect(html).toContain('Clasificar el pedido');
       expect(html).toContain('&quot;tipo&quot;: &quot;bug&quot;');
-      expect(html).toContain(`href="/ejecuciones/${runId}"`);
+      expect(html).toContain(`href="${P}/ejecuciones/${runId}"`);
       expect(html).toContain('1 min 05 s');
       expect(html).toMatch(/rama 1.*arreglar/s);
       expect(html).toContain('arreglador<!-- --> v2<!-- --> · Codex<!-- --> · escribe');
@@ -865,7 +1200,7 @@ describe('App', () => {
     });
 
     it('el gráfico muestra cada paso con su estado, su motor y el camino recorrido', () => {
-      const html = render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, seed());
+      const html = render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, seed());
       const graph = html.slice(
         html.indexOf('<div class="flow-run-graph">'),
         html.indexOf('<table aria-label="Pasos de la ejecución de flujo">'),
@@ -899,7 +1234,7 @@ describe('App', () => {
         one.repoAccess === 'write' ? { ...one, repoAccess: 'read' } : one,
       );
       const html = render(
-        `/ejecuciones/flujos/${id}`,
+        `${P}/ejecuciones/flujos/${id}`,
         session('lector'),
         undefined,
         seed({}, readOnly),
@@ -910,7 +1245,7 @@ describe('App', () => {
     });
 
     it('terminado el flujo, muestra el branch solo si corrió algún paso que escribe', () => {
-      const path = `/ejecuciones/flujos/${id}`;
+      const path = `${P}/ejecuciones/flujos/${id}`;
       const done = { status: 'succeeded', finishedAt: now };
       // "arreglar" escribe y corrió.
       expect(render(path, session('lector'), undefined, seed(done))).toContain(
@@ -926,7 +1261,7 @@ describe('App', () => {
     });
 
     it('solo operador y admin pueden cancelar, y solo mientras el flujo sigue abierto', () => {
-      const path = `/ejecuciones/flujos/${id}`;
+      const path = `${P}/ejecuciones/flujos/${id}`;
       expect(render(path, session('operador'), undefined, seed())).toContain('Cancelar flujo');
       expect(render(path, session('lector'), undefined, seed())).not.toContain('Cancelar flujo');
       expect(
@@ -963,7 +1298,7 @@ describe('App', () => {
           ...changes,
         });
       const view = (questionStep: object, changes: object = {}, log: object[] = events) =>
-        render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+        render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, [
           [
             ['flow-runs', id],
             { flowRun: { ...flowRun, ...changes }, steps: [questionStep], events: log },
@@ -1125,9 +1460,10 @@ describe('App', () => {
       const video = file('recorrido.mp4', 'video/mp4', 2);
       const doc = file('manual.md', 'text/markdown; charset=utf-8', 3);
       const pdf = file('manual.pdf', 'application/pdf', 4);
-      const urlOf = (item: { id: string }) => `/api/runs/${runId}/artifacts/${item.id}`;
+      const urlOf = (item: { id: string }) =>
+        `/api/p/${SESSION_PROJECT}/runs/${runId}/artifacts/${item.id}`;
       const view = (stepList: object[], log: object[] = events) =>
-        render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+        render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, [
           [['flow-runs', id], { flowRun, steps: stepList, events: log }],
         ]);
 
@@ -1289,7 +1625,7 @@ describe('App', () => {
         observaciones: ['Falta la prueba del caso vacío', 'Sobra el <console.log>'],
       };
       const view = (steps: object[], changes: object = {}, log: object[] = events) =>
-        render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+        render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, [
           [['flow-runs', id], { flowRun: { ...flowRun, ...changes }, steps, events: log }],
         ]);
 
@@ -1340,7 +1676,7 @@ describe('App', () => {
         // Lo que escribió el revisor se pinta como texto.
         expect(html).toContain('<li>Sobra el &lt;console.log&gt;</li>');
         expect(html).toMatch(/Vuelta <!-- -->2<!-- --> de 2.*Aprobado/s);
-        expect(html).toContain(`href="/ejecuciones/${secondRunId}"`);
+        expect(html).toContain(`href="${P}/ejecuciones/${secondRunId}"`);
         // El autor: cuántas vueltas dio y por qué.
         expect(html).toContain('Primer trabajo');
         expect(html).toContain('Atendió 2 observaciones de la revisión');
@@ -1475,7 +1811,7 @@ describe('App', () => {
           finishedAt: now,
         },
       });
-      const html = render(`/ejecuciones/flujos/${id}`, session('lector'), undefined, [
+      const html = render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, [
         [
           ['flow-runs', id],
           {
@@ -1512,7 +1848,7 @@ describe('App', () => {
         step('construir'),
       ];
       const html = render(
-        `/ejecuciones/flujos/${id}`,
+        `${P}/ejecuciones/flujos/${id}`,
         session('lector'),
         undefined,
         seed(
@@ -1532,7 +1868,7 @@ describe('App', () => {
     });
 
     it('"Nueva ejecución" lanza el flujo si el agente tiene uno, y no ofrece escribir en un branch', () => {
-      const withFlow = render('/ejecuciones/nueva', session('operador'), undefined, [
+      const withFlow = render(`${P}/ejecuciones/nueva`, session('operador'), undefined, [
         agents('flujo-de-desarrollo'),
       ]);
       expect(withFlow).toContain('tiene asignado el flujo');
@@ -1540,7 +1876,9 @@ describe('App', () => {
       expect(withFlow).toContain('· flujo flujo-de-desarrollo');
       expect(withFlow).not.toContain('Escribe en un branch');
 
-      const without = render('/ejecuciones/nueva', session('operador'), undefined, [agents(null)]);
+      const without = render(`${P}/ejecuciones/nueva`, session('operador'), undefined, [
+        agents(null),
+      ]);
       expect(without).toContain('Escribe en un branch');
       expect(without).not.toContain('Lanzar flujo');
     });
@@ -1573,11 +1911,11 @@ describe('App', () => {
         startedAt: now,
         finishedAt: now,
       };
-      const html = render(`/ejecuciones/${runId}`, session('lector'), undefined, [
+      const html = render(`${P}/ejecuciones/${runId}`, session('lector'), undefined, [
         [['runs', runId], { run, output: { tipo: 'bug' }, skills: [], artifacts: [] }],
       ]);
       expect(html).toContain('es un paso de un flujo');
-      expect(html).toContain(`href="/ejecuciones/flujos/${id}"`);
+      expect(html).toContain(`href="${P}/ejecuciones/flujos/${id}"`);
       expect(html).toContain('Insumos del paso');
       expect(html).toContain('Salida estructurada');
       expect(html).toContain('&quot;tipo&quot;: &quot;bug&quot;');

@@ -22,43 +22,57 @@ export function projectApiPath(projectId: string): string {
   return `/api/p/${projectId}`;
 }
 
-export interface PanelSection {
-  /** Identificador estable; también es la ruta bajo `/`. */
-  path: string;
-  label: string;
-  /** Rol mínimo para ver la pantalla. La API aplica el suyo aparte; esto solo decide qué se muestra. */
-  minRole: UserRole;
-  /** Pantalla global: solo la ve un superadmin, sea cual sea su rol en el proyecto. */
-  superadmin?: boolean;
+/** Raíz de las pantallas de un proyecto en el panel: `/p/<id>`. */
+export function projectPanelPath(projectId: string): string {
+  return `/p/${projectId}`;
 }
 
-/** Pantallas del panel, en el orden de la navegación. */
-export const PANEL_SECTIONS = [
+export interface PanelSection {
+  /**
+   * Identificador estable y último tramo de la ruta: `/p/<proyecto>/<path>` si la pantalla es de
+   * un proyecto, `/<path>` si es global. `ajustes` existe en los dos ámbitos.
+   */
+  path: string;
+  label: string;
+  /**
+   * Rol mínimo **en el proyecto actual** para ver una pantalla de proyecto. La API aplica el suyo
+   * aparte; esto solo decide qué se muestra. Una pantalla global no lo tiene: es de superadmin.
+   */
+  minRole?: UserRole;
+}
+
+/** Pantallas con los datos del proyecto elegido en el selector, en el orden de la navegación. */
+export const PROJECT_SECTIONS = [
   { path: 'tablero', label: 'Tablero', minRole: 'lector' },
   { path: 'ejecuciones', label: 'Ejecuciones', minRole: 'lector' },
   { path: 'agentes', label: 'Agentes', minRole: 'lector' },
   { path: 'flujos', label: 'Flujos', minRole: 'lector' },
   { path: 'skills', label: 'Skills', minRole: 'lector' },
-  { path: 'proyectos', label: 'Proyectos', minRole: 'lector' },
-  { path: 'runners', label: 'Runners', minRole: 'lector' },
   { path: 'secretos', label: 'Secretos', minRole: 'admin' },
-  { path: 'usuarios', label: 'Usuarios', minRole: 'admin', superadmin: true },
-  { path: 'ajustes', label: 'Ajustes', minRole: 'admin', superadmin: true },
+  { path: 'ajustes', label: 'Ajustes del proyecto', minRole: 'lector' },
 ] as const satisfies readonly PanelSection[];
 
-export type PanelSectionPath = (typeof PANEL_SECTIONS)[number]['path'];
+/** Pantallas que no son de ningún proyecto. Solo las ve un superadmin. */
+export const GLOBAL_SECTIONS = [
+  { path: 'proyectos', label: 'Proyectos' },
+  { path: 'usuarios', label: 'Usuarios' },
+  { path: 'runners', label: 'Runners' },
+  { path: 'ajustes', label: 'Ajustes globales' },
+] as const satisfies readonly PanelSection[];
 
-/** `true` si alguien con ese rol en el proyecto (y siendo o no superadmin) ve la pantalla. */
-export function canSeeSection(
-  section: PanelSection,
-  role: UserRole,
-  isSuperadmin: boolean,
-): boolean {
-  if (section.superadmin === true) return isSuperadmin;
-  return isSuperadmin || roleAtLeast(role, section.minRole);
+export type ProjectSectionPath = (typeof PROJECT_SECTIONS)[number]['path'];
+export type GlobalSectionPath = (typeof GLOBAL_SECTIONS)[number]['path'];
+
+/**
+ * Pantallas de proyecto que ve alguien con ese rol en el proyecto actual. `null`: no hay proyecto
+ * (la persona no tiene ninguno), así que no ve ninguna. Un superadmin llega con `admin`.
+ */
+export function projectSectionsForRole(role: UserRole | null): PanelSection[] {
+  if (role === null) return [];
+  return PROJECT_SECTIONS.filter((section) => roleAtLeast(role, section.minRole));
 }
 
-/** Pantallas que ve alguien con ese rol en el proyecto. Un superadmin las ve todas. */
-export function sectionsForRole(role: UserRole, isSuperadmin = false): PanelSection[] {
-  return PANEL_SECTIONS.filter((section) => canSeeSection(section, role, isSuperadmin));
+/** Pantallas globales que ve la persona: todas si es superadmin, ninguna si no. */
+export function globalSectionsFor(isSuperadmin: boolean): PanelSection[] {
+  return isSuperadmin ? [...GLOBAL_SECTIONS] : [];
 }

@@ -9,13 +9,15 @@ import { useState } from 'react';
 import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
 import { formatDate } from '../lib/files.js';
+import { useProjectScope } from '../project.js';
 
 export const SECRETS_KEY = ['secrets'] as const;
 
 export function SecretsPage() {
+  const scope = useProjectScope();
   const list = useQuery({
-    queryKey: SECRETS_KEY,
-    queryFn: () => apiRequest('/api/secrets', { schema: secretListResponseSchema }),
+    queryKey: scope.key(...SECRETS_KEY),
+    queryFn: () => apiRequest(scope.api('/secrets'), { schema: secretListResponseSchema }),
   });
 
   return (
@@ -41,14 +43,15 @@ export function SecretsPage() {
 }
 
 function CreateSecretForm() {
+  const scope = useProjectScope();
   const client = useQueryClient();
   const [form, setForm] = useState<CreateSecretRequest>({ name: '', value: '' });
   const create = useMutation({
     mutationFn: (body: CreateSecretRequest) =>
-      apiRequest('/api/secrets', { method: 'POST', body, schema: secretResponseSchema }),
+      apiRequest(scope.api('/secrets'), { method: 'POST', body, schema: secretResponseSchema }),
     onSuccess: () => {
       setForm({ name: '', value: '' });
-      return client.invalidateQueries({ queryKey: SECRETS_KEY });
+      return client.invalidateQueries({ queryKey: scope.key(...SECRETS_KEY) });
     },
   });
 
@@ -100,17 +103,18 @@ function CreateSecretForm() {
 }
 
 function SecretsTable({ secrets }: { secrets: SecretSummary[] }) {
+  const scope = useProjectScope();
   const client = useQueryClient();
   const [rotating, setRotating] = useState<string | null>(null);
   const [value, setValue] = useState('');
   const done = () => {
     setRotating(null);
     setValue('');
-    return client.invalidateQueries({ queryKey: SECRETS_KEY });
+    return client.invalidateQueries({ queryKey: scope.key(...SECRETS_KEY) });
   };
   const rotate = useMutation({
     mutationFn: (id: string) =>
-      apiRequest(`/api/secrets/${id}/value`, {
+      apiRequest(scope.api(`/secrets/${id}/value`), {
         method: 'PUT',
         body: { value },
         schema: secretResponseSchema,
@@ -118,7 +122,7 @@ function SecretsTable({ secrets }: { secrets: SecretSummary[] }) {
     onSuccess: done,
   });
   const remove = useMutation({
-    mutationFn: (id: string) => apiRequest(`/api/secrets/${id}`, { method: 'DELETE' }),
+    mutationFn: (id: string) => apiRequest(scope.api(`/secrets/${id}`), { method: 'DELETE' }),
     onSuccess: done,
   });
   const error = rotate.error ?? remove.error;

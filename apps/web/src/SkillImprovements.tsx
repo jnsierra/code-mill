@@ -15,6 +15,7 @@ import { DiffBlock } from './pages/SkillsPage.js';
 import { StatusBadge } from './StatusBadge.js';
 import { useCanAdminister, useCanOperate } from './session.js';
 import type { RunStatus } from '@code-mill/core';
+import { useProjectScope } from './project.js';
 
 const improvementsKey = (runId: string) => ['skill-improvements', runId] as const;
 
@@ -32,15 +33,16 @@ interface Props {
 
 /** "Mejorar skill": el operador describe qué hizo mal el agente y un admin decide la propuesta. */
 export function SkillImprovements({ runId, finished, skills }: Props) {
+  const scope = useProjectScope();
   const canOperate = useCanOperate();
   const client = useQueryClient();
   const [skillId, setSkillId] = useState(skills[0]?.id ?? '');
   const [feedback, setFeedback] = useState('');
 
   const list = useQuery({
-    queryKey: improvementsKey(runId),
+    queryKey: scope.key(...improvementsKey(runId)),
     queryFn: () =>
-      apiRequest(`/api/runs/${runId}/skill-improvements`, {
+      apiRequest(scope.api(`/runs/${runId}/skill-improvements`), {
         schema: skillImprovementListResponseSchema,
       }),
     // Mientras el mejorador trabaja, se vuelve a preguntar hasta que su ejecución termine.
@@ -51,11 +53,11 @@ export function SkillImprovements({ runId, finished, skills }: Props) {
         ? 3000
         : false,
   });
-  const reload = () => client.invalidateQueries({ queryKey: improvementsKey(runId) });
+  const reload = () => client.invalidateQueries({ queryKey: scope.key(...improvementsKey(runId)) });
 
   const propose = useMutation({
     mutationFn: () =>
-      apiRequest(`/api/runs/${runId}/skill-improvements`, {
+      apiRequest(scope.api(`/runs/${runId}/skill-improvements`), {
         method: 'POST',
         body: { skillId, feedback },
         schema: skillImprovementResponseSchema,
@@ -147,6 +149,7 @@ function ImprovementCard({
   item: SkillImprovementView;
   onChange: () => Promise<unknown>;
 }) {
+  const scope = useProjectScope();
   const canAdminister = useCanAdminister();
   const client = useQueryClient();
   const finished = isTerminalRunStatus(item.runStatus as RunStatus);
@@ -154,14 +157,14 @@ function ImprovementCard({
 
   const decide = useMutation({
     mutationFn: (action: 'apply' | 'reject') =>
-      apiRequest(`/api/skill-improvements/${item.id}/${action}`, {
+      apiRequest(scope.api(`/skill-improvements/${item.id}/${action}`), {
         method: 'POST',
         ...(action === 'apply' ? { body: { expectedCurrentVersion: item.currentVersion } } : {}),
         schema: skillImprovementResponseSchema,
       }),
     onSuccess: async () => {
       await onChange();
-      await client.invalidateQueries({ queryKey: ['skills'] });
+      await client.invalidateQueries({ queryKey: scope.key('skills') });
     },
   });
 

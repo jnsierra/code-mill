@@ -12,6 +12,7 @@ import {
   type ParameterDraft,
 } from './lib/api-draft.js';
 import { SECRETS_KEY } from './pages/SecretsPage.js';
+import { useProjectScope } from './project.js';
 
 /**
  * APIs externas de la versión: a qué host llama el agente, con qué secreto y qué skill la usa.
@@ -25,15 +26,16 @@ export function ExternalApisField(props: {
   assignedSkillIds: readonly string[];
   onChange: (apis: ApiDraft[]) => void;
 }) {
+  const scope = useProjectScope();
   const { apis, onChange } = props;
   const secrets = useQuery({
-    queryKey: SECRETS_KEY,
-    queryFn: () => apiRequest('/api/secrets', { schema: secretListResponseSchema }),
+    queryKey: scope.key(...SECRETS_KEY),
+    queryFn: () => apiRequest(scope.api('/secrets'), { schema: secretListResponseSchema }),
     enabled: props.canEdit,
   });
   const skills = useQuery({
-    queryKey: ['skills'],
-    queryFn: () => apiRequest('/api/skills', { schema: skillListResponseSchema }),
+    queryKey: scope.key('skills'),
+    queryFn: () => apiRequest(scope.api('/skills'), { schema: skillListResponseSchema }),
   });
   const update = (index: number, patch: Partial<ApiDraft>) => {
     onChange(apis.map((api, i) => (i === index ? { ...api, ...patch } : api)));
@@ -96,7 +98,12 @@ export function ExternalApisField(props: {
               <span className="muted"> y la usa la skill </span>
               {/* El enlace abre otra pestaña: aquí puede haber un borrador sin guardar. */}
               {skill ? (
-                <Link className="mono" to={`/skills/${skill.id}`} target="_blank" rel="noreferrer">
+                <Link
+                  className="mono"
+                  to={scope.to(`/skills/${skill.id}`)}
+                  target="_blank"
+                  rel="noreferrer"
+                >
                   {skill.name}
                 </Link>
               ) : (

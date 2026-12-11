@@ -4,25 +4,26 @@ import {
   ENGINES,
   WORK_BRANCH_PREFIX,
   gitAccountProblem,
-  projectApiPath,
   projectDetailResponseSchema,
   projectListResponseSchema,
   type CreateProjectRequest,
   type Engine,
+  type Project,
   type ProjectDetailResponse,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
-import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
 import { Icon } from '../icons.js';
-import { useCanAdminister } from '../session.js';
-import { Tabs } from '../Tabs.js';
-import { Loading } from '../Loading.js';
+import { legacyRedirect, projectSectionPath } from '../lib/project-routes.js';
+import { Empty, Loading } from '../Loading.js';
+import { refreshSession, useIsSuperadmin, usePanelAccess } from '../session.js';
 import { Message } from './Message.js';
 
-const PROJECTS_KEY = ['projects'] as const;
+/** La lista global de proyectos. La ficha de cada uno vive en sus ajustes (`ProjectSettingsPage`). */
+export const PROJECTS_KEY = ['projects'] as const;
 const createdSchema = z.object({ project: z.object({ id: z.string() }) });
 
 /**
@@ -50,14 +51,24 @@ export function ProjectsPage() {
     <Routes>
       <Route index element={<ProjectList />} />
       <Route path="nuevo" element={<NewProject />} />
-      <Route path=":id" element={<ProjectDetail />} />
+      <Route path=":id" element={<ProjectDetailRedirect />} />
       <Route path="*" element={<Message title="Página no encontrada">No existe.</Message>} />
     </Routes>
   );
 }
 
+/** La ficha de un proyecto era de esta pantalla: ahora son los ajustes de ese proyecto. */
+function ProjectDetailRedirect() {
+  const location = useLocation();
+  const access = usePanelAccess();
+  const target = legacyRedirect(location, access.project, access.isSuperadmin);
+  if (target === null) return <Message title="Página no encontrada">No existe.</Message>;
+  return <Navigate to={target} replace />;
+}
+
 function ProjectList() {
-  const canEdit = useCanAdminister();
+  // Crear, editar y desactivar proyectos es de un superadmin, que es quien ve esta pantalla.
+  const canEdit = useIsSuperadmin();
   const list = useQuery({
     queryKey: PROJECTS_KEY,
     queryFn: () => apiRequest('/api/projects', { schema: projectListResponseSchema }),
@@ -68,7 +79,10 @@ function ProjectList() {
       <div className="page-head">
         <div>
           <h1>Proyectos</h1>
-          <p className="muted">Repos sobre los que trabajan los agentes y quién puede pedirlo.</p>
+          <p className="muted">
+            Todos los proyectos de la fábrica. Cada uno es un repo con sus agentes, flujos, skills y
+            secretos; sus datos, sus canales y sus usuarios de Slack se cambian en sus ajustes.
+          </p>
         </div>
         {canEdit && (
           <Link className="button primary" to="nuevo">
@@ -83,7 +97,11 @@ function ProjectList() {
           {errorMessage(list.error)}
         </p>
       )}
-      {list.data?.projects.length === 0 && <p className="empty">Todavía no hay proyectos.</p>}
+      {list.data?.projects.length === 0 && (
+        <Empty title="Todavía no hay proyectos">
+          {canEdit ? 'Crea el primero con «Nuevo proyecto».' : 'Los crea un superadmin.'}
+        </Empty>
+      )}
       {list.data && list.data.projects.length > 0 && (
         <div className="card table-card">
           <table>
@@ -102,7 +120,12 @@ function ProjectList() {
               {list.data.projects.map((project) => (
                 <tr key={project.id} className={project.active ? undefined : 'inactive'}>
                   <td>
-                    <Link to={project.id}>{project.name}</Link>
+                    <Link
+                      to={projectSectionPath(project.id, 'ajustes')}
+                      title={`Ajustes de ${project.name}`}
+                    >
+                      {project.name}
+                    </Link>
                   </td>
                   <td className="mono">{project.repoUrl}</td>
                   <td className="mono">{project.defaultBranch}</td>
@@ -124,7 +147,7 @@ function ProjectList() {
   );
 }
 
-interface FormValues {
+export interface ProjectFormValues {
   name: string;
   repoUrl: string;
   defaultBranch: string;
@@ -141,7 +164,7 @@ interface FormValues {
   engineProfile: string;
 }
 
-const EMPTY: FormValues = {
+const EMPTY: ProjectFormValues = {
   name: '',
   repoUrl: '',
   defaultBranch: 'main',
@@ -157,7 +180,7 @@ const EMPTY: FormValues = {
 };
 
 /** La cuenta de git del formulario: vacía es `null`, que quita la cuenta. */
-function gitAccountOf(values: FormValues): string | null {
+function gitAccountOf(values: ProjectFormValues): string | null {
   const account = values.gitAccount.trim();
   return account === '' ? null : account;
 }
@@ -170,7 +193,7 @@ function lines(text: string): string[] {
     .filter((line) => line !== '');
 }
 
-function toRequest(values: FormValues): CreateProjectRequest {
+export function toProjectRequest(values: ProjectFormValues): CreateProjectRequest {
   return {
     name: values.name,
     repoUrl: values.repoUrl,
@@ -190,16 +213,34 @@ function toRequest(values: FormValues): CreateProjectRequest {
   };
 }
 
-function ProjectForm(props: {
-  initial: FormValues;
+/** Lo que muestra el formulario para un proyecto que ya existe. */
+export function projectFormValues(project: Project): ProjectFormValues {
+  return {
+    name: project.name,
+    repoUrl: project.repoUrl,
+    defaultBranch: project.defaultBranch,
+    defaultEngine: project.defaultEngine,
+    hosts: project.allowedNetworkHosts.join('\n'),
+    forbiddenBranches: project.forbiddenBranches.join('\n'),
+    protectedPaths: project.protectedPaths.join('\n'),
+    forbiddenCommitPrefixes: project.forbiddenCommitPrefixes.join('\n'),
+    gitAuthorName: project.gitAuthorName,
+    gitAuthorEmail: project.gitAuthorEmail,
+    gitAccount: project.gitAccount ?? '',
+    engineProfile: project.engineProfile ?? '',
+  };
+}
+
+export function ProjectForm(props: {
+  initial: ProjectFormValues;
   disabled: boolean;
   pending: boolean;
   submitLabel: string;
   error: unknown;
-  onSubmit: (values: FormValues) => void;
+  onSubmit: (values: ProjectFormValues) => void;
 }) {
   const [values, setValues] = useState(props.initial);
-  const set = (field: keyof FormValues) => (value: string) => {
+  const set = (field: keyof ProjectFormValues) => (value: string) => {
     setValues((current) => ({ ...current, [field]: value }));
   };
 
@@ -420,23 +461,26 @@ function ProjectForm(props: {
 }
 
 function NewProject() {
-  const canEdit = useCanAdminister();
+  const canEdit = useIsSuperadmin();
   const client = useQueryClient();
   const navigate = useNavigate();
   const create = useMutation({
-    mutationFn: (values: FormValues) =>
+    mutationFn: (values: ProjectFormValues) =>
       apiRequest('/api/projects', {
         method: 'POST',
-        body: toRequest(values),
+        body: toProjectRequest(values),
         schema: createdSchema,
       }),
     onSuccess: async (data) => {
       await client.invalidateQueries({ queryKey: PROJECTS_KEY });
-      await navigate(`../${data.project.id}`);
+      // La sesión trae la lista de proyectos del selector: hasta que no la tenga, el panel no
+      // conoce el proyecto nuevo y no dejaría entrar a él.
+      await refreshSession(client);
+      await navigate(projectSectionPath(data.project.id, 'ajustes'));
     },
   });
 
-  if (!canEdit) return <Message title="Sin permiso">Solo un administrador crea proyectos.</Message>;
+  if (!canEdit) return <Message title="Sin permiso">Solo un superadmin crea proyectos.</Message>;
   return (
     <section>
       <p>
@@ -456,157 +500,7 @@ function NewProject() {
   );
 }
 
-function ProjectDetail() {
-  const { id = '' } = useParams();
-  const canEdit = useCanAdminister();
-  const client = useQueryClient();
-  const key = [...PROJECTS_KEY, id] as const;
-  const detail = useQuery({
-    queryKey: key,
-    queryFn: () => apiRequest(`/api/projects/${id}`, { schema: projectDetailResponseSchema }),
-  });
-  const refresh = (data: ProjectDetailResponse) => {
-    client.setQueryData(key, data);
-    return client.invalidateQueries({ queryKey: PROJECTS_KEY, exact: true });
-  };
-  const update = useMutation({
-    mutationFn: (body: Record<string, unknown>) =>
-      apiRequest(`/api/projects/${id}`, {
-        method: 'PATCH',
-        body,
-        schema: projectDetailResponseSchema,
-      }),
-    onSuccess: refresh,
-  });
-
-  if (detail.isPending) return <Loading label="Cargando proyecto…" rows={4} />;
-  if (detail.isError) {
-    return <Message title="No se pudo abrir el proyecto">{errorMessage(detail.error)}</Message>;
-  }
-  const { project, slackChannels, slackUsers } = detail.data;
-
-  return (
-    <section className="stack">
-      <p>
-        <Link to="..">← Proyectos</Link>
-      </p>
-      <div className="page-head">
-        <h1>
-          {project.name}{' '}
-          <span className={`badge ${project.active ? 'ok' : 'off'}`}>
-            {project.active ? 'activo' : 'inactivo'}
-          </span>
-        </h1>
-        {canEdit && (
-          <button
-            type="button"
-            className="button"
-            disabled={update.isPending}
-            onClick={() => {
-              update.mutate({ active: !project.active });
-            }}
-          >
-            {project.active ? 'Desactivar' : 'Activar'}
-          </button>
-        )}
-      </div>
-
-      <Tabs
-        label="Secciones del proyecto"
-        tabs={[
-          {
-            id: 'datos',
-            label: 'Datos',
-            content: (
-              <>
-                {' '}
-                <ProjectForm
-                  key={project.updatedAt.toISOString()}
-                  initial={{
-                    name: project.name,
-                    repoUrl: project.repoUrl,
-                    defaultBranch: project.defaultBranch,
-                    defaultEngine: project.defaultEngine,
-                    hosts: project.allowedNetworkHosts.join('\n'),
-                    forbiddenBranches: project.forbiddenBranches.join('\n'),
-                    protectedPaths: project.protectedPaths.join('\n'),
-                    forbiddenCommitPrefixes: project.forbiddenCommitPrefixes.join('\n'),
-                    gitAuthorName: project.gitAuthorName,
-                    gitAuthorEmail: project.gitAuthorEmail,
-                    gitAccount: project.gitAccount ?? '',
-                    engineProfile: project.engineProfile ?? '',
-                  }}
-                  disabled={!canEdit}
-                  pending={update.isPending}
-                  submitLabel="Guardar cambios"
-                  error={update.error}
-                  onSubmit={(values) => {
-                    update.mutate({ ...toRequest(values) });
-                  }}
-                />
-                {update.isSuccess && (
-                  <p className="notice" role="status">
-                    Cambios guardados.
-                  </p>
-                )}
-              </>
-            ),
-          },
-          {
-            id: 'canales',
-            label: 'Canales de Slack',
-            content: (
-              <>
-                {' '}
-                <SlackList
-                  title="Canales de Slack asociados"
-                  hint="Una mención en estos canales lanza ejecuciones sobre este proyecto. Un canal pertenece a un solo proyecto."
-                  idLabel="ID del canal"
-                  idPlaceholder="C0123ABCDEF"
-                  idField="slackChannelId"
-                  basePath={`${projectApiPath(id)}/slack-channels`}
-                  rows={slackChannels.map((row) => ({
-                    id: row.id,
-                    slackId: row.slackChannelId,
-                    name: row.name,
-                  }))}
-                  canEdit={canEdit}
-                  onChange={refresh}
-                />
-              </>
-            ),
-          },
-          {
-            id: 'usuarios',
-            label: 'Usuarios de Slack',
-            content: (
-              <>
-                {' '}
-                <SlackList
-                  title="Usuarios de Slack permitidos"
-                  hint="Solo estas personas pueden lanzar ejecuciones en este proyecto desde Slack."
-                  idLabel="ID del usuario"
-                  idPlaceholder="U0123ABCDEF"
-                  idField="slackUserId"
-                  basePath={`${projectApiPath(id)}/slack-users`}
-                  rows={slackUsers.map((row) => ({
-                    id: row.id,
-                    slackId: row.slackUserId,
-                    name: row.name,
-                  }))}
-                  canEdit={canEdit}
-                  onChange={refresh}
-                />
-              </>
-            ),
-          },
-        ]}
-      />
-    </section>
-  );
-}
-
-function SlackList(props: {
+export function SlackList(props: {
   title: string;
   hint: string;
   idLabel: string;

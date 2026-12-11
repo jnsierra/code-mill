@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { PANEL_SECTIONS, roleAtLeast, sectionsForRole } from './access.js';
+import {
+  GLOBAL_SECTIONS,
+  PROJECT_SECTIONS,
+  globalSectionsFor,
+  projectPanelPath,
+  projectSectionsForRole,
+  roleAtLeast,
+} from './access.js';
 import { createUserRequestSchema, updateUserRequestSchema } from './api.js';
 
 describe('roles', () => {
@@ -10,31 +17,47 @@ describe('roles', () => {
     expect(roleAtLeast('lector', 'operador')).toBe(false);
     expect(roleAtLeast('lector', 'lector')).toBe(true);
   });
+});
 
-  it('el superadmin ve todas las pantallas, sea cual sea su rol en el proyecto', () => {
-    expect(sectionsForRole('lector', true)).toHaveLength(PANEL_SECTIONS.length);
+describe('pantallas del panel', () => {
+  const paths = (sections: { path: string }[]) => sections.map((section) => section.path);
+
+  it('las de proyecto y las globales son dos listas, y solo `ajustes` está en las dos', () => {
+    const project: string[] = paths([...PROJECT_SECTIONS]);
+    const global: string[] = paths([...GLOBAL_SECTIONS]);
+    expect(project).toEqual([
+      'tablero',
+      'ejecuciones',
+      'agentes',
+      'flujos',
+      'skills',
+      'secretos',
+      'ajustes',
+    ]);
+    expect(global).toEqual(['proyectos', 'usuarios', 'runners', 'ajustes']);
+    expect(project.filter((path) => global.includes(path))).toEqual(['ajustes']);
   });
 
-  it('el admin de un proyecto ve Secretos, pero no Usuarios ni Ajustes, que son globales', () => {
-    const paths = sectionsForRole('admin').map((section) => section.path);
-    expect(paths).toContain('secretos');
-    expect(paths).not.toContain('usuarios');
-    expect(paths).not.toContain('ajustes');
-  });
-
-  it('operador y lector no ven Secretos, Usuarios ni Ajustes', () => {
+  it('las de proyecto se deciden con el rol en el proyecto actual', () => {
+    expect(paths(projectSectionsForRole('admin'))).toEqual(paths([...PROJECT_SECTIONS]));
     for (const role of ['operador', 'lector'] as const) {
-      const paths = sectionsForRole(role).map((section) => section.path);
-      expect(paths).toEqual([
-        'tablero',
-        'ejecuciones',
-        'agentes',
-        'flujos',
-        'skills',
-        'proyectos',
-        'runners',
-      ]);
+      const seen = paths(projectSectionsForRole(role));
+      expect(seen).toEqual(['tablero', 'ejecuciones', 'agentes', 'flujos', 'skills', 'ajustes']);
+      expect(seen).not.toContain('secretos');
     }
+  });
+
+  it('sin proyecto no hay pantallas de proyecto', () => {
+    expect(projectSectionsForRole(null)).toEqual([]);
+  });
+
+  it('las globales son solo de un superadmin, sea cual sea su rol en un proyecto', () => {
+    expect(paths(globalSectionsFor(true))).toEqual(paths([...GLOBAL_SECTIONS]));
+    expect(globalSectionsFor(false)).toEqual([]);
+  });
+
+  it('las pantallas de un proyecto cuelgan de /p/<id>', () => {
+    expect(projectPanelPath('abc')).toBe('/p/abc');
   });
 });
 

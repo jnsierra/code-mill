@@ -4,6 +4,7 @@ import { useState, type KeyboardEvent } from 'react';
 import { apiRequest, errorMessage } from './api.js';
 import { atlassianBasicValue, atlassianCredentialProblem } from './lib/mcp-draft.js';
 import { SECRETS_KEY } from './pages/SecretsPage.js';
+import { useProjectScope } from './project.js';
 
 /**
  * Crea (o reemplaza) el secreto de un servidor Atlassian a partir del correo y el API token tal
@@ -17,6 +18,7 @@ export function AtlassianCredential(props: {
   selectedId: string;
   onSaved: (secretId: string) => void;
 }) {
+  const scope = useProjectScope();
   const client = useQueryClient();
   const selected = props.secrets.find((secret) => secret.id === props.selectedId);
   const [name, setName] = useState<string>();
@@ -30,12 +32,12 @@ export function AtlassianCredential(props: {
     mutationFn: () => {
       const value = atlassianBasicValue(email, token);
       return existing
-        ? apiRequest(`/api/secrets/${existing.id}/value`, {
+        ? apiRequest(scope.api(`/secrets/${existing.id}/value`), {
             method: 'PUT',
             body: { value },
             schema: secretResponseSchema,
           })
-        : apiRequest('/api/secrets', {
+        : apiRequest(scope.api('/secrets'), {
             method: 'POST',
             body: { name: secretName, value },
             schema: secretResponseSchema,
@@ -44,7 +46,7 @@ export function AtlassianCredential(props: {
     onSuccess: async ({ secret }) => {
       // El token no se queda en memoria más de lo necesario.
       setToken('');
-      await client.invalidateQueries({ queryKey: SECRETS_KEY });
+      await client.invalidateQueries({ queryKey: scope.key(...SECRETS_KEY) });
       props.onSaved(secret.id);
     },
   });

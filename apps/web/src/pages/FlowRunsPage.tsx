@@ -41,12 +41,14 @@ import { FlowStatusBadge, FlowStepState, Pill, StepStatusBadge } from '../Status
 import { StepFiles } from '../StepFiles.js';
 import { Message } from './Message.js';
 import { useNow } from './RunsPage.js';
+import { useProjectScope } from '../project.js';
 
 export const FLOW_RUNS_KEY = ['flow-runs'] as const;
 
 // ---------- Lista ----------
 
 export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; now: number }) {
+  const scope = useProjectScope();
   return (
     <div className="card table-card">
       <table aria-label="Ejecuciones de flujo">
@@ -55,7 +57,6 @@ export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; n
             <th>Flujo</th>
             <th>Pedido</th>
             <th>Agente</th>
-            <th>Proyecto</th>
             <th>Estado</th>
             <th className="num">Duración</th>
             <th className="num">Costo</th>
@@ -66,7 +67,7 @@ export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; n
           {flowRuns.map((flowRun) => (
             <tr key={flowRun.id} className="row-link">
               <td>
-                <Link className="stretched" to={`/ejecuciones/flujos/${flowRun.id}`}>
+                <Link className="stretched" to={scope.to(`/ejecuciones/flujos/${flowRun.id}`)}>
                   {flowRun.flowName}
                 </Link>
                 <span className="cell-sub">
@@ -75,7 +76,6 @@ export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; n
               </td>
               <td className="wrap muted">{excerpt(flowRun.instruction, 80)}</td>
               <td className="mono muted">{flowRun.agentName}</td>
-              <td className="mono muted">{flowRun.projectName}</td>
               <td>
                 <FlowStatusBadge status={flowRun.status} />
               </td>
@@ -95,9 +95,11 @@ export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; n
 }
 
 export function FlowRunList() {
+  const scope = useProjectScope();
   const list = useQuery({
-    queryKey: [...FLOW_RUNS_KEY, 'list'],
-    queryFn: () => apiRequest('/api/flow-runs?limit=100', { schema: flowRunListResponseSchema }),
+    queryKey: scope.key(...FLOW_RUNS_KEY, 'list'),
+    queryFn: () =>
+      apiRequest(scope.api('/flow-runs?limit=100'), { schema: flowRunListResponseSchema }),
     refetchInterval: 4000,
   });
   const flowRuns = list.data?.flowRuns ?? [];
@@ -138,7 +140,8 @@ export function FlowRunList() {
 /** Con `key`, pasar de una ejecución de flujo a otra monta el detalle de cero. */
 export function FlowRunDetailRoute() {
   const { id = '' } = useParams();
-  return <FlowRunDetail key={id} id={id} />;
+  const scope = useProjectScope();
+  return <FlowRunDetail key={`${scope.id}:${id}`} id={id} />;
 }
 
 function json(value: unknown): string {
@@ -222,6 +225,7 @@ function receivedObservations(input: Record<string, unknown> | null): string[] |
  * con observaciones, la pregunta que hizo en el hilo.
  */
 function ReviewResult({ step, now }: { step: FlowRunStepView; now: number }) {
+  const scope = useProjectScope();
   return (
     <div className="stack">
       <ol className="rounds" aria-label={`Vueltas de la revisión ${step.key}`}>
@@ -254,7 +258,7 @@ function ReviewResult({ step, now }: { step: FlowRunStepView; now: number }) {
                 {round.runId !== null && (
                   <>
                     {' '}
-                    <Link to={`/ejecuciones/${round.runId}`}>Ver ejecución</Link>
+                    <Link to={scope.to(`/ejecuciones/${round.runId}`)}>Ver ejecución</Link>
                   </>
                 )}
               </p>
@@ -341,6 +345,7 @@ function FileDeliveryResult({ step }: { step: FlowRunStepView }) {
 
 /** Las vueltas que dio un paso Agente porque una Revisión le devolvió el trabajo. */
 function AuthorRounds({ step }: { step: FlowRunStepView }) {
+  const scope = useProjectScope();
   return (
     <ol className="rounds" aria-label={`Vueltas del paso ${step.key}`}>
       {step.rounds.map((round) => {
@@ -352,7 +357,7 @@ function AuthorRounds({ step }: { step: FlowRunStepView }) {
               {round.runId !== null && (
                 <>
                   {' '}
-                  <Link to={`/ejecuciones/${round.runId}`}>Ver ejecución</Link>
+                  <Link to={scope.to(`/ejecuciones/${round.runId}`)}>Ver ejecución</Link>
                 </>
               )}
               <span className="cell-sub">
@@ -468,11 +473,12 @@ export function FlowRunGraph(props: {
   steps: FlowRunStepView[];
   flowFinished: boolean;
 }) {
+  const scope = useProjectScope();
   const { steps, flowFinished } = props;
   const version = useQuery({
-    queryKey: ['flows', props.flowId, 'version', props.flowVersion],
+    queryKey: scope.key('flows', props.flowId, 'version', props.flowVersion),
     queryFn: () =>
-      apiRequest(`/api/flows/${props.flowId}/versions/${props.flowVersion}`, {
+      apiRequest(scope.api(`/flows/${props.flowId}/versions/${props.flowVersion}`), {
         schema: flowVersionContentSchema,
       }),
     staleTime: Infinity, // una versión no cambia nunca
@@ -538,6 +544,7 @@ export function FlowRunSteps(props: {
   /** La hora actual, para lo que le queda a una pregunta abierta. */
   now: number;
 }) {
+  const scope = useProjectScope();
   const { steps, flowFinished, now } = props;
   return (
     <div className="card table-card">
@@ -599,7 +606,7 @@ export function FlowRunSteps(props: {
                   {step.runId === null ? (
                     <span className="muted">—</span>
                   ) : (
-                    <Link to={`/ejecuciones/${step.runId}`}>Ver ejecución</Link>
+                    <Link to={scope.to(`/ejecuciones/${step.runId}`)}>Ver ejecución</Link>
                   )}
                 </td>
               </tr>
@@ -746,12 +753,14 @@ export function FlowRunLog(props: { events: FlowRunEventView[]; startedAt: Date 
 }
 
 function FlowRunDetail({ id }: { id: string }) {
+  const scope = useProjectScope();
   const canOperate = useCanOperate();
   const client = useQueryClient();
-  const detailKey = [...FLOW_RUNS_KEY, id];
+  const detailKey = scope.key(...FLOW_RUNS_KEY, id);
   const detail = useQuery({
     queryKey: detailKey,
-    queryFn: () => apiRequest(`/api/flow-runs/${id}`, { schema: flowRunDetailResponseSchema }),
+    queryFn: () =>
+      apiRequest(scope.api(`/flow-runs/${id}`), { schema: flowRunDetailResponseSchema }),
     // El motor avanza por sondeo: la vista también, mientras el flujo siga abierto.
     refetchInterval: (query) =>
       query.state.data && isTerminalFlowRunStatus(query.state.data.flowRun.status) ? false : 2000,
@@ -761,8 +770,11 @@ function FlowRunDetail({ id }: { id: string }) {
   const now = useNow(flowRun !== undefined && !finished);
   const cancel = useMutation({
     mutationFn: () =>
-      apiRequest(`/api/flow-runs/${id}/cancel`, { method: 'POST', schema: flowRunResponseSchema }),
-    onSuccess: () => client.invalidateQueries({ queryKey: FLOW_RUNS_KEY }),
+      apiRequest(scope.api(`/flow-runs/${id}/cancel`), {
+        method: 'POST',
+        schema: flowRunResponseSchema,
+      }),
+    onSuccess: () => client.invalidateQueries({ queryKey: scope.key(...FLOW_RUNS_KEY) }),
   });
 
   if (detail.isPending) return <Loading label="Cargando ejecución de flujo…" rows={5} />;
@@ -776,7 +788,7 @@ function FlowRunDetail({ id }: { id: string }) {
   return (
     <section className="stack">
       <p>
-        <Link to="/ejecuciones/flujos">← Ejecuciones de flujo</Link>
+        <Link to={scope.to('/ejecuciones/flujos')}>← Ejecuciones de flujo</Link>
       </p>
       <div className="run-head">
         <FlowStatusBadge status={flowRun.status} large />
@@ -860,11 +872,11 @@ function FlowRunDetail({ id }: { id: string }) {
         <pre className="instruction">{flowRun.instruction}</pre>
         <p className="muted">
           Lanzado con el agente{' '}
-          <Link className="mono" to={`/agentes/${flowRun.agentId}`}>
+          <Link className="mono" to={scope.to(`/agentes/${flowRun.agentId}`)}>
             {flowRun.agentName}
           </Link>
           , que tiene asignado el flujo{' '}
-          <Link className="mono" to={`/flujos/${flowRun.flowId}`}>
+          <Link className="mono" to={scope.to(`/flujos/${flowRun.flowId}`)}>
             {flowRun.flowName}
           </Link>
           . Corre con la versión {flowRun.flowVersion} del flujo y con las versiones de agentes y

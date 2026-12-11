@@ -5,9 +5,10 @@ import { Icon } from '../icons.js';
 import { useDashboard } from '../lib/dashboard.js';
 import { formatAgo, formatCost } from '../lib/runs.js';
 import { Empty, Loading } from '../Loading.js';
-import { useCanAdminister, useCanOperate } from '../session.js';
+import { useCanOperate, useIsSuperadmin } from '../session.js';
 import { Pill } from '../StatusBadge.js';
 import { RunsTable, useNow } from './RunsPage.js';
+import { useProjectScope } from '../project.js';
 
 function RunnerCard({ runner, now }: { runner: RunnerSummary; now: number }) {
   const state = !runner.enabled
@@ -47,8 +48,10 @@ function RunnerCard({ runner, now }: { runner: RunnerSummary; now: number }) {
 }
 
 export function DashboardPage() {
+  const scope = useProjectScope();
   const canOperate = useCanOperate();
-  const canAdminister = useCanAdminister();
+  // La pausa y los runners son de toda la fábrica: los cambia un superadmin, en lo global.
+  const isSuperadmin = useIsSuperadmin();
   const dashboard = useDashboard(3000);
   const data = dashboard.data;
   // El reloj corre siempre: también mueve el "último latido" de los runners.
@@ -94,7 +97,7 @@ export function DashboardPage() {
           </Pill>
         </h1>
         {canOperate && (
-          <Link className="button primary" to="/ejecuciones/nueva">
+          <Link className="button primary" to={scope.to('/ejecuciones/nueva')}>
             <Icon name="plus" strokeWidth={2.2} />
             Nueva ejecución
           </Link>
@@ -110,7 +113,7 @@ export function DashboardPage() {
               Las ejecuciones nuevas quedan en cola; las que están en curso terminan.
             </span>
           </span>
-          {canAdminister && <Link to="/ajustes">Ir a Ajustes</Link>}
+          {isSuperadmin && <Link to="/ajustes">Ir a Ajustes globales</Link>}
         </p>
       )}
       {!data.paused && online.length === 0 && data.queuedCount > 0 && (
@@ -205,7 +208,7 @@ export function DashboardPage() {
           <section className="stack">
             <div className="section-head">
               <h2>En curso</h2>
-              <Link to="/ejecuciones">Ver todas</Link>
+              <Link to={scope.to('/ejecuciones')}>Ver todas</Link>
             </div>
             {running === 0 ? (
               <Empty title="El molino está quieto">No hay ejecuciones en curso.</Empty>
@@ -221,7 +224,7 @@ export function DashboardPage() {
               {data.queuedCount > data.queued.length && (
                 <p className="muted">
                   y {data.queuedCount - data.queued.length} más.{' '}
-                  <Link to="/ejecuciones?status=queued">Ver todas</Link>
+                  <Link to={scope.to('/ejecuciones?status=queued')}>Ver todas</Link>
                 </p>
               )}
             </section>
@@ -237,7 +240,14 @@ export function DashboardPage() {
           </div>
           {data.runners.length === 0 ? (
             <p className="muted">
-              No hay runners. Crea uno en <Link to="/runners">Runners</Link>.
+              No hay runners.{' '}
+              {isSuperadmin ? (
+                <>
+                  Crea uno en <Link to="/runners">Runners</Link>.
+                </>
+              ) : (
+                'Los da de alta un superadmin.'
+              )}
             </p>
           ) : (
             <ul className="runner-list">

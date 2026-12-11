@@ -72,7 +72,7 @@ describe('openRunStream', () => {
   let seen: number[];
   let states: StreamState[];
   const open = (maxRetries = 3) =>
-    openRunStream('run-1', {
+    openRunStream('/api/p/proyecto-a/runs/run-1/stream', {
       onEvent: (received) => seen.push(received.seq),
       onState: (state) => states.push(state),
       createSource: (url) => {
@@ -96,7 +96,7 @@ describe('openRunStream', () => {
 
   it('entrega los eventos y cierra cuando el servidor avisa que terminó', () => {
     open();
-    expect(sources[0]?.url).toBe('/api/runs/run-1/stream');
+    expect(sources[0]?.url).toBe('/api/p/proyecto-a/runs/run-1/stream');
     sources[0]?.open();
     sources[0]?.emit(1);
     sources[0]?.emit(2);
@@ -131,10 +131,10 @@ describe('openRunStream', () => {
     expect(sources).toHaveLength(1);
 
     vi.advanceTimersByTime(1000);
-    expect(sources[1]?.url).toBe('/api/runs/run-1/stream?after=2');
+    expect(sources[1]?.url).toBe('/api/p/proyecto-a/runs/run-1/stream?after=2');
     sources[1]?.fail(true); // sigue caído
     vi.advanceTimersByTime(1000);
-    expect(sources[2]?.url).toBe('/api/runs/run-1/stream?after=2');
+    expect(sources[2]?.url).toBe('/api/p/proyecto-a/runs/run-1/stream?after=2');
 
     sources[2]?.open();
     sources[2]?.emit(3);

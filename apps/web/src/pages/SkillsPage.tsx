@@ -12,13 +12,14 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type ChangeEvent } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
-import { apiPath, apiRequest, errorMessage } from '../api.js';
+import { apiRequest, errorMessage } from '../api.js';
 import { diffLines, hasChanges } from '../lib/diff.js';
 import { fileToBase64, formatBytes, formatDate } from '../lib/files.js';
 import { useCanAdminister } from '../session.js';
 import { Tabs } from '../Tabs.js';
 import { Loading } from '../Loading.js';
 import { Message } from './Message.js';
+import { useProjectScope } from '../project.js';
 
 const SKILLS_KEY = ['skills'] as const;
 
@@ -44,23 +45,24 @@ export function SkillsPage() {
 }
 
 function SkillList() {
+  const scope = useProjectScope();
   const canEdit = useCanAdminister();
   const client = useQueryClient();
   const navigate = useNavigate();
   const picker = useRef<HTMLInputElement>(null);
   const list = useQuery({
-    queryKey: SKILLS_KEY,
-    queryFn: () => apiRequest('/api/skills', { schema: skillListResponseSchema }),
+    queryKey: scope.key(...SKILLS_KEY),
+    queryFn: () => apiRequest(scope.api('/skills'), { schema: skillListResponseSchema }),
   });
   const importZip = useMutation({
     mutationFn: (file: File) =>
-      apiRequest('/api/skills/import', {
+      apiRequest(scope.api('/skills/import'), {
         method: 'POST',
         raw: { data: file, contentType: 'application/zip' },
         schema: skillSaveResponseSchema,
       }),
     onSuccess: async (result) => {
-      await client.invalidateQueries({ queryKey: SKILLS_KEY });
+      await client.invalidateQueries({ queryKey: scope.key(...SKILLS_KEY) });
       await navigate(result.skill.id);
     },
   });
@@ -297,14 +299,15 @@ function SkillEditor(props: {
 }
 
 function NewSkill() {
+  const scope = useProjectScope();
   const canEdit = useCanAdminister();
   const client = useQueryClient();
   const navigate = useNavigate();
   const create = useMutation({
     mutationFn: (body: SaveSkillRequest) =>
-      apiRequest('/api/skills', { method: 'POST', body, schema: skillSaveResponseSchema }),
+      apiRequest(scope.api('/skills'), { method: 'POST', body, schema: skillSaveResponseSchema }),
     onSuccess: async (result) => {
-      await client.invalidateQueries({ queryKey: SKILLS_KEY });
+      await client.invalidateQueries({ queryKey: scope.key(...SKILLS_KEY) });
       await navigate(`../${result.skill.id}`);
     },
   });
@@ -333,20 +336,21 @@ function NewSkill() {
 // ---------- Detalle ----------
 
 function SkillDetail() {
+  const scope = useProjectScope();
   const { id = '' } = useParams();
   const canEdit = useCanAdminister();
   const client = useQueryClient();
   const navigate = useNavigate();
-  const key = [...SKILLS_KEY, id] as const;
+  const key = scope.key(...SKILLS_KEY, id);
   const detail = useQuery({
     queryKey: key,
-    queryFn: () => apiRequest(`/api/skills/${id}`, { schema: skillDetailResponseSchema }),
+    queryFn: () => apiRequest(scope.api(`/skills/${id}`), { schema: skillDetailResponseSchema }),
   });
-  const reload = () => client.invalidateQueries({ queryKey: SKILLS_KEY });
+  const reload = () => client.invalidateQueries({ queryKey: scope.key(...SKILLS_KEY) });
 
   const save = useMutation({
     mutationFn: (body: SaveSkillRequest) =>
-      apiRequest(`/api/skills/${id}/versions`, {
+      apiRequest(scope.api(`/skills/${id}/versions`), {
         method: 'POST',
         body,
         schema: skillSaveResponseSchema,
@@ -355,7 +359,7 @@ function SkillDetail() {
   });
   const restore = useMutation({
     mutationFn: (version: number) =>
-      apiRequest(`/api/skills/${id}/restore`, {
+      apiRequest(scope.api(`/skills/${id}/restore`), {
         method: 'POST',
         body: { version },
         schema: skillSaveResponseSchema,
@@ -363,10 +367,10 @@ function SkillDetail() {
     onSuccess: reload,
   });
   const remove = useMutation({
-    mutationFn: () => apiRequest(`/api/skills/${id}`, { method: 'DELETE' }),
+    mutationFn: () => apiRequest(scope.api(`/skills/${id}`), { method: 'DELETE' }),
     onSuccess: async () => {
       client.removeQueries({ queryKey: key });
-      await client.invalidateQueries({ queryKey: SKILLS_KEY, exact: true });
+      await client.invalidateQueries({ queryKey: scope.key(...SKILLS_KEY), exact: true });
       await navigate('..');
     },
   });
@@ -390,7 +394,7 @@ function SkillDetail() {
           <p className="muted">{skill.description}</p>
         </div>
         <div className="toolbar">
-          <a className="button" href={apiPath(`/api/skills/${id}/export`)} download>
+          <a className="button" href={scope.api(`/skills/${id}/export`)} download>
             Exportar zip
           </a>
           {canEdit && (
@@ -483,7 +487,7 @@ function SkillDetail() {
                           <td className="actions">
                             <a
                               className="button quiet"
-                              href={apiPath(`/api/skills/${id}/export?version=${version.version}`)}
+                              href={scope.api(`/skills/${id}/export?version=${version.version}`)}
                               download
                             >
                               Exportar
@@ -548,13 +552,14 @@ function SkillDetail() {
 }
 
 function VersionCompare(props: { skillId: string; versions: SkillDetailResponse['versions'] }) {
+  const scope = useProjectScope();
   const numbers = props.versions.map((version) => version.version);
   const [from, setFrom] = useState(numbers[1] ?? 1);
   const [to, setTo] = useState(numbers[0] ?? 1);
   const load = (version: number) => ({
-    queryKey: [...SKILLS_KEY, props.skillId, 'version', version] as const,
+    queryKey: scope.key(...SKILLS_KEY, props.skillId, 'version', version),
     queryFn: () =>
-      apiRequest(`/api/skills/${props.skillId}/versions/${version}`, {
+      apiRequest(scope.api(`/skills/${props.skillId}/versions/${version}`), {
         schema: skillVersionContentSchema,
       }),
     staleTime: Infinity, // una versión no cambia nunca

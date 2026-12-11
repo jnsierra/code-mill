@@ -21,6 +21,7 @@ import {
   withBasicSecret,
 } from './lib/mcp-draft.js';
 import { SECRETS_KEY } from './pages/SecretsPage.js';
+import { useProjectScope } from './project.js';
 
 /**
  * Servidores MCP remotos de la versión. Cada encabezado lleva un secreto elegido de la lista:
@@ -33,10 +34,11 @@ export function McpServersField(props: {
   servers: McpDraft[];
   onChange: (servers: McpDraft[]) => void;
 }) {
+  const scope = useProjectScope();
   const { servers, onChange } = props;
   const secrets = useQuery({
-    queryKey: SECRETS_KEY,
-    queryFn: () => apiRequest('/api/secrets', { schema: secretListResponseSchema }),
+    queryKey: scope.key(...SECRETS_KEY),
+    queryFn: () => apiRequest(scope.api('/secrets'), { schema: secretListResponseSchema }),
     enabled: props.canEdit,
   });
   const update = (index: number, patch: Partial<McpDraft>) => {
@@ -301,10 +303,11 @@ export function McpServersField(props: {
  * así que cualquier cambio en la URL o los encabezados descarta el resultado anterior.
  */
 function McpCheck(props: { draft: McpDraft; onBlock: (tool: string) => void }) {
+  const scope = useProjectScope();
   const { draft, onBlock } = props;
   const check = useMutation({
     mutationFn: () =>
-      apiRequest('/api/mcp/check', {
+      apiRequest(scope.api('/mcp/check'), {
         method: 'POST',
         body: mcpCheckRequest(draft),
         schema: mcpCheckResponseSchema,

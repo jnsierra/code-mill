@@ -19,7 +19,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router';
 import { z } from 'zod';
-import { apiPath, apiRequest, errorMessage } from '../api.js';
+import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import {
   compareFlowDefinitions,
@@ -37,6 +37,7 @@ import { DraftPreview } from './FlowPreview.js';
 import { Message } from './Message.js';
 import { SaveStatus, saveResultOf, type SaveResult } from '../SaveStatus.js';
 import { DiffBlock } from './SkillsPage.js';
+import { useProjectScope } from '../project.js';
 
 export const FLOWS_KEY = ['flows'] as const;
 
@@ -120,10 +121,11 @@ export function FlowsPage() {
 }
 
 function FlowList() {
+  const scope = useProjectScope();
   const canEdit = useCanAdminister();
   const list = useQuery({
-    queryKey: FLOWS_KEY,
-    queryFn: () => apiRequest('/api/flows', { schema: flowListResponseSchema }),
+    queryKey: scope.key(...FLOWS_KEY),
+    queryFn: () => apiRequest(scope.api('/flows'), { schema: flowListResponseSchema }),
   });
 
   return (
@@ -351,6 +353,7 @@ export interface FlowEditorProps {
  * lo dice y no se puede guardar.
  */
 export function FlowEditor(props: FlowEditorProps) {
+  const scope = useProjectScope();
   const [draft, setDraft] = useState<FlowDraft>(props.initial);
   const [jsonText, setJsonText] = useState<string | null>(null);
   const [view, setView] = useState<EditorView>(props.initialView ?? 'form');
@@ -359,8 +362,8 @@ export function FlowEditor(props: FlowEditorProps) {
   const picker = useRef<HTMLInputElement>(null);
   // La misma lista que la pantalla Agentes: el validador necesita saber cuáles existen.
   const agents = useQuery({
-    queryKey: ['agents'],
-    queryFn: () => apiRequest('/api/agents', { schema: agentListResponseSchema }),
+    queryKey: scope.key('agents'),
+    queryFn: () => apiRequest(scope.api('/agents'), { schema: agentListResponseSchema }),
   });
   // Un JSON sin la forma esperada no llega al borrador: se revisa el texto.
   const jsonPending = jsonText !== null && readJsonDraft(jsonText) === null;
@@ -557,6 +560,7 @@ export function FlowEditor(props: FlowEditorProps) {
 }
 
 function NewFlow() {
+  const scope = useProjectScope();
   const canEdit = useCanAdminister();
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -564,13 +568,13 @@ function NewFlow() {
   const [description, setDescription] = useState('');
   const create = useMutation({
     mutationFn: (definition: FlowDefinition) =>
-      apiRequest('/api/flows', {
+      apiRequest(scope.api('/flows'), {
         method: 'POST',
         body: { name, description, definition },
         schema: flowSaveResponseSchema,
       }),
     onSuccess: async (result) => {
-      await client.invalidateQueries({ queryKey: FLOWS_KEY });
+      await client.invalidateQueries({ queryKey: scope.key(...FLOWS_KEY) });
       await navigate(`../${result.flow.id}`);
     },
   });
@@ -625,21 +629,22 @@ function NewFlow() {
 // ---------- Detalle ----------
 
 function FlowDetail() {
+  const scope = useProjectScope();
   const { id = '' } = useParams();
   const canEdit = useCanAdminister();
   const client = useQueryClient();
   const detail = useQuery({
-    queryKey: [...FLOWS_KEY, id],
-    queryFn: () => apiRequest(`/api/flows/${id}`, { schema: flowDetailResponseSchema }),
+    queryKey: scope.key(...FLOWS_KEY, id),
+    queryFn: () => apiRequest(scope.api(`/flows/${id}`), { schema: flowDetailResponseSchema }),
   });
   // También la lista de agentes: muestra el flujo asignado a cada uno.
   const reload = async () => {
-    await client.invalidateQueries({ queryKey: FLOWS_KEY });
-    await client.invalidateQueries({ queryKey: ['agents'] });
+    await client.invalidateQueries({ queryKey: scope.key(...FLOWS_KEY) });
+    await client.invalidateQueries({ queryKey: scope.key('agents') });
   };
   const save = useMutation({
     mutationFn: (definition: FlowDefinition) =>
-      apiRequest(`/api/flows/${id}/versions`, {
+      apiRequest(scope.api(`/flows/${id}/versions`), {
         method: 'POST',
         body: { definition },
         schema: flowSaveResponseSchema,
@@ -648,7 +653,7 @@ function FlowDetail() {
   });
   const restore = useMutation({
     mutationFn: (version: number) =>
-      apiRequest(`/api/flows/${id}/restore`, {
+      apiRequest(scope.api(`/flows/${id}/restore`), {
         method: 'POST',
         body: { version },
         schema: flowSaveResponseSchema,
@@ -658,7 +663,7 @@ function FlowDetail() {
   // Los ajustes se vuelven a montar al recargar (llevan `key`): el resultado vive aquí.
   const update = useMutation({
     mutationFn: (body: FlowSettingsChange) =>
-      apiRequest(`/api/flows/${id}`, { method: 'PATCH', body, schema: flowResponseSchema }),
+      apiRequest(scope.api(`/flows/${id}`), { method: 'PATCH', body, schema: flowResponseSchema }),
     onSuccess: reload,
   });
 
@@ -684,7 +689,7 @@ function FlowDetail() {
           {flow.description !== '' && <p className="muted">{flow.description}</p>}
         </div>
         <div className="toolbar">
-          <a className="button" href={apiPath(`/api/flows/${id}/export`)} download>
+          <a className="button" href={scope.api(`/flows/${id}/export`)} download>
             Exportar JSON
           </a>
         </div>
@@ -759,7 +764,7 @@ function FlowDetail() {
                     <ul className="plain-list">
                       {agents.map((agent) => (
                         <li key={agent.id}>
-                          <Link to={`/agentes/${agent.id}?tab=slack`}>{agent.name}</Link>
+                          <Link to={scope.to(`/agentes/${agent.id}?tab=slack`)}>{agent.name}</Link>
                           <span className={`badge ${agent.active ? 'ok' : 'off'}`}>
                             {agent.active ? 'activo' : 'inactivo'}
                           </span>
@@ -807,7 +812,7 @@ function FlowDetail() {
                         <td className="actions">
                           <a
                             className="button quiet"
-                            href={apiPath(`/api/flows/${id}/export?version=${version.version}`)}
+                            href={scope.api(`/flows/${id}/export?version=${version.version}`)}
                             download
                           >
                             Exportar
@@ -925,13 +930,14 @@ export function FlowSettings(props: {
 }
 
 function FlowCompare(props: { flowId: string; versions: FlowDetailResponse['versions'] }) {
+  const scope = useProjectScope();
   const numbers = props.versions.map((version) => version.version);
   const [from, setFrom] = useState(numbers[1] ?? 1);
   const [to, setTo] = useState(numbers[0] ?? 1);
   const load = (version: number) => ({
-    queryKey: [...FLOWS_KEY, props.flowId, 'version', version] as const,
+    queryKey: scope.key(...FLOWS_KEY, props.flowId, 'version', version),
     queryFn: () =>
-      apiRequest(`/api/flows/${props.flowId}/versions/${version}`, {
+      apiRequest(scope.api(`/flows/${props.flowId}/versions/${version}`), {
         schema: flowVersionContentSchema,
       }),
     staleTime: Infinity, // una versión no cambia nunca

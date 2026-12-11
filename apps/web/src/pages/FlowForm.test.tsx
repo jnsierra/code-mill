@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { compareFlowDefinitions } from '../lib/flow-compare.js';
 import type { DraftOutput, DraftStep, FlowDraft } from '../lib/flow-draft.js';
 import { createPanelQueryClient } from '../session.js';
+import { InTestProject, testKey } from '../test-project.js';
 import { FlowForm } from './FlowForm.js';
 import { DraftPreview } from './FlowPreview.js';
 import { ComparisonSummary, FlowEditor } from './FlowsPage.js';
@@ -58,7 +59,7 @@ function everyStep(draft: FlowDraft) {
 
 function withClient(node: ReactNode) {
   const client = createPanelQueryClient();
-  client.setQueryData(['agents'], {
+  client.setQueryData(testKey('agents'), {
     agents: AGENTS.map((agent, index) => ({
       id: `44444444-4444-4444-8444-44444444444${index}`,
       name: agent.name,
@@ -74,7 +75,9 @@ function withClient(node: ReactNode) {
   });
   return renderToString(
     <QueryClientProvider client={client}>
-      <MemoryRouter>{node}</MemoryRouter>
+      <MemoryRouter>
+        <InTestProject>{node}</InTestProject>
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 }
@@ -411,21 +414,23 @@ describe('diseñador por formulario', () => {
     const render = (savedFlowId?: string) => {
       const client = createPanelQueryClient();
       client.setQueryData(
-        ['flows', flowId, 'preview', 'validar'],
+        testKey('flows', flowId, 'preview', 'validar'),
         prompt('DE LA VERSIÓN GUARDADA'),
       );
       client.setQueryData(
-        ['flows', 'preview', JSON.stringify(definition), 'validar'],
+        testKey('flows', 'preview', JSON.stringify(definition), 'validar'),
         prompt('DEL BORRADOR'),
       );
       return renderToString(
         <QueryClientProvider client={client}>
-          <DraftPreview
-            definition={definition}
-            selected={0}
-            onSelect={() => undefined}
-            {...(savedFlowId === undefined ? {} : { savedFlowId })}
-          />
+          <InTestProject>
+            <DraftPreview
+              definition={definition}
+              selected={0}
+              onSelect={() => undefined}
+              {...(savedFlowId === undefined ? {} : { savedFlowId })}
+            />
+          </InTestProject>
         </QueryClientProvider>,
       );
     };

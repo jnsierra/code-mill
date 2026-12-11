@@ -11,6 +11,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest, errorMessage } from '../api.js';
 import { Loading } from '../Loading.js';
+import { useProjectScope } from '../project.js';
 
 /*
  * Vista previa de lo que recibiría cada paso del borrador, con datos de ejemplo: el prompt
@@ -142,20 +143,21 @@ function PromptPreview(props: {
   stepKey: string;
   savedFlowId: string | undefined;
 }) {
+  const scope = useProjectScope();
   const { definition, stepKey, savedFlowId } = props;
   const preview = useQuery({
     queryKey:
       savedFlowId === undefined
-        ? ['flows', 'preview', JSON.stringify(definition), stepKey]
-        : ['flows', savedFlowId, 'preview', stepKey],
+        ? scope.key('flows', 'preview', JSON.stringify(definition), stepKey)
+        : scope.key('flows', savedFlowId, 'preview', stepKey),
     queryFn: () =>
       savedFlowId === undefined
-        ? apiRequest('/api/flows/preview', {
+        ? apiRequest(scope.api('/flows/preview'), {
             method: 'POST',
             body: { definition, step: stepKey },
             schema: flowStepPreviewResponseSchema,
           })
-        : apiRequest(`/api/flows/${savedFlowId}/steps/${stepKey}/preview`, {
+        : apiRequest(scope.api(`/flows/${savedFlowId}/steps/${stepKey}/preview`), {
             schema: flowStepPreviewResponseSchema,
           }),
     staleTime: 60_000,

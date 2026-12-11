@@ -8,6 +8,7 @@ import { Link } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import { Icon } from '../icons.js';
+import { useProjectScope } from '../project.js';
 
 const STATE_LABELS: Record<SlackConnection['state'], { label: string; badge: string }> = {
   not_configured: { label: 'sin tokens', badge: 'off' },
@@ -19,9 +20,11 @@ const STATE_LABELS: Record<SlackConnection['state'], { label: string; badge: str
 };
 
 function useSlackStatus(agentId: string) {
+  const scope = useProjectScope();
   return useQuery({
-    queryKey: ['agents', agentId, 'slack'],
-    queryFn: () => apiRequest(`/api/agents/${agentId}/slack`, { schema: agentSlackResponseSchema }),
+    queryKey: scope.key('agents', agentId, 'slack'),
+    queryFn: () =>
+      apiRequest(scope.api(`/agents/${agentId}/slack`), { schema: agentSlackResponseSchema }),
     refetchInterval: 4000,
   });
 }
@@ -74,6 +77,7 @@ export function SlackStatus({ agentId }: { agentId: string }) {
 
 /** Pasos para crear la app de Slack de un agente y conectarla. */
 export function SlackAssistant({ agentName }: { agentName: string }) {
+  const scope = useProjectScope();
   const manifest = JSON.stringify(buildSlackManifest(agentName), null, 2);
   return (
     <details className="card stack" open>
@@ -99,15 +103,15 @@ export function SlackAssistant({ agentName }: { agentName: string }) {
           <em>Bot User OAuth Token</em>. Empieza por <span className="mono">xoxb-</span>.
         </li>
         <li>
-          Guarda los dos tokens en <Link to="/secretos">Secretos</Link> (por ejemplo{' '}
+          Guarda los dos tokens en <Link to={scope.to('/secretos')}>Secretos</Link> (por ejemplo{' '}
           <span className="mono">{agentName}-bot</span> y{' '}
           <span className="mono">{agentName}-app</span>) y elígelos arriba, en los ajustes de este
           agente. La conexión se abre sola en unos segundos.
         </li>
         <li>
           En Slack, invita al bot al canal (<span className="mono">/invite @{agentName}</span>). En{' '}
-          <Link to="/proyectos">Proyectos</Link>, asocia ese canal a un proyecto y agrega a las
-          personas que pueden pedirle trabajo.
+          <Link to={scope.to('/ajustes?tab=canales')}>Ajustes del proyecto</Link>, asocia ese canal
+          a este proyecto y agrega a las personas que pueden pedirle trabajo.
         </li>
         <li>
           Prueba: <span className="mono">@{agentName} ¿qué hace este repo?</span> en el canal.

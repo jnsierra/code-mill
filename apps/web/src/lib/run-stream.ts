@@ -5,7 +5,7 @@ import {
   type RunEventView,
 } from '@code-mill/core';
 import { useEffect, useState } from 'react';
-import { apiPath } from '../api.js';
+import { useProjectScope } from '../project.js';
 
 /** `lost`: se cortó y no se pudo volver a conectar; hay que recargar. */
 export type StreamState = 'connecting' | 'live' | 'reconnecting' | 'ended' | 'lost';
@@ -45,14 +45,15 @@ const CLOSED = 2; // EventSource.CLOSED
 
 /**
  * Abre el flujo de eventos de una ejecución y lo mantiene hasta que termine. Devuelve cómo
- * cerrarlo.
+ * cerrarlo. `streamPath` es la ruta del flujo ya con su proyecto
+ * (`/api/p/<proyecto>/runs/<id>/stream`).
  *
  * Si la conexión se cae, `EventSource` reconecta solo y envía `Last-Event-ID`. Pero si al
  * reconectar el servidor responde con un error (por ejemplo 503 mientras se reinicia), el
  * navegador se rinde para siempre: en ese caso se abre una conexión nueva desde el último
  * evento recibido (`?after=`), unas cuantas veces.
  */
-export function openRunStream(runId: string, options: RunStreamOptions): () => void {
+export function openRunStream(streamPath: string, options: RunStreamOptions): () => void {
   const createSource =
     options.createSource ?? ((url: string) => new EventSource(url) as unknown as EventSourceLike);
   const retryMs = options.retryMs ?? 3000;
@@ -65,9 +66,7 @@ export function openRunStream(runId: string, options: RunStreamOptions): () => v
 
   const connect = () => {
     timer = null;
-    const current = createSource(
-      apiPath(`/api/runs/${runId}/stream${lastSeq > 0 ? `?after=${lastSeq}` : ''}`),
-    );
+    const current = createSource(`${streamPath}${lastSeq > 0 ? `?after=${lastSeq}` : ''}`);
     source = current;
     current.onopen = () => {
       retries = 0;
@@ -113,15 +112,18 @@ export function openRunStream(runId: string, options: RunStreamOptions): () => v
 /**
  * Eventos de una ejecución, en vivo: al abrir llega todo lo anterior y después lo nuevo.
  *
- * El componente que lo usa debe llevar `key={runId}`: así, al cambiar de ejecución, empieza vacío.
+ * El componente que lo usa debe llevar un `key` con el proyecto y la ejecución: así, al cambiar de
+ * una a otra, empieza vacío. El flujo además se reabre si cambia cualquiera de los dos.
  */
 export function useRunStream(runId: string, onStatusChange: () => void): RunStream {
+  const scope = useProjectScope();
+  const streamPath = scope.api(`/runs/${runId}/stream`);
   const [events, setEvents] = useState<RunEventView[]>([]);
   const [state, setState] = useState<StreamState>('connecting');
 
   useEffect(
     () =>
-      openRunStream(runId, {
+      openRunStream(streamPath, {
         onEvent: (event) => {
           setEvents((current) => appendEvent(current, event));
           if (event.type === 'status') onStatusChange();
@@ -133,7 +135,7 @@ export function useRunStream(runId: string, onStatusChange: () => void): RunStre
       }),
     // `onStatusChange` no entra en las dependencias: cambiarlo no debe reabrir el flujo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runId],
+    [streamPath],
   );
 
   return { events, state };
