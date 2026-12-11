@@ -451,7 +451,7 @@ describe('agentes que usan una skill', () => {
     const { db } = ctx.database;
     const [agent] = await db
       .insert(agents)
-      .values({ name: `agente-${used.name}` })
+      .values({ projectId: ctx.projectId, name: `agente-${used.name}` })
       .returning();
     const base = {
       agentId: agent?.id ?? '',

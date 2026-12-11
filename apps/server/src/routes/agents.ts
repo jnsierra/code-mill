@@ -31,6 +31,7 @@ import {
   type AgentVersionData,
 } from '../agents/service.js';
 import { HttpError } from '../http-error.js';
+import { resolveDefaultProject } from '../projects/default-project.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { idParamsSchema } from './params.js';
 
@@ -203,7 +204,12 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
 
     try {
       const result = await db.transaction(async (tx) => {
-        const [agent] = await tx.insert(agents).values({ name, description }).returning();
+        // Temporal hasta la M2: lo que se crea por la API cae en el proyecto por defecto.
+        const projectId = await resolveDefaultProject(tx);
+        const [agent] = await tx
+          .insert(agents)
+          .values({ projectId, name, description })
+          .returning();
         if (!agent) throw new Error('no se pudo crear el agente');
         await insertAgentVersion(tx, agent.id, 1, data, actor.id);
         await recordAudit(tx, {

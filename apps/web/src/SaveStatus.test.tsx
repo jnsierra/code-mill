@@ -163,6 +163,7 @@ describe('el resultado de guardar sale junto a su botón', () => {
     const now = new Date('2026-12-01T10:00:00Z');
     const flow = {
       id: '00000000-0000-4000-8000-000000000002',
+      projectId: '00000000-0000-4000-8000-000000000001',
       name: 'flujo-de-ayuda',
       description: '',
       active: true,

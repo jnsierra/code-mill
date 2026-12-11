@@ -1,8 +1,9 @@
 import type { Skill, SkillSaveResponse, User } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
+import { resolveDefaultProject } from '../projects/default-project.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import type { SkillContent } from './archive.js';
 import {
@@ -38,6 +39,7 @@ export function createSkillSaver(db: Db) {
     try {
       return await db.transaction(async (tx) => {
         let skill: Skill | undefined;
+        let projectId: string | undefined;
 
         if (options.skillId !== undefined) {
           [skill] = await tx
@@ -50,7 +52,13 @@ export function createSkillSaver(db: Db) {
         // Para resolver por nombre hace falta leer el frontmatter antes de saber si hay versión previa.
         if (skill === undefined) {
           const { name } = validateSkillContent(build(null));
-          [skill] = await tx.select().from(skills).where(eq(skills.name, name)).for('update');
+          // Temporal hasta la M2: lo que se crea por la API cae en el proyecto por defecto.
+          projectId = await resolveDefaultProject(tx);
+          [skill] = await tx
+            .select()
+            .from(skills)
+            .where(and(eq(skills.projectId, projectId), eq(skills.name, name)))
+            .for('update');
           if (skill && options.ifNameExists === 'reject') {
             throw new HttpError(409, 'conflict', `Ya existe una skill llamada "${name}"`);
           }
@@ -78,7 +86,11 @@ export function createSkillSaver(db: Db) {
         if (skill === undefined) {
           [skill] = await tx
             .insert(skills)
-            .values({ name: meta.name, description: meta.description })
+            .values({
+              projectId: projectId ?? (await resolveDefaultProject(tx)),
+              name: meta.name,
+              description: meta.description,
+            })
             .returning();
           if (!skill) throw new Error('no se pudo crear la skill');
         } else {

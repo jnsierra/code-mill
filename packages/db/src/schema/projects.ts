@@ -1,7 +1,8 @@
 import { sql } from 'drizzle-orm';
 import { boolean, index, pgTable, text, unique, uuid } from 'drizzle-orm/pg-core';
 import { createdAt, primaryId, updatedAt } from './columns.js';
-import { engineEnum } from './enums.js';
+import { users } from './admin.js';
+import { engineEnum, userRoleEnum } from './enums.js';
 
 export const projects = pgTable('projects', {
   id: primaryId(),
@@ -38,6 +39,11 @@ export const projects = pgTable('projects', {
    * en el host del runner. Nulo: la configuración de git por defecto del host.
    */
   gitAccount: text('git_account'),
+  /**
+   * Perfil de suscripción de IA del runner (`RUNNER_ENGINE_PROFILES`): solo el nombre; las
+   * credenciales viven en el host del runner. Nulo: el login global de `sbx`. Lo valida la M4.
+   */
+  engineProfile: text('engine_profile'),
   active: boolean('active').notNull().default(true),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
@@ -71,4 +77,24 @@ export const projectSlackUsers = pgTable(
     createdAt: createdAt(),
   },
   (t) => [unique('project_slack_users_project_user_unique').on(t.projectId, t.slackUserId)],
+);
+
+/** Quién ve un proyecto y con qué rol. El rol global `users.role` rige hasta la M2. */
+export const projectMembers = pgTable(
+  'project_members',
+  {
+    id: primaryId(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    role: userRoleEnum('role').notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    unique('project_members_project_user_unique').on(t.projectId, t.userId),
+    index('project_members_user_id_idx').on(t.userId),
+  ],
 );

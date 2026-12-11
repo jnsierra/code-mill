@@ -92,7 +92,14 @@ describe('API de secretos', () => {
     const secret = await create();
 
     expect(secret.hint).toBe('dddd');
-    expect(Object.keys(secret).sort()).toEqual(['createdAt', 'hint', 'id', 'name', 'updatedAt']);
+    expect(Object.keys(secret).sort()).toEqual([
+      'createdAt',
+      'hint',
+      'id',
+      'name',
+      'projectId',
+      'updatedAt',
+    ]);
     const [row] = await ctx.database.db.select().from(secrets).where(eq(secrets.id, secret.id));
     expect(row?.encryptedValue.toString('latin1')).not.toContain('AAAAbbbb');
     expect(await readSecretValue(ctx.database.db, key, secret.id)).toBe(VALUE);
@@ -145,7 +152,11 @@ describe('API de secretos', () => {
     const free = await create();
     const [agent] = await ctx.database.db
       .insert(agents)
-      .values({ name: 'agente-con-token', slackBotTokenSecretId: used.id })
+      .values({
+        projectId: ctx.projectId,
+        name: 'agente-con-token',
+        slackBotTokenSecretId: used.id,
+      })
       .returning();
 
     const list = secretListResponseSchema.parse(

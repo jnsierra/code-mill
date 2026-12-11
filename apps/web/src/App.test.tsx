@@ -15,6 +15,7 @@ function session(role: UserRole): SessionResponse {
       email: `${role}@example.com`,
       name: `Persona ${role}`,
       role,
+      isSuperadmin: role === 'admin',
       active: true,
       createdAt: new Date(),
       updatedAt: new Date(),

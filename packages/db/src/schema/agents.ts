@@ -16,25 +16,43 @@ import { secrets, users } from './admin.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
 import { engineEnum } from './enums.js';
 import { flows } from './flows.js';
+import { projects } from './projects.js';
 import { skillVersions, skills } from './skills.js';
 
 /** Lo que no se versiona de un agente: identidad, si está activo y su conexión con Slack. */
-export const agents = pgTable('agents', {
-  id: primaryId(),
-  name: text('name').notNull().unique(),
-  description: text('description').notNull().default(''),
-  active: boolean('active').notNull().default(true),
-  slackBotTokenSecretId: uuid('slack_bot_token_secret_id').references(() => secrets.id, {
-    onDelete: 'set null',
-  }),
-  slackAppTokenSecretId: uuid('slack_app_token_secret_id').references(() => secrets.id, {
-    onDelete: 'set null',
-  }),
-  /** Flujo asignado. Los flujos no se borran, se desactivan. */
-  flowId: uuid('flow_id').references(() => flows.id, { onDelete: 'restrict' }),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
+export const agents = pgTable(
+  'agents',
+  {
+    id: primaryId(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    active: boolean('active').notNull().default(true),
+    slackBotTokenSecretId: uuid('slack_bot_token_secret_id').references(() => secrets.id, {
+      onDelete: 'set null',
+    }),
+    slackAppTokenSecretId: uuid('slack_app_token_secret_id').references(() => secrets.id, {
+      onDelete: 'set null',
+    }),
+    /** Flujo asignado, del mismo proyecto. Los flujos no se borran, se desactivan. */
+    flowId: uuid('flow_id'),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('agents_project_name_unique').on(t.projectId, t.name),
+    // Destino de las claves foráneas compuestas de runs y flow_runs.
+    unique('agents_project_id_id_unique').on(t.projectId, t.id),
+    // El flujo asignado es del mismo proyecto que el agente.
+    foreignKey({
+      name: 'agents_project_flow_fk',
+      columns: [t.projectId, t.flowId],
+      foreignColumns: [flows.projectId, flows.id],
+    }).onDelete('restrict'),
+  ],
+);
 
 /** Las versiones no se modifican: cada guardado crea una fila nueva. La vigente es la mayor. */
 export const agentVersions = pgTable(

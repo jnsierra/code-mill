@@ -39,10 +39,11 @@ describe('restricciones de la base', () => {
       .insert(projects)
       .values({ name: 'p', repoUrl: 'https://example.com/p.git' })
       .returning();
-    const [agent] = await db.insert(agents).values({ name: 'a' }).returning();
-    const [skill] = await db.insert(skills).values({ name: 's' }).returning();
-    if (!project || !agent || !skill) throw new Error('no se crearon los datos base');
+    if (!project) throw new Error('no se creó el proyecto');
     projectId = project.id;
+    const [agent] = await db.insert(agents).values({ projectId, name: 'a' }).returning();
+    const [skill] = await db.insert(skills).values({ projectId, name: 's' }).returning();
+    if (!agent || !skill) throw new Error('no se crearon los datos base');
     agentId = agent.id;
     skillId = skill.id;
 
@@ -216,7 +217,10 @@ describe('restricciones de la base', () => {
     });
 
     it('la versión registrada debe ser del agente registrado', async () => {
-      const [other] = await database.db.insert(agents).values({ name: 'otro' }).returning();
+      const [other] = await database.db
+        .insert(agents)
+        .values({ projectId, name: 'otro' })
+        .returning();
       if (!other) throw new Error('no se creó el agente');
       const insert = database.db.insert(runs).values({
         agentId: other.id,
@@ -289,7 +293,10 @@ describe('restricciones de la base', () => {
     });
 
     it('la versión de skill fijada en un agente debe ser de esa skill', async () => {
-      const [other] = await database.db.insert(skills).values({ name: 'otra' }).returning();
+      const [other] = await database.db
+        .insert(skills)
+        .values({ projectId, name: 'otra' })
+        .returning();
       if (!other) throw new Error('no se creó la skill');
       const mismatched = database.db
         .insert(agentVersionSkills)
@@ -375,15 +382,18 @@ describe('restricciones de la base', () => {
     const definition = { steps: [] };
 
     it('el nombre de un flujo es único', async () => {
-      await database.db.insert(flows).values({ name: 'f-unico' });
+      await database.db.insert(flows).values({ projectId, name: 'f-unico' });
 
-      expect(await violatedConstraint(database.db.insert(flows).values({ name: 'f-unico' }))).toBe(
-        'flows_name_unique',
-      );
+      expect(
+        await violatedConstraint(database.db.insert(flows).values({ projectId, name: 'f-unico' })),
+      ).toBe('flows_project_name_unique');
     });
 
     it('una versión tiene número positivo, único dentro de su flujo, y un objeto por definición', async () => {
-      const [flow] = await database.db.insert(flows).values({ name: 'f-versiones' }).returning();
+      const [flow] = await database.db
+        .insert(flows)
+        .values({ projectId, name: 'f-versiones' })
+        .returning();
       if (!flow) throw new Error('no se creó el flujo');
       const version = (values: { version: number; definition?: unknown }) =>
         database.db.insert(flowVersions).values({
@@ -405,21 +415,26 @@ describe('restricciones de la base', () => {
     });
 
     it('no se borra un flujo que un agente tiene asignado', async () => {
-      const [flow] = await database.db.insert(flows).values({ name: 'f-asignado' }).returning();
+      const [flow] = await database.db
+        .insert(flows)
+        .values({ projectId, name: 'f-asignado' })
+        .returning();
       if (!flow) throw new Error('no se creó el flujo');
-      await database.db.insert(agents).values({ name: 'con-flujo', flowId: flow.id });
+      await database.db.insert(agents).values({ projectId, name: 'con-flujo', flowId: flow.id });
 
       expect(await violatedConstraint(database.db.delete(flows).where(eq(flows.id, flow.id)))).toBe(
-        'agents_flow_id_flows_id_fk',
+        'agents_project_flow_fk',
       );
     });
 
     it('un agente no puede apuntar a un flujo que no existe', async () => {
-      const insert = database.db
-        .insert(agents)
-        .values({ name: 'flujo-fantasma', flowId: '7f1f0a3e-8d4c-4a57-9d0e-2a4a6a3a9b10' });
+      const insert = database.db.insert(agents).values({
+        projectId,
+        name: 'flujo-fantasma',
+        flowId: '7f1f0a3e-8d4c-4a57-9d0e-2a4a6a3a9b10',
+      });
 
-      expect(await violatedConstraint(insert)).toBe('agents_flow_id_flows_id_fk');
+      expect(await violatedConstraint(insert)).toBe('agents_project_flow_fk');
     });
   });
   describe('ejecuciones de flujo', () => {
@@ -430,8 +445,14 @@ describe('restricciones de la base', () => {
 
     beforeAll(async () => {
       const definition = { steps: [] };
-      const [flow] = await database.db.insert(flows).values({ name: 'f-corre' }).returning();
-      const [other] = await database.db.insert(flows).values({ name: 'f-otro' }).returning();
+      const [flow] = await database.db
+        .insert(flows)
+        .values({ projectId, name: 'f-corre' })
+        .returning();
+      const [other] = await database.db
+        .insert(flows)
+        .values({ projectId, name: 'f-otro' })
+        .returning();
       if (!flow || !other) throw new Error('no se crearon los flujos');
       const [version] = await database.db
         .insert(flowVersions)

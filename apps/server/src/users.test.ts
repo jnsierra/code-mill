@@ -103,7 +103,7 @@ describe('listar usuarios', () => {
     const body = userListResponseSchema.parse(response.json());
     expect(body.users).toHaveLength(2);
     expect(Object.keys(response.json<{ users: object[] }>().users[0] ?? {}).sort()).toEqual(
-      ['active', 'createdAt', 'email', 'id', 'name', 'role', 'updatedAt'].sort(),
+      ['active', 'createdAt', 'email', 'id', 'isSuperadmin', 'name', 'role', 'updatedAt'].sort(),
     );
     expect(response.body).not.toMatch(/password|hash|argon2/i);
   });

@@ -1,7 +1,7 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
 import { DEFAULT_SETTINGS, engineSchema } from '@code-mill/core';
-import { count, eq } from 'drizzle-orm';
+import { and, count, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from './client.js';
 import {
@@ -52,6 +52,14 @@ const agentSeedSchema = z.strictObject({
   skills: z.array(z.string().min(1)).default([]),
 });
 
+export interface SeedOptions {
+  /**
+   * Proyecto al que entran las skills y los agentes. Sin valor: el único proyecto de los seeds o,
+   * si no hay ninguno, el único de la base. Con más de uno, hay que decirlo.
+   */
+  projectName?: string;
+}
+
 export interface SeedResult {
   /** Nombres de lo que se creó en esta pasada; lo que ya existía no se toca. */
   created: { projects: string[]; skills: string[]; agents: string[] };
@@ -67,13 +75,19 @@ export async function ensureDefaultSettings(db: Db): Promise<void> {
  * Carga los datos iniciales. Es idempotente por nombre: si ya existe un proyecto, skill o agente
  * con ese nombre, lo deja como está.
  */
-export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult> {
+export async function seedDatabase(
+  db: Db,
+  seedsDir: string,
+  options: SeedOptions = {},
+): Promise<SeedResult> {
   const result: SeedResult = { created: { projects: [], skills: [], agents: [] } };
 
   await db.transaction(async (tx) => {
+    const seedProjectNames: string[] = [];
     for (const file of await listEntries(join(seedsDir, 'projects'), 'file')) {
       if (!file.endsWith('.json')) continue;
       const seed = projectSeedSchema.parse(await readJson(join(seedsDir, 'projects', file)));
+      seedProjectNames.push(seed.name);
       const inserted = await tx
         .insert(projects)
         .values(seed)
@@ -82,14 +96,19 @@ export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult
       if (inserted.length > 0) result.created.projects.push(seed.name);
     }
 
-    for (const name of await listEntries(join(seedsDir, 'skills'), 'directory')) {
+    const skillNames = await listEntries(join(seedsDir, 'skills'), 'directory');
+    const agentNames = await listEntries(join(seedsDir, 'agents'), 'directory');
+    if (skillNames.length === 0 && agentNames.length === 0) return;
+    const projectId = await resolveSeedProject(tx, options.projectName, seedProjectNames);
+
+    for (const name of skillNames) {
       const dir = join(seedsDir, 'skills', name);
       const skillMd = await readFile(join(dir, 'SKILL.md'), 'utf8');
       const meta = parseSkillFrontmatter(skillMd, name);
       const [skill] = await tx
         .insert(skills)
-        .values({ name, description: meta.description })
-        .onConflictDoNothing({ target: skills.name })
+        .values({ projectId, name, description: meta.description })
+        .onConflictDoNothing({ target: [skills.projectId, skills.name] })
         .returning({ id: skills.id });
       if (!skill) continue;
 
@@ -109,7 +128,7 @@ export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult
       result.created.skills.push(name);
     }
 
-    for (const name of await listEntries(join(seedsDir, 'agents'), 'directory')) {
+    for (const name of agentNames) {
       const dir = join(seedsDir, 'agents', name);
       const seed = agentSeedSchema.parse(await readJson(join(dir, 'agent.json')));
       if (seed.name !== name) {
@@ -119,8 +138,8 @@ export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult
 
       const [agent] = await tx
         .insert(agents)
-        .values({ name, description: seed.description })
-        .onConflictDoNothing({ target: agents.name })
+        .values({ projectId, name, description: seed.description })
+        .onConflictDoNothing({ target: [agents.projectId, agents.name] })
         .returning({ id: agents.id });
       if (!agent) continue;
 
@@ -143,7 +162,7 @@ export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult
         const [skill] = await tx
           .select({ id: skills.id })
           .from(skills)
-          .where(eq(skills.name, skillName));
+          .where(and(eq(skills.projectId, projectId), eq(skills.name, skillName)));
         if (!skill) {
           throw new Error(`agents/${name}/agent.json: la skill "${skillName}" no existe`);
         }
@@ -162,12 +181,39 @@ export async function seedDatabase(db: Db, seedsDir: string): Promise<SeedResult
  * Carga los datos iniciales solo si no hay ningún proyecto, skill ni agente. Es lo que corre al
  * arrancar `app`: llena una base nueva y no resucita lo que un administrador borró.
  */
-export async function seedDatabaseIfEmpty(db: Db, seedsDir: string): Promise<SeedResult | null> {
+export async function seedDatabaseIfEmpty(
+  db: Db,
+  seedsDir: string,
+  options: SeedOptions = {},
+): Promise<SeedResult | null> {
   for (const table of [projects, skills, agents]) {
     const [row] = await db.select({ total: count() }).from(table);
     if ((row?.total ?? 0) > 0) return null;
   }
-  return seedDatabase(db, seedsDir);
+  return seedDatabase(db, seedsDir, options);
+}
+
+/** Proyecto destino de las skills y los agentes de los seeds. */
+async function resolveSeedProject(
+  tx: Pick<Db, 'select'>,
+  requested: string | undefined,
+  fromSeeds: string[],
+): Promise<string> {
+  let name = requested;
+  if (name === undefined && fromSeeds.length === 1) name = fromSeeds[0];
+  const rows =
+    name === undefined
+      ? await tx.select({ id: projects.id }).from(projects).limit(2)
+      : await tx.select({ id: projects.id }).from(projects).where(eq(projects.name, name));
+  const [project] = rows;
+  if (rows.length !== 1 || project === undefined) {
+    throw new Error(
+      name === undefined
+        ? 'Los seeds de skills y agentes necesitan saber a qué proyecto entran: indica el nombre (SEED_PROJECT).'
+        : `El proyecto "${name}" de los seeds no existe.`,
+    );
+  }
+  return project.id;
 }
 
 /** Lee `name` y `description` del frontmatter de un SKILL.md. */

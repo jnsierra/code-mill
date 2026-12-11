@@ -52,11 +52,23 @@ export const projectSchema = z.object({
   gitAuthorEmail: z.string().min(1),
   /** Perfil de cuenta de git del runner (solo el nombre). `null`: la config de git del host. */
   gitAccount: z.string().min(1).nullable(),
+  /** Perfil de suscripción de IA del runner (solo el nombre). `null`: el login global de `sbx`. */
+  engineProfile: z.string().min(1).nullable(),
   active: z.boolean(),
   createdAt: date,
   updatedAt: date,
 });
 export type Project = z.infer<typeof projectSchema>;
+
+/** Rol de una persona dentro de un proyecto. Los mismos valores que el rol global transitorio. */
+export const projectMemberSchema = z.object({
+  id,
+  projectId: id,
+  userId: id,
+  role: userRoleSchema,
+  createdAt: date,
+});
+export type ProjectMember = z.infer<typeof projectMemberSchema>;
 
 export const projectSlackChannelSchema = z.object({
   id,
@@ -80,6 +92,7 @@ export type ProjectSlackUser = z.infer<typeof projectSlackUserSchema>;
 
 export const skillSchema = z.object({
   id,
+  projectId: id,
   name: z.string().min(1),
   description: z.string(),
   createdAt: date,
@@ -127,6 +140,7 @@ export type SkillImprovement = z.infer<typeof skillImprovementSchema>;
 
 export const agentSchema = z.object({
   id,
+  projectId: id,
   name: z.string().min(1),
   description: z.string(),
   active: z.boolean(),
@@ -173,6 +187,7 @@ export type AgentVersionSkill = z.infer<typeof agentVersionSkillSchema>;
 
 export const flowSchema = z.object({
   id,
+  projectId: id,
   name: z.string().min(1),
   description: z.string(),
   active: z.boolean(),
@@ -406,6 +421,7 @@ export type RunArtifact = z.infer<typeof runArtifactSchema>;
 /** Un secreto tal como lo ve el panel: sin su valor. */
 export const secretSchema = z.object({
   id,
+  projectId: id,
   name: z.string().min(1),
   /** Últimos caracteres del valor, para reconocerlo. */
   hint: z.string(),
@@ -418,7 +434,10 @@ export const userSchema = z.object({
   id,
   email: z.email(),
   name: z.string(),
+  /** Transitorio: rige hasta la M2, que lo sustituye por `isSuperadmin` y los miembros. */
   role: userRoleSchema,
+  /** Crea proyectos y usuarios; ve todos los proyectos. */
+  isSuperadmin: z.boolean(),
   active: z.boolean(),
   createdAt: date,
   updatedAt: date,
@@ -437,6 +456,8 @@ export type Session = z.infer<typeof sessionSchema>;
 export const auditLogEntrySchema = z.object({
   id: z.number().int(),
   actorUserId: id.nullable(),
+  /** Proyecto al que pertenece lo que se hizo. `null`: acción global. */
+  projectId: id.nullable(),
   /** Qué se hizo, por ejemplo `agent.update`. */
   action: z.string().min(1),
   entityType: z.string().min(1),

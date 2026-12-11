@@ -12,6 +12,7 @@ import type { SlackControl } from '../app.js';
 import { recordAudit } from '../audit.js';
 import { requireAuth } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
+import { resolveDefaultProject } from '../projects/default-project.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { encryptSecret, secretHint } from '../secrets/crypto.js';
 import { versionSecretUsage } from '../agents/service.js';
@@ -22,6 +23,7 @@ const { agents, secrets } = schema;
 /** Columnas que pueden salir del servidor. `encrypted_value` nunca está aquí. */
 const publicSecretColumns = {
   id: secrets.id,
+  projectId: secrets.projectId,
   name: secrets.name,
   hint: secrets.hint,
   createdAt: secrets.createdAt,
@@ -77,6 +79,8 @@ export function registerSecretRoutes(
           .insert(secrets)
           .values({
             id,
+            // Temporal hasta la M2: lo que se crea por la API cae en el proyecto por defecto.
+            projectId: await resolveDefaultProject(tx),
             name: body.name,
             encryptedValue: encryptSecret(masterKey, id, body.value),
             hint: secretHint(body.value),

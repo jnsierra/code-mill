@@ -13,6 +13,7 @@ import { schema, type Db } from '@code-mill/db';
 import { and, desc, eq } from 'drizzle-orm';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
+import { resolveDefaultProject } from '../projects/default-project.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import type { DbOrTx } from '../skills/service.js';
 
@@ -117,7 +118,11 @@ export async function saveFlow(
 
       if (flow === undefined) {
         if (options.create === undefined) throw new Error('saveFlow: falta el flujo o sus datos');
-        [flow] = await tx.insert(flows).values(options.create).returning();
+        // Temporal hasta la M2: lo que se crea por la API cae en el proyecto por defecto.
+        [flow] = await tx
+          .insert(flows)
+          .values({ ...options.create, projectId: await resolveDefaultProject(tx) })
+          .returning();
         if (!flow) throw new Error('no se pudo crear el flujo');
       }
 

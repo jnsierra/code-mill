@@ -1,0 +1,34 @@
+# Multi-proyecto
+
+Cada proyecto (`projects`, un repo) pasa a ser un espacio independiente: agentes, skills, flujos, secretos, ejecuciones, Slack, auditoría y la suscripción de IA (Claude y Codex). En el panel, un selector de proyectos arriba muestra solo los asignados a la persona.
+
+Plan completo y razones: `/Users/jesussierra/.claude/plans/ayudame-con-lo-siguiente-silly-orbit.md`.
+
+## Decisiones tomadas (11 dic 2026)
+
+1. **Proyecto = el `projects` actual** (un repo). No hay un nivel "workspace".
+2. **Membresía con rol por proyecto** (`project_members`: lector, operador, admin) y un rol global `superadmin` que crea proyectos y usuarios.
+3. **Suscripción de IA por perfiles en el host del runner**, elegidos por proyecto (patrón `git_account`): el proyecto guarda solo el nombre del perfil; la credencial vive en un archivo del host y se registra con `sbx secret set … --sandbox` en cada ejecución. Nada de credenciales en la base.
+4. **Migración**: todo lo existente pasa a un proyecto elegido; los demás nacen vacíos.
+5. **Sin confirmar todavía** (confirmar al entrar en la fase que lo toca): runners y ajustes de concurrencia/pausa siguen globales; la API acotada va bajo `/api/p/:projectId/...` y el panel bajo `/p/:projectId/...`.
+
+## Reglas que valen en todas las fases
+
+- Una sola fase por sesión. Al terminar: criterio de terminado, "Notas de cierre" y el estado en la tabla de abajo.
+- Cada fase deja `pnpm lint`, `pnpm typecheck` y `pnpm test` en verde y el sistema funcionando con un solo proyecto.
+- **No tocar el login global de `sbx`** (secretos `anthropic` y `openai` con OAuth). Ver M0.
+- Si una fase choca con una regla de `CLAUDE.md`, no la relajes en silencio: dilo y propón cómo queda.
+
+## Fases
+
+| Fase | Archivo | Entrega | Requiere | Estado |
+|---|---|---|---|---|
+| M0 | [M0-viabilidad.md](M0-viabilidad.md) | Spike: qué credencial sirve por motor y por proyecto con `sbx` | — | **Terminada** (11 dic) |
+| M1 | [M1-modelo-datos.md](M1-modelo-datos.md) | Esquema, migración con backfill y esquemas Zod | — | **Terminada** (11 dic); 0018 aplicada a la base real, `agente-fabric` con la opción 1 |
+| M2 | [M2-acceso-api.md](M2-acceso-api.md) | Control de acceso por proyecto y API bajo `/api/p/:projectId` | M1 | Pendiente |
+| M3 | [M3-servicios-slack.md](M3-servicios-slack.md) | Ejecuciones, flujos y Slack con alcance de proyecto | M2 | Pendiente |
+| M4 | [M4-perfiles-ia.md](M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | M0, M1 | Pendiente |
+| M5 | [M5-panel.md](M5-panel.md) | Selector de proyecto y vistas por proyecto | M2, M3 | Pendiente |
+| M6 | [M6-miembros-cierre.md](M6-miembros-cierre.md) | Miembros, clonado entre proyectos, prueba manual y documentación | M3, M4, M5 | Pendiente |
+
+Orden: M0 y M1 pueden ir en paralelo; M4 puede correr junto a M2 y M3.

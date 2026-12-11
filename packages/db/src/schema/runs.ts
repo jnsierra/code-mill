@@ -95,6 +95,12 @@ export const runs = pgTable(
       columns: [t.agentId, t.agentVersionId],
       foreignColumns: [agentVersions.agentId, agentVersions.id],
     }).onDelete('restrict'),
+    // El agente de una ejecución es del proyecto de la ejecución (con `agent_id` nulo no aplica).
+    foreignKey({
+      name: 'runs_project_agent_fk',
+      columns: [t.projectId, t.agentId],
+      foreignColumns: [agents.projectId, agents.id],
+    }).onDelete('restrict'),
     // Regla 3: una sola ejecución activa por hilo de Slack y por agente.
     uniqueIndex('runs_one_active_per_slack_thread_agent')
       .on(t.slackChannelId, t.slackThreadTs, t.agentId)

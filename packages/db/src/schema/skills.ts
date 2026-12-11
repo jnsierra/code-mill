@@ -2,14 +2,26 @@ import { sql } from 'drizzle-orm';
 import { check, integer, pgTable, text, unique, uuid } from 'drizzle-orm/pg-core';
 import { users } from './admin.js';
 import { bytea, createdAt, primaryId, updatedAt } from './columns.js';
+import { projects } from './projects.js';
 
-export const skills = pgTable('skills', {
-  id: primaryId(),
-  name: text('name').notNull().unique(),
-  description: text('description').notNull().default(''),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
+export const skills = pgTable(
+  'skills',
+  {
+    id: primaryId(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('skills_project_name_unique').on(t.projectId, t.name),
+    // Destino de claves foráneas compuestas que atan algo a la skill de su mismo proyecto.
+    unique('skills_project_id_id_unique').on(t.projectId, t.id),
+  ],
+);
 
 /** Las versiones no se modifican: cada guardado crea una fila nueva. La vigente es la mayor. */
 export const skillVersions = pgTable(

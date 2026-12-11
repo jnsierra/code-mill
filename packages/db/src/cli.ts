@@ -24,7 +24,12 @@ try {
   console.log('Migraciones al día.');
   if (command === 'seed') {
     await ensureDefaultSettings(database.db);
-    const { created } = await seedDatabase(database.db, seedsDir);
+    const projectName = process.env.SEED_PROJECT?.trim()
+      ? process.env.SEED_PROJECT.trim()
+      : undefined;
+    const { created } = await seedDatabase(database.db, seedsDir, {
+      ...(projectName === undefined ? {} : { projectName }),
+    });
     console.log(`Proyectos creados: ${created.projects.join(', ') || 'ninguno'}`);
     console.log(`Skills creadas: ${created.skills.join(', ') || 'ninguna'}`);
     console.log(`Agentes creados: ${created.agents.join(', ') || 'ninguno'}`);

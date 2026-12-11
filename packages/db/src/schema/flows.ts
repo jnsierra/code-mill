@@ -3,16 +3,28 @@ import { sql } from 'drizzle-orm';
 import { boolean, check, integer, jsonb, pgTable, text, unique, uuid } from 'drizzle-orm/pg-core';
 import { users } from './admin.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
+import { projects } from './projects.js';
 
 /** Lo que no se versiona de un flujo: nombre, descripción y si está activo. */
-export const flows = pgTable('flows', {
-  id: primaryId(),
-  name: text('name').notNull().unique(),
-  description: text('description').notNull().default(''),
-  active: boolean('active').notNull().default(true),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
+export const flows = pgTable(
+  'flows',
+  {
+    id: primaryId(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    name: text('name').notNull(),
+    description: text('description').notNull().default(''),
+    active: boolean('active').notNull().default(true),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    unique('flows_project_name_unique').on(t.projectId, t.name),
+    // Destino de claves foráneas compuestas de agents y flow_runs.
+    unique('flows_project_id_id_unique').on(t.projectId, t.id),
+  ],
+);
 
 /** Las versiones no se modifican: cada guardado crea una fila nueva. La vigente es la mayor. */
 export const flowVersions = pgTable(

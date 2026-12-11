@@ -13,6 +13,7 @@ export const publicUserColumns = {
   email: users.email,
   name: users.name,
   role: users.role,
+  isSuperadmin: users.isSuperadmin,
   active: users.active,
   createdAt: users.createdAt,
   updatedAt: users.updatedAt,

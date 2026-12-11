@@ -7,11 +7,13 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
 import { bytea, createdAt, primaryId, updatedAt } from './columns.js';
 import { userRoleEnum } from './enums.js';
+import { projects } from './projects.js';
 
 export const users = pgTable(
   'users',
@@ -20,7 +22,10 @@ export const users = pgTable(
     email: text('email').notNull(),
     name: text('name').notNull().default(''),
     passwordHash: text('password_hash').notNull(),
+    /** Transitorio: rige hasta la M2, que lo sustituye por `isSuperadmin` y `project_members`. */
     role: userRoleEnum('role').notNull(),
+    /** Crea proyectos y usuarios; ve todos los proyectos. */
+    isSuperadmin: boolean('is_superadmin').notNull().default(false),
     active: boolean('active').notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -48,16 +53,23 @@ export const sessions = pgTable(
   ],
 );
 
-export const secrets = pgTable('secrets', {
-  id: primaryId(),
-  name: text('name').notNull().unique(),
-  /** Valor cifrado con AES-256-GCM; el formato está en `apps/server/src/secrets/crypto.ts`. */
-  encryptedValue: bytea('encrypted_value').notNull(),
-  /** Últimos caracteres del valor en claro, para reconocerlo en el panel. */
-  hint: text('hint').notNull().default(''),
-  createdAt: createdAt(),
-  updatedAt: updatedAt(),
-});
+export const secrets = pgTable(
+  'secrets',
+  {
+    id: primaryId(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    name: text('name').notNull(),
+    /** Valor cifrado con AES-256-GCM; el formato está en `apps/server/src/secrets/crypto.ts`. */
+    encryptedValue: bytea('encrypted_value').notNull(),
+    /** Últimos caracteres del valor en claro, para reconocerlo en el panel. */
+    hint: text('hint').notNull().default(''),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [unique('secrets_project_name_unique').on(t.projectId, t.name)],
+);
 
 export const auditLog = pgTable(
   'audit_log',
@@ -65,6 +77,8 @@ export const auditLog = pgTable(
     id: bigint('id', { mode: 'number' }).primaryKey().generatedAlwaysAsIdentity(),
     /** Queda en `null` si el usuario se borra; el registro se conserva. */
     actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    /** Proyecto al que pertenece lo que se hizo. `null`: acción global (usuarios, ajustes). */
+    projectId: uuid('project_id').references(() => projects.id, { onDelete: 'set null' }),
     action: text('action').notNull(),
     entityType: text('entity_type').notNull(),
     entityId: text('entity_id'),
@@ -74,6 +88,7 @@ export const auditLog = pgTable(
   (t) => [
     index('audit_log_created_at_idx').on(t.createdAt),
     index('audit_log_entity_idx').on(t.entityType, t.entityId),
+    index('audit_log_project_id_idx').on(t.projectId),
   ],
 );
 

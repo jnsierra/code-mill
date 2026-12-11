@@ -25,6 +25,11 @@ export interface LoggedIn {
 export interface TestContext {
   app: FastifyInstance;
   database: TestDatabase;
+  /**
+   * Proyecto por defecto, creado en cada base de pruebas: lo que la API crea sin que la ruta
+   * nombre un proyecto (hasta la M2) cae aquí. Es el que `resolveDefaultProject` elige mientras no se cree otro.
+   */
+  projectId: string;
   createUser(role: UserRole, overrides?: { email?: string; active?: boolean }): Promise<User>;
   login(email: string, password?: string): Promise<LoggedIn>;
   /** Crea un usuario con ese rol e inicia su sesión. */
@@ -41,6 +46,11 @@ export async function createTestContext(
   options: Partial<Omit<AppOptions, 'db'>> = {},
 ): Promise<TestContext> {
   const database = await createTestDatabase();
+  const [defaultProject] = await database.db
+    .insert(schema.projects)
+    .values({ name: 'proyecto-de-pruebas', repoUrl: 'https://example.com/pruebas.git' })
+    .returning({ id: schema.projects.id });
+  if (!defaultProject) throw new Error('no se creó el proyecto de pruebas');
   const artifactsDir = await mkdtemp(join(tmpdir(), 'code-mill-artifacts-'));
   const app = await buildApp({
     db: database.db,
@@ -55,6 +65,7 @@ export async function createTestContext(
   const context: TestContext = {
     app,
     database,
+    projectId: defaultProject.id,
     async createUser(role, overrides = {}) {
       counter += 1;
       sharedHash ??= hashPassword(TEST_PASSWORD);

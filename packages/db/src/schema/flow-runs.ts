@@ -97,6 +97,14 @@ export const flowRuns = pgTable(
       columns: [t.flowId, t.flowVersionId],
       foreignColumns: [flowVersions.flowId, flowVersions.id],
     }).onDelete('restrict'),
+    // El flujo es del proyecto de la corrida. Del agente de cara no hay clave compuesta: una
+    // corrida anterior a multi-proyecto pudo tener uno de otro proyecto y su historia no se
+    // reescribe. Que una corrida nueva use un agente de cara de su proyecto lo valida el servicio.
+    foreignKey({
+      name: 'flow_runs_project_flow_fk',
+      columns: [t.projectId, t.flowId],
+      foreignColumns: [flows.projectId, flows.id],
+    }).onDelete('restrict'),
     check(
       'flow_runs_branch_prefix',
       sql`${t.branchName} like ${sql.raw(`'${WORK_BRANCH_PREFIX}_%'`)}`,

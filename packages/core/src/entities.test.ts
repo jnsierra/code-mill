@@ -52,6 +52,7 @@ describe('esquemas de entidades', () => {
       email: 'admin@example.com',
       name: 'Admin',
       role: 'admin',
+      isSuperadmin: true,
       active: true,
       createdAt: now,
       updatedAt: now,
@@ -59,6 +60,7 @@ describe('esquemas de entidades', () => {
     });
     const secret = secretSchema.parse({
       id: run.id,
+      projectId: run.id,
       name: 'slack-bot-token',
       hint: '…abcd',
       createdAt: now,

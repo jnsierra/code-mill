@@ -15,6 +15,7 @@ type AllTrue<T extends true[]> = T;
 export type CoreSync = AllTrue<
   [
     Same<Row<typeof schema.projects>, core.Project>,
+    Same<Row<typeof schema.projectMembers>, core.ProjectMember>,
     Same<Row<typeof schema.projectSlackChannels>, core.ProjectSlackChannel>,
     Same<Row<typeof schema.projectSlackUsers>, core.ProjectSlackUser>,
     Same<Row<typeof schema.skills>, core.Skill>,

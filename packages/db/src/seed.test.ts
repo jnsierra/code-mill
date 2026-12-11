@@ -217,10 +217,10 @@ describe('datos iniciales del repo', () => {
   });
 
   it('al arrancar no recrea lo que un administrador borró', async () => {
-    await database.db.delete(projects);
+    await database.db.delete(agents);
 
     expect(await seedDatabaseIfEmpty(database.db, REPO_SEEDS)).toBeNull();
-    expect(await database.db.select().from(projects)).toHaveLength(0);
+    expect(await database.db.select().from(agents)).toHaveLength(0);
   });
 
   it('los ajustes por defecto se crean una vez y no pisan cambios', async () => {
@@ -303,6 +303,11 @@ describe('carga de una carpeta de datos iniciales', () => {
   beforeAll(async () => {
     database = await createTestDatabase();
     dir = await mkdtemp(join(tmpdir(), 'code-mill-seeds-'));
+    await mkdir(join(dir, 'projects'), { recursive: true });
+    await writeFile(
+      join(dir, 'projects/base.json'),
+      '{"name":"base","repoUrl":"https://x/base.git"}',
+    );
     await mkdir(join(dir, 'skills/con-archivos/scripts'), { recursive: true });
     await writeFile(
       join(dir, 'skills/con-archivos/SKILL.md'),
@@ -328,7 +333,6 @@ describe('carga de una carpeta de datos iniciales', () => {
 
   it('si un agente pide una skill que no existe, no se guarda nada de esa carga', async () => {
     await mkdir(join(dir, 'agents/roto'), { recursive: true });
-    await mkdir(join(dir, 'projects'), { recursive: true });
     await writeFile(
       join(dir, 'projects/nuevo.json'),
       '{"name":"nuevo","repoUrl":"https://x/y.git"}',
@@ -346,9 +350,31 @@ describe('carga de una carpeta de datos iniciales', () => {
       }),
     );
 
-    await expect(seedDatabase(database.db, dir)).rejects.toThrow(/no-existe/);
+    await expect(seedDatabase(database.db, dir, { projectName: 'nuevo' })).rejects.toThrow(
+      /no-existe/,
+    );
     expect(await database.db.select().from(agents)).toHaveLength(0);
-    expect(await database.db.select().from(projects)).toHaveLength(0);
+    expect(await database.db.select().from(projects)).toHaveLength(1);
+  });
+
+  it('con varios proyectos hay que decir a cuál entran las skills y los agentes', async () => {
+    await database.db.insert(projects).values({ name: 'otro', repoUrl: 'https://x/otro.git' });
+
+    await expect(seedDatabase(database.db, dir)).rejects.toThrow(/SEED_PROJECT/);
+    await expect(seedDatabase(database.db, dir, { projectName: 'no-hay' })).rejects.toThrow(
+      /no existe/,
+    );
+  });
+
+  it('las skills y los agentes entran al proyecto indicado, y no chocan con el mismo nombre de otro', async () => {
+    await rm(join(dir, 'agents'), { recursive: true, force: true });
+    const [otro] = await database.db.select().from(projects).where(eq(projects.name, 'otro'));
+    if (!otro) throw new Error('falta el proyecto');
+    await seedDatabase(database.db, dir, { projectName: 'otro' });
+    const [skill] = await database.db.select().from(skills).where(eq(skills.projectId, otro.id));
+    expect(skill?.name).toBe('con-archivos');
+    // La skill ya existía en `base`: el mismo nombre en otro proyecto no es un conflicto.
+    expect(await database.db.select().from(skills)).toHaveLength(2);
   });
 });
 

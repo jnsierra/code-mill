@@ -57,7 +57,11 @@ const app = await buildApp({
 });
 
 // La base queda lista antes de aceptar tráfico. Si esto falla, el proceso termina con error.
-await runMigrations(database);
+await runMigrations(database, {
+  onNotice: (message) => {
+    app.log.info(message);
+  },
+});
 app.log.info('migraciones al día');
 await assertMasterKeyMatches(database.db, config.secretsKey);
 await ensureDefaultSettings(database.db);
