@@ -51,5 +51,8 @@ Código de M0 a M6 completo en la rama local `multi-proyecto` (sin push). `pnpm 
 
 **Hallazgos del recorrido**
 - El panel no tiene «restablecer contraseña» (ya era así); la de `lector@codemill.local` se cambió con la función de hash de la aplicación.
-- Un lector ve el formulario de edición de un agente (la API lo rechaza con 403 al guardar): mejora de presentación pendiente, mostrarlo deshabilitado.
+- El formulario de un agente que ve un lector **ya está deshabilitado** (`fieldset disabled` y sin botón Guardar); una primera lectura de las capturas lo tomó por editable y era un error.
 
+**Resuelto al cerrar (11 dic, tarde):** restablecer contraseña (superadmin, con cierre de sesiones y auditoría); un perfil sin credencial del motor ahora **falla** antes de crear el sandbox (cambia la decisión de la M0); el detector de rechazo de credencial reconoce el texto real de Claude Code, y `pnpm test:sbx` pasa 19 pruebas (2 omitidas, piden credenciales reales) sin dejar sandboxes ni secretos. Las otras dos decisiones abiertas (Ajustes del proyecto en solo lectura para lector y operador, y el agente de otro proyecto que sigue atendiendo lo ya vivo) se mantienen por defecto.
+
+**Sigue pendiente con el usuario:** agente de cara de `desarrollo-jira` con su propia app de Slack; las dos pruebas de `sbx` con credenciales reales (dos perfiles, `claude setup-token`, API key de OpenAI, refresco de `command`); la prueba manual de la M6 con Slack real; y usar una vez las skills `crear-flujo` y `revisar-corrida`.

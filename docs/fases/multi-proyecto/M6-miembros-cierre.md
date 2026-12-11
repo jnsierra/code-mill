@@ -104,11 +104,13 @@ Hecho el 11 dic: 1 (volcado `pre-0019-2026-12-11-1500.sql`), 2 (0019 y `app` rec
    - el recorrido con `RUNNER_DRIVER=fake` si se quiere antes de gastar tokens.
 7. **Limpieza**: sin sandboxes `cm-` (`sbx ls`), sin secretos de sandbox (`sbx secret ls`), sin procesos ni carpetas de prueba, y consultas SQL sin filas huérfanas (agentes, skills, flujos y secretos sin `project_id`; miembros de proyectos que no existen).
 8. **Usar una vez las skills locales** `crear-flujo` y `revisar-corrida` contra el servidor nuevo (`cm-api.sh login`, `cm-api.sh proyecto <nombre>`).
-9. **Decisiones abiertas**: «Ajustes del proyecto» visible para lector y operador (M5, desvío 1); login global cuando el perfil no trae el motor, sobre todo para los agentes de sistema (M4, desvío 2); que el agente de otro proyecto siga atendiendo lo que ya tenía vivo en un hilo (M3, desvío 3).
+9. **Decisiones** (11 dic 2026, al cerrar): «Ajustes del proyecto» visible para lector y operador en solo lectura (M5, desvío 1): **se mantiene**; login global cuando el perfil no trae el motor (M4, desvío 2): **cambiada, ahora falla** antes de crear el sandbox; que el agente de otro proyecto siga atendiendo lo que ya tenía vivo en un hilo (M3, desvío 3): **se mantiene**. Las dos que se mantienen son un valor por defecto, fáciles de cambiar si no te convencen.
 
 ## Pendientes para después
 
 No se hacen en esta fase. Cada uno, con su razón.
+
+- [x] **Restablecer la contraseña de un usuario existente.** Resuelto: `PUT /api/users/:id/password` (superadmin, `resetPasswordRequestSchema`) cierra todas sus sesiones (salvo la actual si es el propio superadmin) y audita `user.reset_password` sin la contraseña; botón «Restablecer contraseña» en Usuarios.
 
 - **Runners por proyecto.** Hoy son globales: un runner toma ejecuciones de cualquier proyecto cuyo perfil de IA y cuenta de git tenga. Fuera de alcance, decidido.
 - **Perfiles de IA (y cuentas de git) administrados desde el panel.** Viven en archivos del host; el plano de control ni siquiera sabe qué perfiles tiene cada runner, así que Runners no los muestra. Fuera de alcance, decidido.
