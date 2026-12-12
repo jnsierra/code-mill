@@ -54,6 +54,7 @@ describe('datos iniciales del repo', () => {
       projects: ['ejemplo'],
       skills: [
         'analizar-corrida',
+        'analizar-sonar',
         'explorar-repo',
         'figma-desarrollo',
         'mejorar-skill',
@@ -134,7 +135,7 @@ describe('datos iniciales del repo', () => {
         .innerJoin(agentVersionSkills, eq(agentVersionSkills.agentVersionId, agentVersions.id))
         .innerJoin(skills, eq(skills.id, agentVersionSkills.skillId))
         .where(and(eq(agents.name, name), eq(agentVersions.version, 1)));
-      expect(assigned).toEqual([{ skill: 'preparar-node' }]);
+      expect(assigned.map((row) => row.skill).sort()).toEqual(['analizar-sonar', 'preparar-node']);
     }
 
     const files = await db
@@ -159,9 +160,17 @@ describe('datos iniciales del repo', () => {
         .where(and(eq(agents.name, name), eq(agentVersions.version, 1)));
       return assigned.map((row) => row.skill).sort();
     };
-    expect(await skillsOf('padre-orquestador-api')).toEqual(['preparar-java']);
-    expect(await skillsOf('dev-directo')).toEqual(['preparar-java', 'preparar-node']);
-    expect(await skillsOf('revisor-codex')).toEqual(['preparar-java', 'preparar-node']);
+    expect(await skillsOf('padre-orquestador-api')).toEqual(['analizar-sonar', 'preparar-java']);
+    expect(await skillsOf('dev-directo')).toEqual([
+      'analizar-sonar',
+      'preparar-java',
+      'preparar-node',
+    ]);
+    expect(await skillsOf('revisor-codex')).toEqual([
+      'analizar-sonar',
+      'preparar-java',
+      'preparar-node',
+    ]);
 
     const [reviewer] = await db
       .select({ engine: agentVersions.engine })

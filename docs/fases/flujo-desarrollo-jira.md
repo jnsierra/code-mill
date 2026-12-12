@@ -276,6 +276,61 @@ Al relanzar DA-62 nace un branch nuevo desde `feature/mvp-v1`; no continúa `cod
 - **hnba-digitalapp.** Su `DESIGN_SYSTEM.md` (línea 3), `/web-orquestador` y los agentes `web-*` siguen diciendo que manda el design system, y `/web-orquestador` no tiene el paso "Referencia de Figma" que sí tiene el de móvil. Hoy lo corrige el rol del padre; conviene alinearlo en el proyecto.
 - Contraparte y hora de los movimientos: piden cambio de contrato, otro caso.
 
+### SonarQube en el flujo (12 dic 2026) — preparado en el repo, sin guardar en el panel
+
+Pedido del usuario: que lo que el flujo programa pase por el SonarQube de hnba (POC; su guía está en `infra/sonarqube-poc/README.md` y `ANALISIS-LOCAL.md` de ese repo). **Nada de esto está vivo todavía**: falta la prueba de viabilidad, que depende de tres cosas del usuario (abajo).
+
+**Decisiones del usuario (11 dic 2026)**
+
+- Analizan quien programa (y corrige antes de terminar) y `revisor-codex` (lo que falle es una observación).
+- Proyectos de SonarQube propios de code-mill, uno por sistema; no los `agente-claude*`, que se usan a mano.
+- Todo se configura desde el panel, por agente y sin código nuevo. Ni la URL, ni una key, ni el token se escriben en skills, roles, seeds o documentos de code-mill.
+
+**Cómo queda**
+
+| Pieza | Cambio | Dónde |
+|---|---|---|
+| Skill `analizar-sonar` (nueva) | Scripts `analizar-maven.sh` (JaCoCo por línea de comandos, plugin de Maven), `analizar-js.sh` (scanner de npm `@sonar/scan`, sin Docker) y `resultado.sh` (comprueba que el último análisis sea del commit actual y separa lo del cambio de lo ajeno: issues de código nuevo, cobertura y duplicación por archivo). Reglas de la guía de hnba: nunca `sonar.branch.name`, `-X` ni `-Dsonar.token`; fuentes nunca la raíz de la app; no callar issues; corregir solo lo propio | `seeds/skills/analizar-sonar/` |
+| `padre-orquestador-api`, `-web`, `-movil`, `dev-directo` | Sección "SonarQube": analizar al final y con todo en commit, corregir lo propio (hasta tres vueltas) y dejar `sonar` y `sonar_detalle` | `seeds/agents/*/ROLE.md` |
+| `revisor-codex` | Analiza el sistema del plan; issue en archivo del autor o gate que falla por su cambio = observación; lo ajeno y "no se pudo" van en su respuesta final (`SonarQube: …`), no al autor | `seeds/agents/revisor-codex/ROLE.md` |
+| `traza-jira` (parte D), `dev-jira-cierre` | `estado` es `completo` solo si `sonar` es `aprobado` o `no-aplica`; lo demás va a `pendientes` | `seeds/skills/traza-jira/`, `flujo-desarrollo-jira/agentes/dev-jira-cierre.md` |
+| Flujo, versión 5 | Los seis autores dejan `sonar` (`aprobado`, `con-hallazgos`, `no-se-pudo`, `no-aplica`) y `sonar_detalle`; las seis Revisiones y `cierre` los reciben. Validado con `validar-flujo.ts`: 35 pasos, sin problemas | [flujo-desarrollo-jira/flujo-v5-borrador.json](flujo-desarrollo-jira/flujo-v5-borrador.json) (al guardarlo, se exporta a `flujo.json` y el borrador se borra) |
+
+Configuración que llevan los cinco agentes que analizan (en el panel; no va en `seeds/` porque cita un secreto por id):
+
+- Skill `analizar-sonar`.
+- API externa `sonar`: host de SonarQube, encabezado `Authorization`, secreto `sonar-token`, variable `SONAR_TOKEN`, skill `analizar-sonar`. El token no entra al sandbox (regla 5): el scanner envía el marcador como `Bearer` y el proxy lo sustituye.
+- Parámetros `sonar_url`, `sonar_proyecto_backend`, `sonar_proyecto_web`, `sonar_proyecto_movil`.
+
+Un agente sin `sonar_url` deja `sonar: no-aplica` y el flujo sigue como antes: así el mismo flujo sirve a un proyecto sin SonarQube.
+
+**Un gate en rojo solo por código ajeno no hace parcial la entrega.** "Código nuevo" son los últimos 30 días de todo el proyecto, así que el gate puede fallar por cambios de otros. `sonar` mide el cambio, no el proyecto: es `aprobado` si no queda nada por corregir en los archivos del cambio, y lo ajeno va en `sonar_detalle` y en el comentario de Jira. Es la regla de hnba ("corrige solo lo tuyo; lo demás se reporta"); si se quiere más estricto, se cambia en la skill y en `dev-jira-cierre`.
+
+**Falta del usuario, antes de la viabilidad**
+
+1. En hnba, `infra/sonarqube-poc/config/terraform.tfvars`: tres proyectos para code-mill en `analyzers` y en `agent_projects`, con `plan` y `apply` de `config/`.
+2. En el panel, proyecto hnba: secreto `sonar-token` (el de `agent-analysis`) y el host de SonarQube en la lista de red.
+3. Un runner con `sbx` en marcha.
+
+**Viabilidad pendiente (decide si esto sigue así)**. Una ejecución suelta de un agente de prueba con la API y los parámetros, sobre hnba:
+
+1. `sbx` acepta una IP como host de un secreto y de la red (SonarQube no tiene dominio), y su certificado vale en el sandbox.
+2. `resultado.sh` responde (el marcador se sustituye en `Authorization: Bearer`).
+3. `analizar-maven.sh` autentica con `SONAR_TOKEN` y analiza `services/`. Si el plugin enviara autenticación básica, el marcador iría en base64 y no se sustituiría.
+4. `analizar-js.sh` analiza `apps/web` sin Docker; hosts que el proxy rechace; si necesita el JDK de `preparar-java` (hoy web y móvil no la llevan).
+5. Tiempo, memoria y que el repo quede limpio. En particular, si `revisor-codex` cabe en sus 40 minutos con cobertura, análisis y comparación con el Figma.
+6. Qué refs remotos hay en el clon del sandbox (el `origin/<base>` que pide `resultado.sh`; en hnba el branch por defecto del remoto no es el base del proyecto) y si el servidor devuelve el commit del análisis (`project_analyses/search`, campo `revision`).
+
+Si falla 1, 2 o 3 se replantea con el usuario: no se mete el token en el sandbox. Probado hasta ahora solo sin SonarQube: `resultado.sh` con un `curl` de mentira y un repo temporal (solo ajeno, issue propio, cobertura propia baja, análisis de otro commit, base inexistente); `pnpm test --project db` y `pnpm lint`; y, contra un servidor local que registra encabezados, que `sonar-maven-plugin:5.9.0.7382` y `@sonar/scan` 5.1.0 envían `Authorization: Bearer` con el valor literal de `SONAR_TOKEN` (y que los dos piden un JRE al servidor, `api/v2/analysis/jres`). El flujo vivo (v4) es igual al `flujo.json` del que sale el borrador.
+
+**Límites**
+
+- El servidor no analiza ramas: dos corridas a la vez sobre el mismo sistema se pisan el análisis.
+- El token vence con la POC (`expires_on`): desde ahí los pasos dejan `no-se-pudo` y la entrega sale "con pendientes".
+- Fuera del análisis: código nativo de móvil, `infra/` y `contracts/`.
+- Cobertura o duplicación del código nuevo pueden hacer fallar el gate: más trabajo del autor y más probable agotar las tres vueltas de la Revisión.
+- El hook `pre-push`, `AGENTS.md` y el CI de SonarQube de hnba están en su branch `chore/sonarqube-poc`, sin integrar, y el flujo no los usa: el runner hace push con su propio hook.
+
 ### Queda por limpiar a mano
 
 - Jira: la subtarea **DA-63** (prueba de la fase 0, en DA-62).

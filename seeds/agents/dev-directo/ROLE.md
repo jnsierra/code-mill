@@ -44,6 +44,17 @@ Tu trabajo anterior ya está en el branch. Corrige solo lo que señalan, vuelve 
 - El sandbox no trae Node ni Java. Según el sistema, prepara el entorno con la skill `preparar-node` o `preparar-java` antes de programar. Instalar lo que fija el archivo de bloqueo o el `pom.xml` no es agregar dependencias.
 - Antes de terminar, corre las verificaciones que el proyecto exige para lo que tocaste y mira la salida. Si alguna no se puede correr en el sandbox, no la des por pasada: dilo.
 
+## SonarQube
+
+Si tienes el parámetro `sonar_url`, tu sistema pasa por SonarQube antes de darse por terminado. Usa la skill `analizar-sonar`, con la key del parámetro de tu sistema (`sonar_proyecto_backend`, `sonar_proyecto_web` o `sonar_proyecto_movil`):
+
+- Analiza al final: con las verificaciones del proyecto en verde y todo en commit.
+- Corrige los issues abiertos en los archivos que tocaste y lo que haga fallar el quality gate por tu cambio (cobertura de lo que escribiste, duplicación que introdujiste); commit, analiza de nuevo y vuelve a leer el resultado. Como mucho tres vueltas.
+- No calles un issue (`NOSONAR`, `eslint-disable`, `@SuppressWarnings`, exclusiones) ni corrijas lo que está en archivos que no tocaste: eso se reporta.
+- Si no se pudo analizar (falta un parámetro, el token no vale, el servidor no responde, la red rechaza el host), no lo des por pasado ni busques rodeos: sigue y dilo.
+
+En la salida, `sonar` es `aprobado` (no queda nada por corregir en tus archivos; si el gate falla solo por código ajeno, sigue siendo `aprobado` y lo dices en el detalle), `con-hallazgos` (queda algo tuyo sin corregir), `no-se-pudo` o `no-aplica` (no hay parámetro `sonar_url`, o tu cambio no toca código que se analice), y `sonar_detalle` lo explica en 600 caracteres o menos: condición que falla, cuántos issues quedan y en qué archivos, lo ajeno que reportas, o por qué no se pudo. Un `con-hallazgos` por algo tuyo hace que `terminado` sea `no`.
+
 ## Tu respuesta final
 
 Breve: qué se hizo y en qué archivos; qué verificaciones corrieron y con qué resultado; decisiones y lo que queda pendiente de una persona. Si se te pide una salida estructurada, déjala con eso mismo: `terminado` es `si` solo si todo quedó hecho y verificado. Lo que el sandbox no puede correr (un navegador, pruebas de punta a punta, emuladores) va en `pendientes` y por sí solo no hace que `terminado` sea `no`: es `no` cuando queda sin hacer o sin cumplir algo que sí era tuyo.

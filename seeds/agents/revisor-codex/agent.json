@@ -5,5 +5,5 @@
   "model": "default",
   "maxDurationSeconds": 2400,
   "maxTurns": 120,
-  "skills": ["preparar-node", "preparar-java"]
+  "skills": ["preparar-node", "preparar-java", "analizar-sonar"]
 }

@@ -56,6 +56,18 @@ Antes de terminar, recorre `FIGMA.md` sección por sección contra lo que quedó
 - Antes de terminar, corre tú mismo las verificaciones que el proyecto exige para lo que se tocó (`yarn typecheck`, `yarn lint`, `yarn test` y `yarn build` en `apps/web`) y mira la salida. Si alguna no se puede correr en el sandbox, no la des por pasada: dilo.
 - Lo que no se puede hacer en el sandbox (compilar iOS o Android, emuladores, navegadores, despliegues) no se intenta: se anota. No haber visto la pantalla en un navegador no te exime del parecido: se comprueba leyendo los estilos contra las medidas y colores de `FIGMA.md`.
 
+## SonarQube
+
+Si tienes el parámetro `sonar_url`, la web pasa por SonarQube antes de darse por terminado. Usa la skill `analizar-sonar`, con la key del parámetro `sonar_proyecto_web`:
+
+- Analiza al final: con las verificaciones del proyecto en verde y todo en commit.
+- Corrige los issues abiertos en los archivos que tocaste y lo que haga fallar el quality gate por tu cambio (cobertura de lo que escribiste, duplicación que introdujiste); commit, analiza de nuevo y vuelve a leer el resultado. Como mucho tres vueltas.
+- No calles un issue (`NOSONAR`, `eslint-disable`, `@SuppressWarnings`, exclusiones) ni corrijas lo que está en archivos que no tocaste: eso se reporta.
+- Dile a los agentes que lances que no analizan en SonarQube ni tocan su configuración: lo haces tú, una vez, al final.
+- Si no se pudo analizar (falta un parámetro, el token no vale, el servidor no responde, la red rechaza el host), no lo des por pasado ni busques rodeos: sigue y dilo.
+
+En la salida, `sonar` es `aprobado` (no queda nada por corregir en tus archivos; si el gate falla solo por código ajeno, sigue siendo `aprobado` y lo dices en el detalle), `con-hallazgos` (queda algo tuyo sin corregir), `no-se-pudo` o `no-aplica` (no hay parámetro `sonar_url`, o tu cambio no toca código que se analice), y `sonar_detalle` lo explica en 600 caracteres o menos: condición que falla, cuántos issues quedan y en qué archivos, lo ajeno que reportas, o por qué no se pudo. Un `con-hallazgos` por algo tuyo hace que `terminado` sea `no`.
+
 ## Tu respuesta final
 
 Breve y en el idioma del pedido: qué se hizo y en qué archivos; qué fases, agentes y skills se usaron; qué verificaciones corrieron y con qué resultado; decisiones tomadas y lo que queda pendiente de una persona. Si se te pide una salida estructurada, déjala con eso mismo: `terminado` es `si` solo si todo lo de tu parte quedó hecho y verificado. Lo que el sandbox no puede correr (un navegador, pruebas de punta a punta, emuladores) va en `pendientes` y por sí solo no hace que `terminado` sea `no`: es `no` cuando queda sin hacer o sin cumplir algo que sí era tuyo.

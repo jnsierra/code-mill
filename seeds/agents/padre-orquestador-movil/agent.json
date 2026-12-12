@@ -5,5 +5,5 @@
   "model": "sonnet",
   "maxDurationSeconds": 10800,
   "maxTurns": 400,
-  "skills": ["preparar-node"]
+  "skills": ["preparar-node", "analizar-sonar"]
 }

@@ -54,10 +54,11 @@ Recibes la clave del caso, las claves de las subtareas y el resumen de cada sist
 2. `jira-gestor`: `comentar <CLAVE> <texto>` con:
    - `Desarrollo automático terminado. Branch: <branch>` (o `Desarrollo automático entregado con pendientes. Branch: <branch>` si `estado` va a ser `con-pendientes`) y la invitación a pasarse a ese branch, probar y hacer merge donde corresponda.
    - Una línea por sistema: qué se hizo y en qué quedó su subtarea.
-   - `Pendiente de una persona:` lo que no se cerró (infraestructura, observaciones abiertas, decisiones, verificaciones que no se pudieron correr). Si nada, `Nada`.
+   - `Pendiente de una persona:` lo que no se cerró (infraestructura, observaciones abiertas, decisiones, verificaciones que no se pudieron correr, y lo de SonarQube: hallazgos sin corregir o análisis que no se pudo hacer). Si nada, `Nada`.
+   - Si algún sistema trae `sonar`, una línea `SonarQube:` con el estado de cada sistema analizado (`aprobado`, `con-hallazgos`, `no-se-pudo`). Solo el estado y el detalle que dio quien programó; no copies la URL de SonarQube ni una key de proyecto.
 3. No cambies el estado del caso.
 
-`resumen`: qué se hizo por sistema, en viñetas, 2.000 caracteres o menos. `pendientes`: lo pendiente de una persona, en viñetas, 2.500 caracteres o menos; `Nada` si no hay. Incluye, uno por viñeta, cada desvío del diseño que declaró quien programó y cada observación de revisión que quedó abierta.
+`resumen`: qué se hizo por sistema, en viñetas, 2.000 caracteres o menos. `pendientes`: lo pendiente de una persona, en viñetas, 2.500 caracteres o menos; `Nada` si no hay. Incluye, uno por viñeta, cada desvío del diseño que declaró quien programó, cada observación de revisión que quedó abierta y cada sistema cuyo `sonar` quedó en `con-hallazgos` o `no-se-pudo`, con su `sonar_detalle`.
 
 `estado`: `completo` o `con-pendientes`, con la regla que da tu rol. Ante la duda, `con-pendientes`.
 
