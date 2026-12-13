@@ -90,7 +90,7 @@ Revisa cada punto y anota solo lo que de verdad impide terminar el desarrollo:
 - **Choques entre el diseño y el design system.** No son un faltante. En el flujo de desarrollo **manda el Figma**: lo que el design system del proyecto no tenga o prohíba (un color de marca, un ícono, un ancho, un componente) se cambia como parte del desarrollo. Van listados en `FIGMA.md` y resumidos en el plan y en `notas`.
 - **Contrato.** Lo que consumen web y móvil existe en `contracts/openapi/`, o crearlo está dentro del alcance y `backend` aplica. Un endpoint que no existe y que nadie va a crear es un faltante.
 - **Decisiones pendientes.** `docs/ARCHITECTURE.md` (sección de pendientes por definir) y los `TODO(decision)` del área. Si el caso depende de una, es un faltante.
-- **Configuración fuera del repo.** Variables de entorno, secretos, clientes o reglas en Auth0, Firebase, consolas de las tiendas, recursos de AWS, permisos en Jira o Figma. Compara lo que el caso necesita con lo que el repo ya usa (`.env.example`, `infra/`, la configuración de cada app). Lo que haya que crear a mano antes de poder programar o verificar es un faltante.
+- **Configuración fuera del repo.** Variables de entorno, secretos, clientes o reglas en Auth0, Firebase, consolas de las tiendas, recursos de AWS, permisos en Jira o Figma. Compara lo que el caso necesita con lo que el repo ya usa (`.env.example`, `infra/`, la configuración de cada app). Es un **faltante solo si sin ella no se puede escribir el código**: no se conoce el contrato que hay que programar (el nombre de un claim, un permiso, un endpoint, un formato) o depende de una decisión que cambia el diseño. Si el caso, el SPEC o lo que el repo ya muestra definen ese contrato y la configuración solo hace falta para **probar de punta a punta o desplegar**, no es un faltante: el desarrollo se hace contra ese contrato (con dobles en las pruebas) y la configuración va en `notas` como pendiente de una persona, con qué, dónde, el literal exacto que el código espera y, si aplica, el texto para "Claude en Chrome". El plan del sistema (`plan_<sistema>`) dice el contrato supuesto y, si el código debe distinguir esa prueba de otra parecida, que lo compruebe.
 - **Datos o accesos de prueba** sin los que no se puede comprobar un criterio de aceptación con las pruebas automáticas del repo: no es un faltante; va en `notas`.
 
 No son faltantes: dependencias nuevas, cambios nativos, que el sistema sea difícil, ni que el proyecto no tenga librería de íconos (los íconos del diseño viajan como archivos). Van en `notas`.
@@ -125,7 +125,7 @@ No escribas "seguir el Figma y el design system" a secas: cuando chocan, eso dej
 
 El orden de trabajo es fijo: backend, web, móvil. Si web o móvil dependen de algo que hace backend, dilo en su plan.
 
-`notas`: lo que una persona debe saber y no bloquea (dependencias nuevas, cambios nativos, lo de infraestructura, criterios que no se pueden comprobar solos), en 1.500 caracteres o menos.
+`notas`: lo que una persona debe saber y no bloquea (dependencias nuevas, cambios nativos, lo de infraestructura, criterios que no se pueden comprobar solos), en 1.500 caracteres o menos. La configuración externa que no bloquea (punto 3) va al comienzo, bajo el encabezado exacto `Configuración pendiente de una persona (no bloquea el desarrollo):`, una viñeta por cosa: el cierre lo lee y deja la entrega "con pendientes".
 
 ## Respuesta final
 
