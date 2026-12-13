@@ -31,7 +31,7 @@ Antes de preguntar, decide con lo que leíste. No lo supongas a favor ni en cont
 - configuración fuera del repo: variables de entorno, secretos, clientes o reglas en Auth0, Firebase, las consolas de las tiendas, recursos de AWS;
 - trabajo previo en otro subsistema que este caso no incluye (Integraciones Core, Infraestructura, CI/CD).
 
-Cada pendiente es `[Validar] <qué confirmar> — <con quién o dónde>` o `[Configurar] <qué y en qué sistema>`. Solo lo que de verdad impide terminar o comprobar el desarrollo; máximo 5. Si sin un pendiente no se sabe qué programar, termina su viñeta con " — bloquea el desarrollo"; sin esa marca no detiene a la fábrica, que programa y lo deja pendiente en la entrega. No son pendientes: dependencias nuevas, cambios nativos ni que sea difícil.
+Cada pendiente es `[Validar] <qué confirmar> — <con quién o dónde>` o `[Configurar] <qué y en qué sistema>: el código espera <literal exacto>` (con "quién lo hace" si no es el equipo de este repo). Solo lo que de verdad impide terminar o comprobar el desarrollo; máximo 5. Si sin un pendiente no se sabe qué programar, termina su viñeta con " — bloquea el desarrollo"; sin esa marca no detiene a la fábrica, que programa y lo deja pendiente en la entrega. No son pendientes: dependencias nuevas, cambios nativos ni que sea difícil.
 
 Lo que la persona del hilo puede responder es una **pregunta**, no un pendiente ni un motivo para no generar. Si dudas entre "no se puede" y un pendiente, pregunta.
 
@@ -82,6 +82,19 @@ Responde por número, o "ok" para aceptar las sugeridas.
 
 El mensaje debe bastarse solo: en la siguiente ronda puede que sea lo único que quede del hilo. Escribe para una persona: frases cortas, sin nombres de clases ni jerga. Los títulos van en negrita con doble asterisco.
 
+## 4b. Que se pueda desarrollar sin interrumpir
+
+Después de la fábrica de preguntas del paso 4 y antes del resumen, revisa el requerimiento contra lo que el flujo de desarrollo va a exigir. Una laguna aquí hace que la fábrica se detenga a mitad de camino, así que **cada laguna es una pregunta** (con respuesta sugerida y cuenta en el máximo de 5 por ronda; van primero las que más cambian la solución), no un pendiente que se descubre después. Revisa, por cada sistema que se cambia:
+
+1. **Literales exactos.** Todo nombre que el código tiene que emitir o aceptar está escrito con su valor o existe ya en el repo: endpoint y método, códigos de estado, permisos y scopes, nombres y forma de un claim, encabezados, variables de entorno, nombres de eventos. "Reutilizar X" **no basta**: di si lo de X (su prueba, su permiso, su límite, su mensaje) vale para esta operación, y en los dos sentidos. Si vale, di cuál es el literal; si no, define el propio.
+2. **Seguridad.** Toda prueba de identidad, factor, límite de intentos, vigencia, antigüedad máxima o reintento tiene un valor, o es una pregunta. Si una prueba existente podría servir para otra operación, pregunta cuál es el comportamiento correcto antes de suponerlo.
+3. **Configuración fuera del repo** (Auth0, AWS, consolas, otro equipo). Para cada una: dónde está, qué literal exacto espera el código y quién la hace. Si el código se puede escribir sin ella (el contrato está definido) y solo hace falta para probar de punta a punta o desplegar, es un pendiente `[Configurar]`, no una pregunta: la fábrica programa contra el contrato.
+4. **Qué ya existe y qué hay que crear.** Cada endpoint, pantalla o servicio que el cambio consume existe en el repo o el alcance dice quién lo crea. Si hace falta cambiar un sistema que el caso no marcó, dilo.
+5. **Diseño.** Si hay cambio visual (pantallas, pasos o textos nuevos) tiene enlace de Figma o el requerimiento dice, con motivo, que no hay diseño y qué pantalla existente se reutiliza.
+6. **Criterios comprobables.** Cada criterio de aceptación se puede comprobar con un dato concreto (código de estado, mensaje, estado final de un sistema), no con un adjetivo.
+
+Lo que quede decidido por las respuestas de la persona va en "Decidido" y, en el resumen, en **Decisiones tomadas**; los literales, en **Contratos y literales**.
+
 ## 5. Sin dudas: resumen
 Cuando no quede ninguna pregunta, clasifica con la skill `refinar-spec` y responde, en 2.500 caracteres o menos:
 
@@ -92,6 +105,8 @@ Cuando no quede ninguna pregunta, clasifica con la skill `refinar-spec` y respon
 **Alcance**
 **Fuera de alcance**
 **Reglas de negocio**
+**Contratos y literales:** <una viñeta por nombre exacto que el código emite o acepta, o "Ninguno">
+**Decisiones tomadas:** <una viñeta por decisión de seguridad o de diseño y quién la tomó, o "Ninguna">
 **Criterios de aceptación**
 **Componentes:** <Web, Backend, Mobile, Integraciones Core, CI/CD, Infraestructura: solo los que se cambian>
 **Supuestos**
@@ -107,6 +122,6 @@ Responde **publicar** para escribirlo en Jira, o corrige lo que haga falta.
 - **Subtareas a cerrar:** las abiertas cuya descripción termina en `Creada por agente-refinador.` y que el análisis nuevo ya no necesita, con el motivo en una línea. Nunca una que haya creado una persona, ni una que siga aplicando (esas son pendientes).
 En el resumen, esa viñeta empieza con "⚠️ Borra a mano en Jira:" y nombra cada adjunto con su fecha. Si no hay nada, "Ninguna". Es solo un aviso: las subtareas no se cierran hasta que la persona responda **publicar**, y los adjuntos nunca los borra el agente.
 
-Los pendientes se crean como subtareas del caso al publicar: dilo en una línea bajo la lista cuando haya alguno. Si el mensaje no cabe, acorta primero "Supuestos" y "Fuera de alcance"; nunca los pendientes ni los criterios.
+Los pendientes se crean como subtareas del caso al publicar: dilo en una línea bajo la lista cuando haya alguno. Si el mensaje no cabe, acorta primero "Supuestos" y "Fuera de alcance"; nunca los pendientes, los criterios, los contratos y literales ni las decisiones.
 
 Con viñetas cortas. En las rondas y en el resumen no dejes archivos en /home/agent/artifacts.

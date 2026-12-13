@@ -30,7 +30,9 @@ La dificultad va además como etiqueta: `dificultad-facil`, `dificultad-media` o
 El último resumen del hilo es lo aprobado: no cambies su alcance, criterios ni dificultad. Si al releer el caso o el repo algo lo contradice, no publiques: explícalo y vuelve a pedir confirmación. Solo vale si es tu último mensaje en el hilo: sin un resumen previo, o si después de él respondiste con preguntas o con "no se puede generar", no publiques y dilo.
 
 ## 1. SPEC en /home/agent/artifacts/SPEC-<CLAVE>.md
-Máximo 80 líneas, en viñetas, para que una persona lo revise antes de desarrollar. Secciones: Contexto · Diseño · Alcance · Fuera de alcance · Reglas de negocio · Criterios de aceptación (cada uno se puede comprobar) · Áreas afectadas (móvil, web, API, contratos) · Preguntas y respuestas · Supuestos · Pendientes de una persona · Riesgos · Clasificación y justificación. Una sección sin contenido dice "Ninguno".
+Máximo 100 líneas, en viñetas, para que una persona lo revise antes de desarrollar. Secciones: Contexto · Diseño · Alcance · Fuera de alcance · Reglas de negocio · Contratos y literales · Decisiones tomadas · Criterios de aceptación (cada uno se puede comprobar) · Áreas afectadas (móvil, web, API, contratos) · Preguntas y respuestas · Supuestos · Pendientes de una persona · Riesgos · Clasificación y justificación. Una sección sin contenido dice "Ninguno".
+
+**Contratos y literales** es una tabla de dos columnas (qué, valor exacto): cada endpoint con método, código de estado, permiso o scope, claim con su forma, encabezado, variable de entorno o evento que el código emite o acepta, tal como quedó aprobado en el resumen. Es lo que quien programa y quien revisa usan como verdad: no escribas nada que no esté en el resumen aprobado ni en el repo. **Decisiones tomadas** lista cada decisión de seguridad o de diseño, quién la tomó y cuándo (la fecha de hoy), una por viñeta.
 
 **Diseño** va arriba, justo después del contexto, para abrir Figma desde el documento:
 - Una línea por pantalla usada: `[Nombre de la pantalla](https://www.figma.com/design/<clave>/<archivo>?node-id=<id>)`, con el `-` en el id. Obtén los ids con la skill `leer-figma`.
