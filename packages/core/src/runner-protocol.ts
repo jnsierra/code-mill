@@ -13,6 +13,7 @@ import { runnerExternalApiSchema } from './external-apis.js';
 import { runnerMcpServerSchema } from './mcp.js';
 import { MAX_STEP_OUTPUT_BYTES } from './prompt.js';
 import { runStatusSchema } from './run-status.js';
+import { VERIFY_LIMITS, runVerificationSchema, verifyCommandSchema } from './verification.js';
 
 /*
  * Protocolo entre el runner y el plano de control. Todo lo inicia el runner con HTTP saliente
@@ -220,6 +221,12 @@ export const runnerJobSchema = z.object({
    */
   bundle: z.boolean().default(false),
   /**
+   * Comandos de verificación del paso (fase V1). Cuando el motor terminó bien, el runner los
+   * corre en el repo del sandbox, en orden y hasta el primero que no pase, antes del push; lo que
+   * resulte va en el cierre. Solo con `write`. Vacío: el paso no se verifica.
+   */
+  verify: z.array(verifyCommandSchema).max(VERIFY_LIMITS.maxCommands).default([]),
+  /**
    * `true`: el paso pide la carpeta de evidencias del proyecto. El runner monta, de solo
    * lectura, `RUNNER_EVIDENCE_DIR/<proyecto>` en `SANDBOX_EVIDENCE_DIR`. Solo un booleano: la
    * ruta la decide el host del runner, nunca el plano de control.
@@ -346,6 +353,11 @@ export const runnerFinishRequestSchema = z.object({
    */
   output: z.string().max(MAX_STEP_OUTPUT_BYTES).optional(),
   /**
+   * Resultado de los comandos de verificación, si el trabajo los traía. El runner no decide si
+   * el trabajo pasó: informa códigos de salida y el plano de control saca la conclusión.
+   */
+  verification: runVerificationSchema.optional(),
+  /**
    * Solo de una grabación: si hubo video y los archivos nativos que el branch del requerimiento
    * cambia respecto del base. `video: false` con la lista: lo nativo cambió y no se compiló.
    */
@@ -455,6 +467,8 @@ export const runDetailResponseSchema = z.object({
   run: runSummarySchema,
   /** Salida estructurada, si es un paso de un flujo que la declara y ya la dejó. */
   output: z.record(z.string(), z.unknown()).nullable(),
+  /** Resultado de los comandos de verificación, si el paso los declara y ya corrieron. */
+  verification: runVerificationSchema.nullable(),
   skills: z.array(z.object({ id: z.uuid(), name: z.string(), version: z.number().int() })),
   artifacts: z.array(runArtifactViewSchema),
 });

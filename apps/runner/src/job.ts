@@ -20,9 +20,13 @@ import {
   SANDBOX_MCP_CONFIG_PATH,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
+  VERIFY_LIMITS,
+  cleanVerificationTail,
   gitAuthorEmailSchema,
   gitAuthorNameSchema,
+  verifyCommandSchema,
   workBranchSchema,
+  type RunVerification,
   type RunnerFinishRequest,
   type RunnerJob,
 } from '@code-mill/core';
@@ -189,6 +193,9 @@ function lineSplitter(onLine: (line: string) => void): { write(chunk: string): v
  * envía los eventos, sube el branch si la ejecución escribe y la cierra. Pase lo que pase, el
  * sandbox se elimina.
  */
+/** Tiempo que la verificación le deja siempre a la ejecución para subir el branch. */
+export const VERIFY_PUSH_MARGIN_SECONDS = 60;
+
 export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   const { controlPlane, driver } = env;
   const log = (message: string) => {
@@ -242,6 +249,9 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
   let sandboxRepoDir: string | null = null;
   /** El motor corre con la credencial del perfil de IA del proyecto, no con el login global. */
   let usesProfileCredential = false;
+
+  /** Cuándo vence el tiempo de la ejecución. Lo fija `run` al tomar el trabajo. */
+  let deadlineAt = Number.POSITIVE_INFINITY;
 
   /** Resultado de una ejecución que se detuvo a propósito, sea cual sea el paso en que estaba. */
   const stoppedResult = (): RunnerFinishRequest =>
@@ -605,6 +615,16 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       bundle = collected;
     }
 
+    // La verificación corre sobre el trabajo ya terminado y antes del push. Pase o no, el
+    // branch sube: la vuelta siguiente del autor parte de él, y quien decide qué significa el
+    // resultado es el plano de control.
+    let verification: { verification?: RunVerification } = {};
+    if (job.verify.length > 0) {
+      const results = await runVerification();
+      if (stopped() !== null) return stoppedResult();
+      verification = { verification: results };
+    }
+
     // El sandbox sigue vivo: el branch se trae de él, y `run` lo elimina después.
     let push: PushOutcome;
     try {
@@ -637,16 +657,87 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         )} bytes, commit ${bundle.commit.slice(0, 12)})`,
       });
     }
-    return { status: 'succeeded', ...cost, ...output };
+    return { status: 'succeeded', ...cost, ...output, ...verification };
   };
 
   /**
-   * Recoge el bundle que generó el agente. Solo vale si el repo del sandbox está limpio y en el
-   * branch del requerimiento: entonces el bundle es el código de ese commit, que es el que se
-   * sube. El contenido es del agente: se empaqueta como dato, con el commit en un manifiesto.
+   * Corre los comandos de verificación del paso en el repo del sandbox, en orden y hasta el
+   * primero que no pase. Cada uno va como lista de argumentos detrás de `timeout`, que lo corta
+   * a su tiempo (código 124) sin tener que eliminar el sandbox. No reciben los marcadores de
+   * las APIs externas: no son el motor. Su salida es texto del sandbox: se guarda el final,
+   * como dato.
    */
-  const collectBundle = async (): Promise<
-    { archive: Buffer; commit: string; files: number } | { problem: string }
+  const runVerification = async (): Promise<RunVerification> => {
+    const results: RunVerification = [];
+    /** Un comando que no llega a ejecutarse: queda dicho por qué, y no corre ninguno más. */
+    const skip = (name: string, reason: string, timedOut = false): RunVerification => {
+      results.push({ name, exitCode: timedOut ? 124 : 126, timedOut, durationMs: 0, tail: reason });
+      events.push('log', {
+        level: 'warn',
+        text: `verificación "${name}": no se ejecuta: ${reason}`,
+      });
+      return results;
+    };
+    const first = job.verify[0]?.name ?? '';
+    // Se verifica lo que se va a subir: con cambios sin commit, o fuera del branch, los
+    // comandos correrían sobre algo que no es el branch.
+    const state = await branchState();
+    if (stopped() !== null) return results;
+    if ('problem' in state) return skip(first, state.problem);
+    for (const command of job.verify) {
+      const parsed = verifyCommandSchema.safeParse(command);
+      if (!parsed.success) {
+        // Lo que llega del plano de control se valida otra vez: acaba como argumentos.
+        return skip(command.name, 'el comando no es válido');
+      }
+      const { name, run } = parsed.data;
+      // Ningún comando se lleva el tiempo que le queda a la ejecución: tiene que alcanzar
+      // para subir el branch.
+      const remaining = Math.floor((deadlineAt - Date.now()) / 1000) - VERIFY_PUSH_MARGIN_SECONDS;
+      const timeoutSeconds = Math.min(parsed.data.timeoutSeconds, remaining);
+      if (timeoutSeconds < VERIFY_LIMITS.minTimeoutSeconds) {
+        return skip(name, 'no queda tiempo de la ejecución para correrlo', true);
+      }
+      let tail = '';
+      const keep = (chunk: string) => {
+        tail = `${tail}${chunk}`.slice(-VERIFY_LIMITS.tailChars);
+      };
+      events.push('log', { text: `verificación "${name}": ${run.join(' ')}` });
+      const startedAt = Date.now();
+      const result = await driver.exec(
+        job.sandboxName,
+        ['timeout', '-s', 'TERM', '-k', '10', String(timeoutSeconds), ...run],
+        { cwd: state.repoDir, onStdout: keep, onStderr: keep },
+      );
+      if (stopped() !== null) return results;
+      const durationMs = Date.now() - startedAt;
+      // 124: `timeout` cortó el comando. 137: lo mató tras la espera de gracia.
+      const timedOut =
+        result.exitCode === 124 || (result.exitCode === 137 && durationMs >= timeoutSeconds * 1000);
+      results.push({
+        name,
+        exitCode: result.exitCode,
+        timedOut,
+        durationMs,
+        tail: cleanVerificationTail(tail),
+      });
+      events.push('log', {
+        ...(result.exitCode === 0 ? {} : { level: 'warn' }),
+        text: `verificación "${name}": ${
+          timedOut ? `superó sus ${String(timeoutSeconds)} s` : `código ${String(result.exitCode)}`
+        } (${String(Math.round(durationMs / 1000))} s)`,
+      });
+      if (result.exitCode !== 0) break;
+    }
+    return results;
+  };
+
+  /**
+   * Comprueba que el repo del sandbox no tenga cambios sin commit y esté en el branch del
+   * requerimiento: entonces lo que hay en la carpeta es lo que se sube.
+   */
+  const branchState = async (): Promise<
+    { repoDir: string; branch: string; tip: string } | { problem: string }
   > => {
     const branch = workBranchSchema.safeParse(job.workBranch);
     const repoDir = sandboxRepoDir;
@@ -672,7 +763,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       return {
         problem: `quedaron cambios sin commit en el repo (${String(count)} ${
           count === 1 ? 'archivo' : 'archivos'
-        }): el bundle no sería el del branch`,
+        })`,
       };
     }
     const head = await git(['rev-parse', '--verify', 'HEAD']);
@@ -680,6 +771,27 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
     if (!/^[0-9a-f]{40,64}$/.test(tip.out) || head.out !== tip.out) {
       return { problem: `el repo del sandbox no está en el branch ${branch.data}` };
     }
+    return { repoDir, branch: branch.data, tip: tip.out };
+  };
+
+  /**
+   * Recoge el bundle que generó el agente. Solo vale si el repo del sandbox está limpio y en el
+   * branch del requerimiento: entonces el bundle es el código de ese commit, que es el que se
+   * sube. El contenido es del agente: se empaqueta como dato, con el commit en un manifiesto.
+   */
+  const collectBundle = async (): Promise<
+    { archive: Buffer; commit: string; files: number } | { problem: string }
+  > => {
+    const state = await branchState();
+    if ('problem' in state) {
+      return {
+        problem: state.problem.startsWith('quedaron cambios sin commit')
+          ? `${state.problem}: el bundle no sería el del branch`
+          : state.problem,
+      };
+    }
+    const branch = { data: state.branch };
+    const tip = { out: state.tip };
     const hostDir = join(jobDir, 'bundle');
     try {
       await mkdir(jobDir, { recursive: true });
@@ -767,6 +879,7 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
 
   const run = async (): Promise<void> => {
     // El tiempo máximo cuenta desde que el runner toma el trabajo, preparación incluida.
+    deadlineAt = Date.now() + job.maxDurationSeconds * 1000;
     const timer = setTimeout(() => {
       stop('timeout');
     }, job.maxDurationSeconds * 1000);

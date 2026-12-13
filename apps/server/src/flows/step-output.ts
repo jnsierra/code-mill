@@ -5,6 +5,7 @@ import {
   flowStepInputFilesSchema,
   type FlowOutputSchema,
   type RunnerJob,
+  type VerifyCommand,
 } from '@code-mill/core';
 import { schema } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
@@ -63,6 +64,29 @@ export async function loadStepBundle(db: DbOrTx, flowRunStepId: string): Promise
   return (
     step?.type === 'agent' && step.config.repoAccess === 'write' && step.config.bundle === true
   );
+}
+
+/**
+ * Los comandos de verificación del paso de un flujo (fase V1): los de un paso Agente que
+ * escribe con `config.verify`. La vuelta de un autor que vuelve de una Revisión también. Salen
+ * de la versión del flujo que quedó registrada en su ejecución. Vacío: el paso no se verifica.
+ */
+export async function loadStepVerify(db: DbOrTx, flowRunStepId: string): Promise<VerifyCommand[]> {
+  const [row] = await db
+    .select({
+      stepKey: flowRunSteps.stepKey,
+      type: flowRunSteps.type,
+      definition: flowVersions.definition,
+    })
+    .from(flowRunSteps)
+    .innerJoin(flowRuns, eq(flowRuns.id, flowRunSteps.flowRunId))
+    .innerJoin(flowVersions, eq(flowVersions.id, flowRuns.flowVersionId))
+    .where(eq(flowRunSteps.id, flowRunStepId));
+  if (row?.type !== 'agent') return [];
+  const definition = flowDefinitionSchema.parse(row.definition);
+  const step = definition.steps.find((candidate) => candidate.key === row.stepKey);
+  if (step?.type !== 'agent' || step.config.repoAccess !== 'write') return [];
+  return step.config.verify?.commands ?? [];
 }
 
 /**

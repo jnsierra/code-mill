@@ -890,8 +890,9 @@ function AgentBody({ draft, index, step, slots, agents, set }: BodyProps<'agent'
             value={config.repoAccess ?? 'read'}
             onChange={(event) => {
               const repoAccess = event.target.value === 'write' ? 'write' : 'read';
-              // El bundle solo vale en un paso que escribe: al dejar de escribir se quita.
-              const rest = without(config, 'bundle');
+              // El bundle y la verificación solo valen en un paso que escribe: al dejar de
+              // escribir se quitan.
+              const rest = without(without(config, 'bundle'), 'verify');
               set({
                 ...step,
                 config:

@@ -78,6 +78,7 @@ function job(engine: Engine, model: string): RunnerJob {
     mcpServers: [],
     externalApis: [],
     structuredOutput: false,
+    verify: [],
     bundle: false,
     evidence: false,
     referenceRepos: [],

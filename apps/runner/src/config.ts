@@ -25,6 +25,8 @@ const envSchema = z.object({
   RUNNER_FAKE_SECONDS: z.coerce.number().min(0).max(3600).default(3),
   /** Solo con el driver `fake`: `1` para que cada ejecución simulada deje una imagen y un documento. */
   RUNNER_FAKE_ARTIFACTS: z.enum(['0', '1']).default('0'),
+  /** Solo con el driver `fake`: `1` para que la verificación de un paso falle. */
+  RUNNER_FAKE_VERIFY_FAILS: z.enum(['0', '1']).default('0'),
   /**
    * `1`: este host graba (fase 20). Necesita el simulador de iOS, Maestro, `ffmpeg` y el
    * archivo de recetas. Con el driver `fake`, la grabación también se simula.
@@ -87,6 +89,7 @@ export interface RunnerConfig {
   pollMs: number;
   fakeSeconds: number;
   fakeArtifacts: boolean;
+  fakeVerifyFails: boolean;
   /** Archivo de perfiles de cuenta de git, o `null`. */
   gitAccountsFile: string | null;
   /** Archivo de perfiles de suscripción de IA, o `null`. */
@@ -122,6 +125,7 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
     pollMs: parsed.data.RUNNER_POLL_SECONDS * 1000,
     fakeSeconds: parsed.data.RUNNER_FAKE_SECONDS,
     fakeArtifacts: parsed.data.RUNNER_FAKE_ARTIFACTS === '1',
+    fakeVerifyFails: parsed.data.RUNNER_FAKE_VERIFY_FAILS === '1',
     gitAccountsFile:
       parsed.data.RUNNER_GIT_ACCOUNTS === undefined
         ? null

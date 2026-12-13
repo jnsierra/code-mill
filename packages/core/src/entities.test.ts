@@ -25,6 +25,7 @@ const run = {
   costUsd: null,
   flowRunStepId: null,
   output: null,
+  verification: null,
   recordingTest: null,
   createdAt: '2026-12-03T16:00:00.000Z',
   updatedAt: '2026-12-03T16:00:00.000Z',

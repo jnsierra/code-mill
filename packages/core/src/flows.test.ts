@@ -1385,6 +1385,85 @@ describe('grabación del branch del requerimiento (fase 21)', () => {
     expect(message).toMatch(/Solo un paso que escribe/);
   });
 
+  describe('verificación de un paso', () => {
+    const verify = { commands: [{ name: 'pruebas', run: ['pnpm', 'test'] }] };
+
+    it('un paso que escribe la declara, y su salida gana el campo "verificacion"', () => {
+      const steps = [
+        agent('hacer', { next: ['decidir'] }, { repoAccess: 'write', verify }),
+        {
+          key: 'decidir',
+          type: 'condition',
+          config: {
+            step: 'hacer',
+            field: 'verificacion',
+            branches: [{ values: ['paso'], next: ['fin'] }],
+            otherwise: ['fin'],
+          },
+        },
+        agent('fin'),
+      ];
+      expect(problemsOf({ steps })).toEqual([]);
+      // Un valor que la verificación no da no vale como rama.
+      const wrong = structuredClone(steps);
+      Object.assign(wrong[1]?.config ?? {}, { branches: [{ values: ['bien'], next: ['fin'] }] });
+      expect(problemsOf({ steps: wrong })).not.toEqual([]);
+    });
+
+    it('el tiempo de cada comando tiene valor por defecto', () => {
+      const { definition } = validateFlowDefinition(
+        { steps: [agent('hacer', {}, { repoAccess: 'write', verify })] },
+        context,
+      );
+      const [step] = definition?.steps ?? [];
+      expect(step?.type === 'agent' && step.config.verify?.commands).toEqual([
+        { name: 'pruebas', run: ['pnpm', 'test'], timeoutSeconds: 600 },
+      ]);
+    });
+
+    it('solo la declara un paso que escribe', () => {
+      const message = expectOnly(
+        { steps: [agent('leer', {}, { verify })] },
+        'verify_step',
+        'leer',
+        'config.verify',
+      );
+      expect(message).toMatch(/Solo un paso que escribe/);
+    });
+
+    it('el campo "verificacion" no se declara a mano en la salida', () => {
+      const output = { type: 'object', properties: { verificacion: { type: 'string' } } };
+      const message = expectOnly(
+        { steps: [agent('hacer', {}, { repoAccess: 'write', verify, output })] },
+        'verify_step',
+        'hacer',
+        'config.output',
+      );
+      expect(message).toMatch(/lo pone code-mill/);
+      // Sin verificación, ese nombre es un campo cualquiera.
+      expect(problemsOf({ steps: [agent('hacer', {}, { output })] })).toEqual([]);
+    });
+
+    it.each([
+      ['sin comandos', { commands: [] }],
+      ['un programa que empieza por guion', { commands: [{ name: 'a', run: ['-rf', '/'] }] }],
+      ['un argumento con salto de línea', { commands: [{ name: 'a', run: ['sh', 'a\nb'] }] }],
+      ['una línea de shell en vez de una lista', { commands: [{ name: 'a', run: 'pnpm test' }] }],
+      ['dos comandos con el mismo nombre', { commands: [verify.commands[0], verify.commands[0]] }],
+      ['un nombre con espacios', { commands: [{ name: 'mis pruebas', run: ['pnpm'] }] }],
+      [
+        'un tiempo de más de una hora',
+        { commands: [{ name: 'a', run: ['x'], timeoutSeconds: 3601 }] },
+      ],
+      ['un campo que no existe', { commands: verify.commands, maxRounds: 2 }],
+    ])('no admite %s', (_name, bad) => {
+      const problems = problemsOf({
+        steps: [agent('hacer', {}, { repoAccess: 'write', verify: bad })],
+      });
+      expect(problems.map((problem) => problem.code)).toEqual(['structure']);
+    });
+  });
+
   it('sin un paso que escribe antes, no hay branch que grabar', () => {
     const message = expectOnly(
       { steps: [agent('leer', { next: ['grabar'] }), grabar()] },

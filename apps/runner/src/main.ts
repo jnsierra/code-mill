@@ -175,6 +175,7 @@ const runner = new Runner({
           cleanOnRemove: true,
           script: fakeEngineScript(config.fakeSeconds, fakeSandboxesDir, {
             artifacts: config.fakeArtifacts,
+            verifyFails: config.fakeVerifyFails,
           }),
         }),
         repos: new NoRepo(reposDir),

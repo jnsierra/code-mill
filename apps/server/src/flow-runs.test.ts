@@ -7,6 +7,7 @@ import {
   runDetailResponseSchema,
   type AnyRunnerJob,
   type FlowRunDetailResponse,
+  type RunVerification,
   type RunnerJob,
 } from '@code-mill/core';
 import { schema } from '@code-mill/db';
@@ -58,6 +59,7 @@ interface TestRunner {
     output?: unknown;
     costUsd?: number;
     error?: string;
+    verification?: RunVerification;
   }): Promise<RunnerJob>;
 }
 
@@ -83,7 +85,7 @@ async function createRunner(app = ctx.app): Promise<TestRunner> {
     token,
     call,
     claim,
-    async work({ status = 'succeeded', output, costUsd, error }) {
+    async work({ status = 'succeeded', output, costUsd, error, verification }) {
       const job = await claim();
       if (job === null) throw new Error('no había ninguna ejecución en cola');
       expect((await call(`runs/${job.runId}/started`)).statusCode).toBe(200);
@@ -94,6 +96,7 @@ async function createRunner(app = ctx.app): Promise<TestRunner> {
           : { output: typeof output === 'string' ? output : JSON.stringify(output) }),
         ...(costUsd === undefined ? {} : { costUsd }),
         ...(error === undefined ? {} : { error }),
+        ...(verification === undefined ? {} : { verification }),
       });
       expect(finished.statusCode, finished.body).toBe(200);
       return job;
@@ -560,6 +563,187 @@ describe('salida estructurada', () => {
     expect(job.prompt).not.toContain('salida.json');
     await advance();
     expect((await detailOf(id)).flowRun.status).toBe('succeeded');
+  });
+});
+
+describe('verificación de un paso que escribe', () => {
+  const verified = (config: Record<string, unknown> = {}) => ({
+    steps: [
+      {
+        key: 'hacer',
+        type: 'agent',
+        config: {
+          agent: 'constructor',
+          repoAccess: 'write',
+          verify: {
+            commands: [
+              { name: 'tipos', run: ['pnpm', 'typecheck'] },
+              { name: 'pruebas', run: ['pnpm', 'test'], timeoutSeconds: 900 },
+            ],
+          },
+          ...config,
+        },
+        next: ['decidir'],
+      },
+      {
+        key: 'decidir',
+        type: 'condition',
+        config: {
+          step: 'hacer',
+          field: 'verificacion',
+          branches: [{ values: ['paso'], next: ['entregar'] }],
+          otherwise: ['avisar'],
+        },
+      },
+      { key: 'entregar', type: 'agent', config: { agent: 'clasificador' } },
+      { key: 'avisar', type: 'agent', config: { agent: 'arreglador' } },
+    ],
+  });
+  const ran = (name: string, exitCode: number, timedOut = false) => ({
+    name,
+    exitCode,
+    timedOut,
+    durationMs: 1200,
+    tail: `salida de ${name}\n`,
+  });
+
+  it('el trabajo lleva los comandos, y si pasan la salida lo dice y una Condición lo lee', async () => {
+    const id = await launch(
+      verified({
+        output: { type: 'object', properties: { resumen: { type: 'string' } } },
+      }),
+    );
+    const runner = await createRunner();
+    const verification = [ran('tipos', 0), ran('pruebas', 0)];
+    const job = await runner.work({ output: { resumen: 'listo' }, verification });
+    expect(job.verify).toEqual([
+      { name: 'tipos', run: ['pnpm', 'typecheck'], timeoutSeconds: 600 },
+      { name: 'pruebas', run: ['pnpm', 'test'], timeoutSeconds: 900 },
+    ]);
+    // Al agente no se le pide ese campo: no es él quien lo pone.
+    expect(job.prompt).not.toContain('verificacion');
+
+    const response = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/runs/${job.runId}`,
+    });
+    const run = runDetailResponseSchema.parse(response.json());
+    expect(run.output).toEqual({ resumen: 'listo', verificacion: 'paso' });
+    expect(run.verification).toEqual(verification);
+
+    await advance();
+    await advance();
+    const detail = await detailOf(id);
+    expect(stepOf(detail, 'entregar').status).toBe('running');
+    expect(stepOf(detail, 'avisar').status).toBeNull();
+  });
+
+  it('si un comando falla el paso termina bien con "fallo", aunque no declare salida', async () => {
+    const id = await launch(verified());
+    const runner = await createRunner();
+    const job = await runner.work({ verification: [ran('tipos', 2)] });
+
+    const [run] = await ctx.database.db.select().from(runs).where(eq(runs.id, job.runId));
+    expect(run).toMatchObject({ status: 'succeeded', output: { verificacion: 'fallo' } });
+    expect(run?.verification).toEqual([ran('tipos', 2)]);
+
+    await advance();
+    await advance();
+    const detail = await detailOf(id);
+    expect(stepOf(detail, 'hacer')).toMatchObject({
+      status: 'succeeded',
+      output: { verificacion: 'fallo' },
+    });
+    expect(stepOf(detail, 'avisar').status).toBe('running');
+    expect(stepOf(detail, 'entregar').status).toBeNull();
+  });
+
+  it('lo que el agente escriba en "verificacion" no cuenta: lo pone el plano de control', async () => {
+    await launch(
+      verified({ output: { type: 'object', properties: { resumen: { type: 'string' } } } }),
+    );
+    const runner = await createRunner();
+    const job = await runner.work({
+      output: { resumen: 'todo pasa', verificacion: 'paso' },
+      verification: [ran('tipos', 2)],
+    });
+    const [run] = await ctx.database.db.select().from(runs).where(eq(runs.id, job.runId));
+    expect(run?.status).toBe('succeeded');
+    expect(run?.output).toMatchObject({ resumen: 'todo pasa', verificacion: 'fallo' });
+  });
+
+  it('la salida de un comando se guarda aunque traiga caracteres que la base no admite', async () => {
+    await launch(verified());
+    const runner = await createRunner();
+    const job = await runner.work({
+      verification: [{ ...ran('tipos', 1), tail: 'antes\u0000después \ud83d' }],
+    });
+    const [run] = await ctx.database.db.select().from(runs).where(eq(runs.id, job.runId));
+    expect(run?.status).toBe('succeeded');
+    expect(run?.verification).toMatchObject([{ name: 'tipos', tail: 'antesdespués \ufffd' }]);
+  });
+
+  it.each([
+    ['el programa no existe en el sandbox', ran('tipos', 127)],
+    ['venció su tiempo', ran('tipos', 124, true)],
+  ])('%s: queda "no-ejecutado", que no es un fallo del trabajo', async (_name, result) => {
+    await launch(verified());
+    const runner = await createRunner();
+    const job = await runner.work({ verification: [result] });
+    const [run] = await ctx.database.db.select().from(runs).where(eq(runs.id, job.runId));
+    expect(run).toMatchObject({ status: 'succeeded', output: { verificacion: 'no-ejecutado' } });
+  });
+
+  it.each([
+    ['no informa nada', undefined, /se esperaban 2 comandos y llegaron 0/],
+    ['informa otro comando', [ran('otro', 0)], /el comando 1 debía ser "tipos"/],
+    ['se salta el que falta', [ran('tipos', 0)], /faltan comandos después de "tipos"/],
+    [
+      'sigue después de un fallo',
+      [ran('tipos', 1), ran('pruebas', 0)],
+      /después de "tipos", que no pasó, no corre nada/,
+    ],
+  ])('un runner que %s: el paso falla y nada queda como verificado', async (_n, sent, message) => {
+    const id = await launch(verified());
+    const runner = await createRunner();
+    const job = await runner.work(sent === undefined ? {} : { verification: sent });
+
+    const [run] = await ctx.database.db.select().from(runs).where(eq(runs.id, job.runId));
+    expect(run).toMatchObject({ status: 'failed', output: null, verification: null });
+    expect(run?.error).toMatch(/^El runner no informó la verificación del paso/);
+    expect(run?.error).toMatch(message);
+    await advance();
+    expect((await detailOf(id)).flowRun.status).toBe('failed');
+  });
+
+  it('un paso sin verificación ignora lo que el runner diga de ella', async () => {
+    await launch({
+      steps: [
+        { key: 'solo', type: 'agent', config: { agent: 'constructor', repoAccess: 'write' } },
+      ],
+    });
+    const runner = await createRunner();
+    const job = await runner.work({ verification: [ran('tipos', 0)] });
+    expect(job.verify).toEqual([]);
+    const [run] = await ctx.database.db.select().from(runs).where(eq(runs.id, job.runId));
+    expect(run).toMatchObject({ status: 'succeeded', output: null, verification: null });
+  });
+
+  it('no se guarda en un paso que no escribe, ni con el campo declarado a mano', async () => {
+    const save = (config: Record<string, unknown>) =>
+      admin.request({
+        method: 'POST',
+        url: `${ctx.projectApi}/flows`,
+        payload: { name: `verificado-${(counter += 1)}`, definition: verified(config) },
+      });
+    const reads = await save({ repoAccess: 'read' });
+    expect(reads.statusCode, reads.body).toBe(400);
+    expect(reads.body).toContain('Solo un paso que escribe');
+    const declared = await save({
+      output: { type: 'object', properties: { verificacion: { type: 'string' } } },
+    });
+    expect(declared.statusCode, declared.body).toBe(400);
+    expect(declared.body).toContain('lo pone code-mill');
   });
 });
 

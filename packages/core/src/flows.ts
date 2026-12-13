@@ -4,6 +4,7 @@ import { projectRepoNameSchema, repoAccessSchema } from './branches.js';
 import type { ProjectRepoKind } from './enums.js';
 import { SANDBOX_INPUTS_DIR } from './prompt.js';
 import { escapeSlackText } from './slack.js';
+import { VERIFY_OUTPUT_FIELD, VERIFY_RESULTS, verifyConfigSchema } from './verification.js';
 
 /*
  * Definición de un flujo: la lista de pasos que encadena agentes. La comparten el servidor (que
@@ -253,6 +254,12 @@ const agentStepSchema = z.strictObject({
      * es de solo lectura.
      */
     evidence: z.boolean().optional(),
+    /**
+     * Solo en un paso que escribe: comandos (compilar, pruebas) que el runner corre en el
+     * sandbox cuando el motor terminó y antes del push. La salida del paso gana el campo
+     * `verificacion`, que pone el plano de control.
+     */
+    verify: verifyConfigSchema.optional(),
   }),
   inputs: inputsSchema,
   next: nextSchema,
@@ -427,6 +434,8 @@ export const FLOW_PROBLEM_CODES = [
   'review_author',
   /** Bundle pedido a un paso que no escribe, o Grabación del branch sin quien genere el bundle. */
   'recording_bundle',
+  /** Verificación pedida a un paso que no escribe, o salida que declara el campo reservado. */
+  'verify_step',
   'unknown_agent',
   'inactive_agent',
   /** Repo que no existe en el proyecto, está inactivo o es solo de referencia. */
@@ -533,8 +542,15 @@ export const RECORDING_OUTPUT_SCHEMA: FlowOutputSchema = {
 /** Campos de la salida de un paso, o `null` si ese paso no deja salida estructurada. */
 export function flowStepOutputFields(step: FlowStep): Record<string, FlowOutputField> | null {
   switch (step.type) {
-    case 'agent':
-      return step.config.output?.properties ?? null;
+    case 'agent': {
+      const declared = step.config.output?.properties ?? null;
+      if (step.config.verify === undefined) return declared;
+      // El campo de la verificación lo pone el plano de control, declare o no una salida.
+      return {
+        ...declared,
+        [VERIFY_OUTPUT_FIELD]: { type: 'string', enum: [...VERIFY_RESULTS] },
+      };
+    }
     case 'question':
       return {
         [QUESTION_OUTPUT_FIELD]: {
@@ -1282,6 +1298,24 @@ export function validateFlowDefinition(
             'config.bundle',
             'Solo un paso que escribe (repoAccess: write) genera el bundle: es el código de su branch.',
           );
+        }
+        if (step.config.verify !== undefined) {
+          if (step.config.repoAccess !== 'write') {
+            add(
+              'verify_step',
+              step,
+              'config.verify',
+              'Solo un paso que escribe (repoAccess: write) se verifica: los comandos corren sobre su trabajo.',
+            );
+          }
+          if (Object.hasOwn(step.config.output?.properties ?? {}, VERIFY_OUTPUT_FIELD)) {
+            add(
+              'verify_step',
+              step,
+              'config.output',
+              `Con verificación, el campo "${VERIFY_OUTPUT_FIELD}" de la salida lo pone code-mill: quítalo de la salida del paso.`,
+            );
+          }
         }
         const { output } = step.config;
         for (const name of output?.required ?? []) {

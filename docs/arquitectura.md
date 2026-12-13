@@ -388,7 +388,7 @@ La definición de un flujo es un objeto con `steps`: la lista de pasos. Cada pas
 - **Los agentes se citan por nombre** (`config.agent`), no por id: así una definición se puede exportar, importar y guardar en `seeds/`. La versión exacta se resuelve al crear la ejecución del flujo. Si después se renombra o desactiva un agente, el flujo guardado deja de ser válido: su pantalla lo avisa (la API devuelve `problems` en el detalle) y no se puede restaurar esa versión hasta corregirlo.
 - **Insumos** (`inputs`, en pasos Agente y Revisión): `request` (el pedido original, sí por defecto), `outputs` (salidas de pasos anteriores, enteras o solo algunos campos) y `files` (los archivos de un paso anterior).
 - **Referencias en textos:** una Entrega o una Pregunta pueden citar `{{paso.campo}}`.
-- **Configuración por tipo:** `agent`: `agent`, `repoAccess` (`read` por defecto) y `output`. `condition`: `step`, `field`, `branches` (`values` y `next`) y `otherwise`. `question`: `text`, `options` (`value` y `label`, de 2 a 5), `timeoutSeconds` y `defaultOption`; deja su respuesta en el campo `respuesta`. `review`: `agent`, `reviews` (un paso Agente anterior que escribe) y `maxRounds` (cuántas veces revisa como mucho, de 1 a 10); deja `veredicto` y `observaciones`. `recording`: `test` (un nombre fijo, o `step` y `field` de donde sale) y `source` (`base` o `branch`); deja `video` (`grabado` o `sin-video`) y `cambiosNativos`. En un paso Agente que escribe, `bundle` (fase 21): genera el bundle de JavaScript al terminar. `delivery`: `kind` `text`, `branch` o `files`.
+- **Configuración por tipo:** `agent`: `agent`, `repoAccess` (`read` por defecto) y `output`. `condition`: `step`, `field`, `branches` (`values` y `next`) y `otherwise`. `question`: `text`, `options` (`value` y `label`, de 2 a 5), `timeoutSeconds` y `defaultOption`; deja su respuesta en el campo `respuesta`. `review`: `agent`, `reviews` (un paso Agente anterior que escribe) y `maxRounds` (cuántas veces revisa como mucho, de 1 a 10); deja `veredicto` y `observaciones`. `recording`: `test` (un nombre fijo, o `step` y `field` de donde sale) y `source` (`base` o `branch`); deja `video` (`grabado` o `sin-video`) y `cambiosNativos`. En un paso Agente que escribe, `bundle` (fase 21): genera el bundle de JavaScript al terminar. Y `verify` (fase V1): comandos que el runner corre sobre el trabajo antes del push; la salida del paso gana `verificacion` (`paso`, `fallo` o `no-ejecutado`). `delivery`: `kind` `text`, `branch` o `files`.
 - **Del flujo entero**, junto a `steps` y opcionales: `maxCostUsd` (tope de costo) y `maxDurationSeconds` (tiempo máximo, de 60 s a 30 días; sin él, 24 horas).
 - Límites: 50 pasos, 10 destinos por paso, 30 campos por salida.
 
@@ -455,6 +455,7 @@ La definición de un flujo es un objeto con `steps`: la lista de pasos. Cada pas
 - una Revisión cuyo autor no es un paso Agente que escribe, o cuyo autor ya tiene otra Revisión (`review_author`);
 - dos pasos que escriben y pueden coincidir: abiertos en paralelo desde un mismo paso y sin camino entre ellos. Una Revisión cuenta como escritura si su autor escribe, porque le devuelve el trabajo;
 - `bundle` en un paso que no escribe, y una Grabación con `source: branch` sin un paso que escribe antes, o con uno que escribe antes y no genera el bundle (`recording_bundle`, fase 21);
+- `verify` en un paso que no escribe, o el campo `verificacion` declarado a mano en la salida de un paso con verificación (`verify_step`, fase V1);
 - agentes que no existen o están inactivos.
 
 ### Estados de una ejecución de flujo
@@ -588,6 +589,16 @@ Programado en la fase 19 (`reportFileDeliveries` en `notifier.ts` y `uploadFiles
 
 - **Archivos:** `files:write` ya estaba en el manifiesto; no hay que reinstalar ni actualizar ninguna app. El tope es el de los artefactos, 50 MiB por archivo. El orden de una pasada del sondeo es: avisos de pasos, entregas de archivos, preguntas abiertas y finales.
 - Desde la fase 20, si el video de una grabación supera el tope, el runner lo recomprime una vez con `ffmpeg`; si aún no cabe, el paso Grabación falla y el hilo lo dice.
+
+### Verificación de un paso que escribe
+
+Fase V1 ([`fases/verificacion-evaluacion/`](fases/verificacion-evaluacion/README.md)). Un paso Agente que escribe puede declarar `config.verify`: hasta 5 comandos (compilar, pruebas), cada uno como lista de argumentos y con su tiempo. Son datos del flujo y acaban como argumentos dentro del sandbox: se validan en `core` (`verification.ts`) y otra vez en el runner.
+
+- **Dónde corren.** En el sandbox del propio paso, sin motor: cuando el motor terminó bien, después de recoger la salida estructurada y el bundle, y **antes del push**. En el repo, en orden y hasta el primero que no pase, detrás de `timeout`. No reciben los marcadores de las APIs externas. Solo corren si el repo no tiene cambios sin commit y está en el branch del requerimiento: se verifica lo que se sube. Su tiempo sale del máximo de la ejecución, menos un margen para el push.
+- **El branch sube igual.** Una verificación que falla no impide el push: de ese branch parte la vuelta siguiente.
+- **Quién concluye.** El runner informa códigos de salida; el plano de control saca la conclusión (`verificationResult`) y la pone en el campo `verificacion` de la salida del paso: `paso`, `fallo` o `no-ejecutado` (el programa no existe o venció su tiempo). Ni el agente ni el runner pueden decir `paso`. Un runner que no informa lo pedido hace fallar el paso.
+- **Qué se guarda.** `runs.verification`: por comando, código, duración y el final de su salida, como dato.
+- **Límite.** El agente corre con permisos omitidos en ese mismo sandbox: puede cambiar las pruebas o el entorno. La verificación dice que el commit que se sube pasa los comandos en el sandbox donde se escribió; la señal independiente es el CI (fase V3).
 
 ### Tiempos, costo y concurrencia
 

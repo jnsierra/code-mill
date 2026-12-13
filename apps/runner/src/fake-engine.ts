@@ -63,13 +63,21 @@ async function filesUnder(dir: string): Promise<string[]> {
  * Con `artifacts`, además deja dos archivos en la carpeta de artefactos: una imagen
  * (`simulado.png`) y un documento (`simulado.md`) que lista los archivos que el paso recibió de
  * otros. Así se recorre sin motores un flujo que pasa archivos entre pasos y los entrega.
+ *
+ * Los comandos de verificación de un paso pasan todos, salvo con `verifyFails`: entonces el
+ * primero termina con código 1.
  */
 export function fakeEngineScript(
   seconds: number,
   sandboxRoot?: string,
-  options: { artifacts?: boolean } = {},
+  options: { artifacts?: boolean; verifyFails?: boolean } = {},
 ): FakeExecScript {
   return async ({ sandbox, argv, stdout, sleep }) => {
+    // Un comando de verificación (el runner los corre detrás de `timeout`): no es el motor.
+    if (argv[0] === 'timeout') {
+      stdout(`verificación simulada: ${options.verifyFails === true ? 'falla' : 'pasa'}\n`);
+      return options.verifyFails === true ? 1 : 0;
+    }
     const steps = Math.max(1, Math.round(seconds * 2));
     const codex = argv[0] === 'codex';
     const say = (text: string) => {

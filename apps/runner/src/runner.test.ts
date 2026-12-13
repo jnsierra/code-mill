@@ -26,7 +26,7 @@ import { FAKE_BRANCH_COMMIT } from './recording/fake.js';
 import { fakeEngineScript, outputSchemaInPrompt } from './fake-engine.js';
 import { ControlPlaneError, RunNotOwnedError } from './control-plane.js';
 import type { EngineProfile, EngineProfiles } from './engine-profiles.js';
-import { runJob } from './job.js';
+import { VERIFY_PUSH_MARGIN_SECONDS, runJob } from './job.js';
 import {
   NoRepo,
   RepoMirror,
@@ -71,6 +71,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     mcpServers: [],
     externalApis: [],
     structuredOutput: false,
+    verify: [],
     bundle: false,
     evidence: false,
     referenceRepos: [],
@@ -226,6 +227,243 @@ describe('una ejecución que escribe', () => {
     });
     expect(controlPlane.events.get(job.runId)?.at(-1)).toEqual({ type: 'push', payload: PUSHED });
     expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'succeeded', costUsd: 0.25 });
+  });
+
+  describe('con comandos de verificación', () => {
+    const VERIFY = [
+      { name: 'tipos', run: ['pnpm', 'typecheck'], timeoutSeconds: 300 },
+      { name: 'pruebas', run: ['pnpm', 'test', '--run'], timeoutSeconds: 900 },
+    ];
+    /** Con tiempo de sobra: el del trabajo de ejemplo (60 s) no deja correr ningún comando. */
+    const verifyJob = (overrides: Partial<RunnerJob> = {}) =>
+      writeJob({ verify: VERIFY, maxDurationSeconds: 3600, ...overrides });
+    /** El motor responde como siempre; cada comando de verificación sale con su código. */
+    const verifying =
+      (codes: Record<string, number>): FakeExecScript =>
+      async (context) => {
+        if (context.argv[0] !== 'timeout') return quickScript(context);
+        const program = context.argv.slice(6).join(' ');
+        context.stdout(`salida de ${program}\n`);
+        context.stderr('aviso\n');
+        return codes[program] ?? 0;
+      };
+
+    it('los corre en el repo, detrás de timeout, después del motor y antes del push', async () => {
+      const driver = new FakeSandboxDriver({ script: verifying({}) });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const calls: { argv: readonly string[]; cwd: string | undefined; env: unknown }[] = [];
+      const exec = driver.exec.bind(driver);
+      driver.exec = (name, argv, options) => {
+        if (argv[0] === 'timeout') calls.push({ argv, cwd: options?.cwd, env: options?.env });
+        return exec(name, argv, options);
+      };
+      const job = verifyJob();
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(calls).toEqual([
+        {
+          argv: ['timeout', '-s', 'TERM', '-k', '10', '300', 'pnpm', 'typecheck'],
+          cwd: '/srv/repos/demo',
+          env: undefined,
+        },
+        {
+          argv: ['timeout', '-s', 'TERM', '-k', '10', '900', 'pnpm', 'test', '--run'],
+          cwd: '/srv/repos/demo',
+          env: undefined,
+        },
+      ]);
+      // Antes de correrlos mira el estado del repo (`git`): eso no es parte del orden.
+      expect(driver.calls.filter((call) => !call.endsWith(' git')).slice(-5)).toEqual([
+        `copyOut ${job.sandboxName} /home/agent/artifacts`,
+        `exec ${job.sandboxName} timeout`,
+        `exec ${job.sandboxName} timeout`,
+        `deliver ${job.sandboxName}`,
+        `remove ${job.sandboxName}`,
+      ]);
+      const finished = controlPlane.finished.get(job.runId);
+      expect(finished?.status).toBe('succeeded');
+      expect(finished?.verification).toMatchObject([
+        { name: 'tipos', exitCode: 0, timedOut: false, tail: 'salida de pnpm typecheck\naviso\n' },
+        { name: 'pruebas', exitCode: 0, timedOut: false },
+      ]);
+    });
+
+    it('se detiene en el primero que falla, y el branch sube igual', async () => {
+      const driver = new FakeSandboxDriver({ script: verifying({ 'pnpm typecheck': 2 }) });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob();
+      await runJob(job, { ...env(driver), repos }).done;
+
+      const finished = controlPlane.finished.get(job.runId);
+      expect(finished?.status).toBe('succeeded');
+      expect(finished?.verification).toMatchObject([
+        { name: 'tipos', exitCode: 2, timedOut: false },
+      ]);
+      expect(repos.delivered).toHaveLength(1);
+      expect(controlPlane.kinds(job.runId)).toContain('push');
+    });
+
+    it('un comando que timeout corta queda como vencido', async () => {
+      const driver = new FakeSandboxDriver({ script: verifying({ 'pnpm typecheck': 124 }) });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob();
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(controlPlane.finished.get(job.runId)?.verification).toMatchObject([
+        { name: 'tipos', exitCode: 124, timedOut: true },
+      ]);
+    });
+
+    it('un comando que el plano de control mandó mal no se ejecuta', async () => {
+      const driver = new FakeSandboxDriver({ script: verifying({}) });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob({
+        verify: [{ name: 'malo', run: ['--version'], timeoutSeconds: 300 }],
+      });
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(driver.calls.filter((call) => call.endsWith(' timeout'))).toEqual([]);
+      expect(controlPlane.finished.get(job.runId)?.verification).toEqual([
+        {
+          name: 'malo',
+          exitCode: 126,
+          timedOut: false,
+          durationMs: 0,
+          tail: 'el comando no es válido',
+        },
+      ]);
+    });
+
+    it('con cambios sin commit no corre nada: se verifica lo que se sube', async () => {
+      const driver = new FakeSandboxDriver({
+        script: verifying({}),
+        git: { status: ' M src/a.ts\n?? nuevo.ts\n' },
+      });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob();
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(driver.calls.filter((call) => call.endsWith(' timeout'))).toEqual([]);
+      expect(controlPlane.finished.get(job.runId)?.verification).toEqual([
+        {
+          name: 'tipos',
+          exitCode: 126,
+          timedOut: false,
+          durationMs: 0,
+          tail: 'quedaron cambios sin commit en el repo (2 archivos)',
+        },
+      ]);
+      // Lo que sí tiene commit sube igual.
+      expect(repos.delivered).toHaveLength(1);
+    });
+
+    it('fuera del branch del requerimiento tampoco corre nada', async () => {
+      const driver = new FakeSandboxDriver({
+        script: verifying({}),
+        git: { head: 'a'.repeat(40), branchHead: 'b'.repeat(40) },
+      });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob();
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(driver.calls.filter((call) => call.endsWith(' timeout'))).toEqual([]);
+      expect(controlPlane.finished.get(job.runId)?.verification).toMatchObject([
+        {
+          name: 'tipos',
+          exitCode: 126,
+          tail: 'el repo del sandbox no está en el branch code-mill/abc12345',
+        },
+      ]);
+    });
+
+    it('un comando no se lleva el tiempo que la ejecución necesita para subir el branch', async () => {
+      const driver = new FakeSandboxDriver({ script: verifying({}) });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const seconds: number[] = [];
+      const exec = driver.exec.bind(driver);
+      driver.exec = (name, argv, options) => {
+        if (argv[0] === 'timeout') seconds.push(Number(argv[5]));
+        return exec(name, argv, options);
+      };
+      // Quedan unos 240 s; menos el margen del push, menos que los 300 y 900 pedidos.
+      const job = writeJob({
+        verify: VERIFY,
+        maxDurationSeconds: 240 + VERIFY_PUSH_MARGIN_SECONDS,
+      });
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(seconds).toHaveLength(2);
+      for (const value of seconds) {
+        expect(value).toBeGreaterThan(200);
+        expect(value).toBeLessThanOrEqual(240);
+      }
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    });
+
+    it('sin tiempo para correrlo queda como vencido, y el branch sube', async () => {
+      const driver = new FakeSandboxDriver({ script: verifying({}) });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = writeJob({ verify: VERIFY, maxDurationSeconds: VERIFY_PUSH_MARGIN_SECONDS + 5 });
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(driver.calls.filter((call) => call.endsWith(' timeout'))).toEqual([]);
+      expect(controlPlane.finished.get(job.runId)).toMatchObject({
+        status: 'succeeded',
+        verification: [{ name: 'tipos', exitCode: 124, timedOut: true, durationMs: 0 }],
+      });
+      expect(repos.delivered).toHaveLength(1);
+    });
+
+    it('la salida se guarda sin caracteres que la base no admite', async () => {
+      const dirty: FakeExecScript = (context) => {
+        if (context.argv[0] !== 'timeout') return quickScript(context);
+        context.stdout('antes\u0000después \ud83d');
+        return Promise.resolve(1);
+      };
+      const driver = new FakeSandboxDriver({ script: dirty });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob();
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(controlPlane.finished.get(job.runId)?.verification).toMatchObject([
+        { name: 'tipos', exitCode: 1, tail: 'antesdespués \ufffd' },
+      ]);
+    });
+
+    it('cancelar mientras corre un comando no sube nada e informa cancelled', async () => {
+      let commandRunning = false;
+      const hanging: FakeExecScript = async (context) => {
+        if (context.argv[0] !== 'timeout') return quickScript(context);
+        commandRunning = true;
+        await context.sleep(60_000);
+        return 0;
+      };
+      const driver = new FakeSandboxDriver({ script: hanging });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob();
+      const running = runJob(job, { ...env(driver), repos });
+      await until(() => commandRunning);
+      running.stop('cancel');
+      await running.done;
+
+      expect(repos.delivered).toEqual([]);
+      expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'cancelled' });
+      expect(driver.calls.at(-1)).toBe(`remove ${job.sandboxName}`);
+    });
+
+    it('si el motor falla no se verifica nada', async () => {
+      const failing: FakeExecScript = (context) => {
+        if (context.argv[0] !== 'timeout') context.stdout(say('no pude'));
+        return Promise.resolve(context.argv[0] === 'timeout' ? 0 : 1);
+      };
+      const driver = new FakeSandboxDriver({ script: failing });
+      const repos = new FakeRepos(driver, () => Promise.resolve(PUSHED));
+      const job = verifyJob();
+      await runJob(job, { ...env(driver), repos }).done;
+
+      expect(driver.calls.filter((call) => call.endsWith(' timeout'))).toEqual([]);
+      expect(controlPlane.finished.get(job.runId)?.status).toBe('failed');
+    });
   });
 
   it('una ejecución de solo lectura no trae nada del sandbox', async () => {

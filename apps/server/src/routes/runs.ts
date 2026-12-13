@@ -279,7 +279,10 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
   app.get(`${P}/runs/:id`, { config: { access: 'lector' } }, async (request) => {
     const { id } = idParamsSchema.parse(request.params);
     const run = await loadRunSummary(db, requireProject(request).id, id);
-    const [stored] = await db.select({ output: runs.output }).from(runs).where(eq(runs.id, id));
+    const [stored] = await db
+      .select({ output: runs.output, verification: runs.verification })
+      .from(runs)
+      .where(eq(runs.id, id));
     const [usedSkills, files] = await Promise.all([
       db
         .select({ id: skills.id, name: skills.name, version: skillVersions.version })
@@ -300,7 +303,13 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
         .where(eq(runArtifacts.runId, id))
         .orderBy(asc(runArtifacts.name)),
     ]);
-    return { run, output: stored?.output ?? null, skills: usedSkills, artifacts: files };
+    return {
+      run,
+      output: stored?.output ?? null,
+      verification: stored?.verification ?? null,
+      skills: usedSkills,
+      artifacts: files,
+    };
   });
 
   app.get(`${P}/runs/:id/events`, { config: { access: 'lector' } }, async (request) => {

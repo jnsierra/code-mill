@@ -1,4 +1,4 @@
-import { ACTIVE_RUN_STATUSES, WORK_BRANCH_PREFIX } from '@code-mill/core';
+import { ACTIVE_RUN_STATUSES, WORK_BRANCH_PREFIX, type RunVerification } from '@code-mill/core';
 import { sql } from 'drizzle-orm';
 import {
   bigint,
@@ -82,6 +82,11 @@ export const runs = pgTable(
     }),
     /** Salida estructurada del paso, ya validada contra su esquema. */
     output: jsonb('output').$type<Record<string, unknown>>(),
+    /**
+     * Resultado de los comandos de verificación de un paso que escribe (fase V1), tal como lo
+     * informó el runner y ya validado. Vacío: el paso no declara verificación o no llegó a ella.
+     */
+    verification: jsonb('verification').$type<RunVerification>(),
     /**
      * Prueba que graba una ejecución `recording`, relativa a la carpeta de pruebas de la receta
      * del runner. Es un dato: el runner la valida antes de ejecutar nada.

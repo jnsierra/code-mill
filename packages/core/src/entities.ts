@@ -15,6 +15,7 @@ import { agentParametersSchema, externalApisSchema } from './external-apis.js';
 import { mcpServersSchema } from './mcp.js';
 import { runStatusSchema } from './run-status.js';
 import { skillImprovementStatusSchema } from './skill-improvements.js';
+import { runVerificationSchema } from './verification.js';
 
 /*
  * Un esquema por entidad del modelo de datos, con la forma en que la entidad sale de la base.
@@ -396,6 +397,8 @@ export const runSchema = z.object({
   flowRunStepId: id.nullable(),
   /** Salida estructurada del paso, ya validada contra su esquema. */
   output: json.nullable(),
+  /** Lo que informó el runner de los comandos de verificación del paso. `null`: no se verifica. */
+  verification: runVerificationSchema.nullable(),
   /**
    * Prueba que graba una ejecución `recording`: ruta relativa a la carpeta de pruebas de la
    * receta. Es un dato: el runner comprueba que sea un archivo de esa carpeta.

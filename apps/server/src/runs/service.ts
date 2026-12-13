@@ -5,6 +5,7 @@ import {
   RECORDING_LIMITS,
   RUNNER_LOST_AFTER_SECONDS,
   SANDBOX_OUTPUT_FILE,
+  VERIFY_OUTPUT_FIELD,
   assertRunTransition,
   buildRunPrompt,
   isTerminalRunStatus,
@@ -17,6 +18,8 @@ import {
   sandboxNameForRun,
   settingsSchema,
   shortIdOf,
+  verificationMismatch,
+  verificationResult,
   workBranchName,
   workBranchProblem,
   recordingTestNameProblem,
@@ -28,6 +31,7 @@ import {
   type RunKind,
   type RunOrigin,
   type RunStatus,
+  type RunVerification,
   type RunnerEvent,
   type RunnerFinishRequest,
   type RunnerJob,
@@ -48,6 +52,7 @@ import {
   loadRunInputFiles,
   loadStepInputFiles,
   loadStepOutputSchema,
+  loadStepVerify,
 } from '../flows/step-output.js';
 import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
 import { HttpError } from '../http-error.js';
@@ -739,6 +744,11 @@ async function buildAgentJob(
     run.flowRunStepId !== null &&
     run.repoAccess === 'write' &&
     (await loadStepBundle(tx, run.flowRunStepId));
+  // Y declarar comandos de verificación, que el runner corre sobre su trabajo antes del push.
+  const verify =
+    run.flowRunStepId !== null && run.repoAccess === 'write'
+      ? await loadStepVerify(tx, run.flowRunStepId)
+      : [];
   // Y puede pedir la carpeta de evidencias del proyecto, que el runner monta de solo lectura.
   const evidence = run.flowRunStepId !== null && (await loadStepEvidence(tx, run.flowRunStepId));
   // Los demás repos del proyecto, de solo lectura: los recibe toda ejecución de agente.
@@ -832,6 +842,7 @@ async function buildAgentJob(
     externalApis: await resolveExternalApis(tx, row.project.id, row.version, secretsKey),
     structuredOutput: outputSchema !== null,
     bundle,
+    verify,
     evidence,
     referenceRepos,
     inputFiles,
@@ -1134,8 +1145,27 @@ export async function finishRun(
         }
       }
     }
+    // Un paso que declara verificación solo termina bien si el runner informó sus comandos. La
+    // conclusión la saca el plano de control con los códigos de salida y pisa lo que el agente
+    // haya escrito en ese campo: `paso` no lo puede decir quien hizo el trabajo.
+    let verification: RunVerification | null = null;
+    if (final === 'succeeded' && run.flowRunStepId !== null && run.repoAccess === 'write') {
+      const commands = await loadStepVerify(tx, run.flowRunStepId);
+      if (commands.length > 0) {
+        const mismatch = verificationMismatch(commands, result.verification ?? []);
+        if (mismatch === null) {
+          verification = result.verification ?? [];
+          output = { ...output, [VERIFY_OUTPUT_FIELD]: verificationResult(verification) };
+        } else {
+          final = 'failed';
+          error = `El runner no informó la verificación del paso: ${mismatch}`;
+          output = null;
+        }
+      }
+    }
     await transition(tx, run, final, {
-      output,
+      output: final === 'succeeded' ? output : null,
+      verification,
       error: final === 'succeeded' || final === 'cancelled' ? null : error,
       ...(result.costUsd === undefined ? {} : { costUsd: result.costUsd }),
     });

@@ -82,6 +82,19 @@ Un proyecto pasa a tener varios repos de git, cada uno con su cuenta, y cada san
 | R2 | [R2-repo-por-ejecucion.md](multi-repo/R2-repo-por-ejecucion.md) | Cada ejecución en su repo: repo del agente, repo del paso, branch por repo | Código terminado (12 dic 2026); falta la prueba con un runner real y dos repos reales |
 | R3 | [R3-carpeta-de-referencia.md](multi-repo/R3-carpeta-de-referencia.md) | Carpeta de referencia del host, sincronizada por el runner y montada de solo lectura | Código terminado y probado con `sbx` sin motor (12 dic 2026); falta definir `RUNNER_REFERENCE_DIR` y probar con repos reales |
 
+## Verificación determinista y banco de casos
+
+La fábrica ejecuta las pruebas del proyecto y lee el CI antes de decir "terminado", y las corridas reales se guardan como casos para comparar una configuración nueva con la vigente. Decisiones, fases y lo que cada una tiene que respetar, en [`verificacion-evaluacion/README.md`](verificacion-evaluacion/README.md). Rama `verificacion-evaluacion`.
+
+| Fase | Archivo | Entrega | Estado |
+|---|---|---|---|
+| V1 | [V1-comandos-de-verificacion.md](verificacion-evaluacion/V1-comandos-de-verificacion.md) | Un paso que escribe declara comandos; el runner los corre antes del push y la salida gana `verificacion` | Código terminado y probado (12 dic 2026); falta recorrerla en el panel y de punta a punta con un motor |
+| V2 | — | El fallo vuelve al autor; formulario; `desarrollo-jira` con verificación | Pendiente |
+| V3 | — | Resultado del CI del branch (`ci-check`) | Pendiente |
+| E1 | — | Corridas de evaluación: commit fijo y pasos repetidos | Pendiente |
+| E2 | — | Casos, evaluaciones y comparación por la API | Pendiente |
+| E3 | — | Panel de evaluación | Pendiente |
+
 ## Aplazada
 
 | Fase | Archivo | Entrega | Estado |
