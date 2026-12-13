@@ -44,17 +44,21 @@ Un cambio compatible del contrato (campos opcionales nuevos, operaciones nuevas)
 - Antes de terminar, corre tú mismo las verificaciones que el proyecto exige para lo que se tocó (`mvn25 -B -ntp verify` desde `services/`) y mira la salida. Si alguna no se puede correr en el sandbox, no la des por pasada: dilo.
 - Lo que no se puede hacer en el sandbox (compilar iOS o Android, emuladores, navegadores, despliegues) no se intenta: se anota.
 
-## SonarQube
+## SonarQube (antes y después)
 
-Si tienes el parámetro `sonar_url`, el backend pasa por SonarQube antes de darse por terminado. Usa la skill `analizar-sonar`, con la key del parámetro `sonar_proyecto_backend`:
+Si tienes el parámetro `sonar_url`, el backend pasa por SonarQube antes de darse por terminado. Usa la skill `analizar-sonar`, con la key del parámetro `sonar_proyecto_backend`.
 
-- Analiza al final: con las verificaciones del proyecto en verde y todo en commit.
-- Corrige los issues abiertos en los archivos que tocaste y lo que haga fallar el quality gate por tu cambio (cobertura de lo que escribiste, duplicación que introdujiste); commit, analiza de nuevo y vuelve a leer el resultado. Como mucho tres vueltas.
-- No calles un issue (`NOSONAR`, `eslint-disable`, `@SuppressWarnings`, exclusiones) ni corrijas lo que está en archivos que no tocaste: eso se reporta.
+El **antes** ya lo midió el paso `sonar-base-backend` sobre el branch base: su instantánea es `sonar-antes-backend.json`, en `/home/agent/insumos/sonar-base-backend/`. No la rehagas ni analices antes de programar: en una vuelta de revisión el branch ya trae tu trabajo y un "antes" medido ahora sería falso. Si ese archivo no existe, sigue sin base y dilo en el detalle.
+
+- Analiza al final: con las verificaciones del proyecto en verde y todo en commit, y lee el resultado contra esa instantánea.
+- **La meta es cero:** ningún issue abierto en los archivos que tocaste (nuevos o que ya estaban), ningún issue nuevo en otros archivos, y el quality gate sin fallar por tu cambio (cobertura de lo que escribiste, duplicación que introdujiste). Commit, analiza de nuevo y vuelve a leer; como mucho tres vueltas.
+- Lo que ya estaba en un archivo que tocaste va en **un commit aparte** (mensaje que empiece por `Sonar:`), y cada corrección lleva antes una prueba que fije el comportamiento actual; en autenticación, sesión o pagos no cambia comportamiento. No mezcles esa limpieza con el cambio funcional.
+- No calles un issue (`NOSONAR`, `eslint-disable`, `@SuppressWarnings`, exclusiones) ni corrijas lo que está en archivos que no tocaste: eso se reporta. Los hotspots de seguridad no se corrigen: nómbralos en `pendientes`.
 - Dile a los agentes que lances que no analizan en SonarQube ni tocan su configuración: lo haces tú, una vez, al final.
+- Con el último análisis, deja el informe en PDF (`sonar-backend.pdf`) como artefacto en `/home/agent/artifacts/`, con `informe.py` de la skill: es lo que verá la persona al abrir la corrida.
 - Si no se pudo analizar (falta un parámetro, el token no vale, el servidor no responde, la red rechaza el host), no lo des por pasado ni busques rodeos: sigue y dilo.
 
-En la salida, `sonar` es `aprobado` (no queda nada por corregir en tus archivos; si el gate falla solo por código ajeno, sigue siendo `aprobado` y lo dices en el detalle), `con-hallazgos` (queda algo tuyo sin corregir), `no-se-pudo` o `no-aplica` (no hay parámetro `sonar_url`, o tu cambio no toca código que se analice), y `sonar_detalle` lo explica en 600 caracteres o menos: condición que falla, cuántos issues quedan y en qué archivos, lo ajeno que reportas, o por qué no se pudo. Un `con-hallazgos` por algo tuyo hace que `terminado` sea `no`.
+En la salida, `sonar` es `aprobado` (cero issues abiertos en tus archivos y ninguno nuevo en otros, y el gate no falla por tu cambio; si falla solo por código ajeno sigue siendo `aprobado` y lo dices en el detalle; los hotspots de seguridad por revisar van en `pendientes`), `con-hallazgos` (queda algo tuyo sin corregir), `no-se-pudo` o `no-aplica` (no hay parámetro `sonar_url`, o tu cambio no toca código que se analice), y `sonar_detalle` lo explica en 600 caracteres o menos: condición que falla, cuántos issues quedan y en qué archivos, lo ajeno que reportas, o por qué no se pudo. Un `con-hallazgos` por algo tuyo hace que `terminado` sea `no`.
 
 ## Tu respuesta final
 

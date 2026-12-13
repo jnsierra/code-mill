@@ -286,7 +286,7 @@
       {
         "key": "iniciar-backend",
         "name": "Backend: subtarea en curso",
-        "next": ["nivel-backend"],
+        "next": ["sonar-base-backend"],
         "type": "agent",
         "config": {
           "agent": "dev-jira-iniciar",
@@ -313,6 +313,41 @@
             {
               "step": "subtareas",
               "fields": ["sub_backend"]
+            }
+          ],
+          "request": false
+        }
+      },
+      {
+        "key": "sonar-base-backend",
+        "name": "Backend: línea base de SonarQube (antes de programar)",
+        "next": ["nivel-backend"],
+        "type": "agent",
+        "config": {
+          "agent": "dev-sonar-base",
+          "output": {
+            "type": "object",
+            "required": ["sonar_base", "detalle"],
+            "properties": {
+              "sonar_base": {
+                "enum": ["listo", "no-se-pudo", "no-aplica"],
+                "type": "string",
+                "description": "\"listo\" si dejaste la instantánea sonar-antes-<sistema>.json; \"no-se-pudo\" si no hubo análisis; \"no-aplica\" si no hay parámetro sonar_url o el sistema no tiene código que se analice."
+              },
+              "detalle": {
+                "type": "string",
+                "description": "Una o dos líneas: cuántos issues y hotspots abiertos tenía el sistema y el estado del gate, o el motivo de que no se pudo; máximo 600 caracteres."
+              }
+            }
+          },
+          "repoAccess": "read"
+        },
+        "inputs": {
+          "files": [],
+          "outputs": [
+            {
+              "step": "insumos",
+              "fields": ["plan_backend"]
             }
           ],
           "request": false
@@ -401,6 +436,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-backend"
             }
           ],
           "outputs": [
@@ -430,6 +468,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-backend"
             }
           ],
           "outputs": [
@@ -512,6 +553,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-backend"
             }
           ],
           "outputs": [
@@ -541,6 +585,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-backend"
             }
           ],
           "outputs": [
@@ -638,7 +685,7 @@
       {
         "key": "iniciar-web",
         "name": "Web: subtarea en curso",
-        "next": ["nivel-web"],
+        "next": ["sonar-base-web"],
         "type": "agent",
         "config": {
           "agent": "dev-jira-iniciar",
@@ -665,6 +712,41 @@
             {
               "step": "subtareas",
               "fields": ["sub_web"]
+            }
+          ],
+          "request": false
+        }
+      },
+      {
+        "key": "sonar-base-web",
+        "name": "Web: línea base de SonarQube (antes de programar)",
+        "next": ["nivel-web"],
+        "type": "agent",
+        "config": {
+          "agent": "dev-sonar-base",
+          "output": {
+            "type": "object",
+            "required": ["sonar_base", "detalle"],
+            "properties": {
+              "sonar_base": {
+                "enum": ["listo", "no-se-pudo", "no-aplica"],
+                "type": "string",
+                "description": "\"listo\" si dejaste la instantánea sonar-antes-<sistema>.json; \"no-se-pudo\" si no hubo análisis; \"no-aplica\" si no hay parámetro sonar_url o el sistema no tiene código que se analice."
+              },
+              "detalle": {
+                "type": "string",
+                "description": "Una o dos líneas: cuántos issues y hotspots abiertos tenía el sistema y el estado del gate, o el motivo de que no se pudo; máximo 600 caracteres."
+              }
+            }
+          },
+          "repoAccess": "read"
+        },
+        "inputs": {
+          "files": [],
+          "outputs": [
+            {
+              "step": "insumos",
+              "fields": ["plan_web"]
             }
           ],
           "request": false
@@ -753,6 +835,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-web"
             }
           ],
           "outputs": [
@@ -782,6 +867,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-web"
             }
           ],
           "outputs": [
@@ -864,6 +952,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-web"
             }
           ],
           "outputs": [
@@ -893,6 +984,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-web"
             }
           ],
           "outputs": [
@@ -990,7 +1084,7 @@
       {
         "key": "iniciar-movil",
         "name": "Móvil: subtarea en curso",
-        "next": ["nivel-movil"],
+        "next": ["sonar-base-movil"],
         "type": "agent",
         "config": {
           "agent": "dev-jira-iniciar",
@@ -1017,6 +1111,41 @@
             {
               "step": "subtareas",
               "fields": ["sub_movil"]
+            }
+          ],
+          "request": false
+        }
+      },
+      {
+        "key": "sonar-base-movil",
+        "name": "Móvil: línea base de SonarQube (antes de programar)",
+        "next": ["nivel-movil"],
+        "type": "agent",
+        "config": {
+          "agent": "dev-sonar-base",
+          "output": {
+            "type": "object",
+            "required": ["sonar_base", "detalle"],
+            "properties": {
+              "sonar_base": {
+                "enum": ["listo", "no-se-pudo", "no-aplica"],
+                "type": "string",
+                "description": "\"listo\" si dejaste la instantánea sonar-antes-<sistema>.json; \"no-se-pudo\" si no hubo análisis; \"no-aplica\" si no hay parámetro sonar_url o el sistema no tiene código que se analice."
+              },
+              "detalle": {
+                "type": "string",
+                "description": "Una o dos líneas: cuántos issues y hotspots abiertos tenía el sistema y el estado del gate, o el motivo de que no se pudo; máximo 600 caracteres."
+              }
+            }
+          },
+          "repoAccess": "read"
+        },
+        "inputs": {
+          "files": [],
+          "outputs": [
+            {
+              "step": "insumos",
+              "fields": ["plan_movil"]
             }
           ],
           "request": false
@@ -1105,6 +1234,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-movil"
             }
           ],
           "outputs": [
@@ -1134,6 +1266,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-movil"
             }
           ],
           "outputs": [
@@ -1216,6 +1351,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-movil"
             }
           ],
           "outputs": [
@@ -1245,6 +1383,9 @@
           "files": [
             {
               "step": "insumos"
+            },
+            {
+              "step": "sonar-base-movil"
             }
           ],
           "outputs": [

@@ -331,6 +331,36 @@ Si falla 1, 2 o 3 se replantea con el usuario: no se mete el token en el sandbox
 - Cobertura o duplicación del código nuevo pueden hacer fallar el gate: más trabajo del autor y más probable agotar las tres vueltas de la Revisión.
 - El hook `pre-push`, `AGENTS.md` y el CI de SonarQube de hnba están en su branch `chore/sonarqube-poc`, sin integrar, y el flujo no los usa: el runner hace push con su propio hook.
 
+### SonarQube antes y después (13 dic 2026) — preparado en el repo, sin guardar en el panel
+
+Decisión del usuario: SonarQube Community no analiza ramas, así que se mide el sistema **antes y después** del desarrollo y no debe quedar nada por corregir (opción A: cero issues en los archivos que el cambio toca, nuevos o viejos; cero issues nuevos en otros archivos; sin tocar lo ajeno lejos del cambio). Y que quien mire la corrida encuentre un PDF con el antes y el después. Esto sustituye lo anterior ("solo lo propio, por la ventana de 30 días").
+
+| Pieza | Cambio |
+|---|---|
+| Flujo, versión 5 (borrador) | 3 pasos nuevos, `sonar-base-backend`, `-web` y `-movil` (38 pasos): un agente de solo lectura por sistema, justo después de `iniciar-<s>`, que analiza el branch base y deja el artefacto `sonar-antes-<s>.json`. Lo reciben, por `inputs.files`, los autores (`orq-` y `directo-`) y las Revisiones. Va en un paso aparte porque cada vuelta de Revisión arranca un sandbox nuevo, un autor no puede medir "antes" después de haber programado, y `inputs.files` solo entrega la última vuelta buena del paso nombrado |
+| Agente `dev-sonar-base` (nuevo) | Rol en `agentes/dev-sonar-base.md` (cita el secreto de SonarQube: no va en `seeds/`). Lleva lo mismo que los autores: skill `analizar-sonar`, `preparar-java`, `preparar-node`, API `sonar` y parámetros `sonar_*` |
+| Skill `analizar-sonar` | `foto.sh` (instantánea completa en JSON: gate, medidas, todos los issues abiertos paginados, hotspots y líneas nuevas por archivo), `comparar.py` (aplica la regla A) e `informe.py` (PDF con solo la biblioteca estándar de Python: la imagen del sandbox trae `python3` sin librerías ni red). `resultado.sh` es ahora un envoltorio de los dos primeros; recibe la instantánea de antes como quinto argumento |
+| Roles de los cuatro que programan | "La meta es cero", la limpieza de lo viejo en un **commit aparte** (`Sonar: …`) y con una prueba que fije el comportamiento antes de cambiarlo, y el PDF `sonar-<sistema>.pdf` como artefacto |
+| `revisor-codex` | Usa la base del paso `sonar-base`, no la rehace (tiene 40 min). Un issue viejo en un archivo del autor, uno nuevo en otro archivo, o una limpieza mezclada con el cambio funcional, es observación |
+
+**El PDF** sale de los JSON de los scripts y no lleva la URL de SonarQube ni la key. Queda como artefacto del paso del autor, uno por sistema, y el panel lo ofrece como descarga (`StepFiles`: imágenes y video se ven aquí, el resto se descarga; no se abre un artefacto como página).
+
+**Riesgos que hay que decir**
+- Con "cero en todo archivo que se toca", un cambio chico en un archivo viejo puede arrastrar mucha limpieza, y se pueden agotar las tres vueltas (`con-hallazgos`). En autenticación, sesión o pagos, la limpieza no debe cambiar comportamiento (por eso lleva prueba primero y commit aparte).
+- Los hotspots de seguridad no son issues: no se "corrigen". Se listan y van a `pendientes`.
+- Un autor ahora recibe un archivo más: `maxInputFiles` es 20 y `insumos` ya manda los recursos del Figma.
+- Dos corridas a la vez sobre el mismo sistema se pisan el análisis (el servidor guarda uno por key): hay que serializarlas.
+- El doble análisis (base y cambio) duplica el tiempo de Maven.
+- `foto.sh` quita el prefijo `<key>:` de cada componente y asume que lo que queda es la ruta relativa a la carpeta analizada; en un multi-módulo Maven puede traer el módulo delante. Se comprueba con el servidor real.
+
+**Probado sin servidor** (un `curl` de mentira que responde como SonarQube, repo temporal): paginación con 1.100 issues, corregidos / viejos / nuevos propios / nuevos en archivo ajeno, hotspot, cobertura que falla el gate, sin instantánea de antes, y el PDF de varias páginas con tildes, revisado a la vista y con `pypdf`. `pnpm lint`, `pnpm test --project db` y `validar-flujo.ts` (38 pasos) sin problemas. **Sin probar:** todo lo que depende del servidor real y del sandbox (la viabilidad de arriba, más: el generador del PDF corriendo en el sandbox, el tiempo del doble análisis y la forma real de los componentes).
+
+### Subtareas del refinador que no bloquean y limpieza de Jira (13 dic 2026) — vivo en el panel
+
+- **Solo frena el desarrollo una subtarea `[Validar]` o `[Configurar]` abierta que diga `Bloquea: desarrollo`.** El refinador escribe esa línea (o `Bloquea: verificación`, la opción por defecto si duda) al crearla; `dev-caso` la lee y `insumos` solo se detiene por las que bloquean. Las demás se anotan al comienzo de `notas` ("Subtareas abiertas que no bloquean…") y `dev-jira-cierre` deja `estado: con-pendientes` y las lista. Una subtarea sin la línea no bloquea. Guardado en el panel el 13 dic: skills `validar-desarrollo` v5, `refinar-spec` v9, `refinar-preguntas` v11 y el rol de `dev-jira-cierre` v3 (el rol vivo más esta regla: el archivo del repo es la versión con SonarQube, aún sin activar).
+- **Limpieza de Jira al publicar.** El refinador anuncia en el resumen una sección "Limpieza de Jira" y, solo con "publicar", cierra con un comentario las subtareas que él creó y ya no aplican. **No puede borrar adjuntos**: el conector de Atlassian no ofrece esa operación. Lo avisa al final, claro, para que la persona borre a mano los SPEC anteriores. `validar-desarrollo` toma el `SPEC-<CLAVE>*.md` más reciente por fecha y lo guarda siempre como `SPEC-<CLAVE>.md`, porque Jira renombra con un identificador el adjunto nuevo cuando ya hay uno con ese nombre.
+- Probado con DA-69 (13 dic): publicar cerró DA-72 con comentario; el flujo se detuvo en `insumos` por DA-71, DA-78 y DA-79 (esto fue **antes** del cambio de "no bloquea"); `caso` tomó el SPEC con sufijo. Sin probar: que el flujo siga de `insumos` hacia los pasos de programación con subtareas abiertas que no bloquean.
+
 ### Queda por limpiar a mano
 
 - Jira: la subtarea **DA-63** (prueba de la fase 0, en DA-62).
