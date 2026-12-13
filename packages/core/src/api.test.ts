@@ -10,6 +10,7 @@ import {
   gitAccountProblem,
   gitAccountSchema,
   isSshRepoUrl,
+  updateProjectRepoRequestSchema,
   updateProjectRequestSchema,
 } from './api.js';
 import { ENGINE_PROFILE_PATTERN } from './enums.js';
@@ -69,12 +70,18 @@ describe('cuenta de git de un proyecto', () => {
     expect(https.error?.issues[0]?.path).toEqual(['gitAccount']);
   });
 
-  it('al editar se puede poner, cambiar o quitar (null)', () => {
-    expect(updateProjectRequestSchema.parse({ gitAccount: 'personal' })).toEqual({
+  it('al editar un repo se puede poner, cambiar o quitar (null)', () => {
+    expect(updateProjectRepoRequestSchema.parse({ gitAccount: 'personal' })).toEqual({
       gitAccount: 'personal',
     });
-    expect(updateProjectRequestSchema.parse({ gitAccount: null })).toEqual({ gitAccount: null });
-    expect(updateProjectRequestSchema.safeParse({ gitAccount: '-x' }).success).toBe(false);
+    expect(updateProjectRepoRequestSchema.parse({ gitAccount: null })).toEqual({
+      gitAccount: null,
+    });
+    expect(updateProjectRepoRequestSchema.safeParse({ gitAccount: '-x' }).success).toBe(false);
+  });
+
+  it('la cuenta de git ya no es un dato del proyecto: editarlo solo con ella no es un cambio', () => {
+    expect(updateProjectRequestSchema.safeParse({ gitAccount: 'personal' }).success).toBe(false);
   });
 });
 

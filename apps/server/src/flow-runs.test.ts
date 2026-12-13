@@ -259,13 +259,12 @@ beforeAll(async () => {
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
+  await ctx.setDefaultRepo(ctx.projectId, { repoUrl: 'https://github.com/example/demo.git' });
   const project = await root.request({
     method: 'PATCH',
     url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
-      repoUrl: 'https://github.com/example/demo.git',
-      defaultBranch: 'main',
     },
   });
   expect(project.statusCode, project.body).toBe(200);
@@ -2200,8 +2199,12 @@ describe('paso Grabación', () => {
       .map((event) => event.payload.status);
 
   it('el trabajo de una grabación lleva el nombre de la cuenta de git del proyecto', async () => {
-    const setAccount = (payload: Record<string, unknown>) =>
-      root.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
+    const setAccount = async (payload: Record<string, unknown>) =>
+      root.request({
+        method: 'PATCH',
+        url: `/api/projects/${projectId}/repos/${await ctx.defaultRepoId(projectId)}`,
+        payload,
+      });
     const edited = await setAccount({
       repoUrl: 'git@github.com:example/demo.git',
       gitAccount: 'banco',
@@ -2260,6 +2263,7 @@ describe('paso Grabación', () => {
       attempt: 1,
       project: {
         name: 'demo',
+        repoName: 'principal',
         repoUrl: 'https://github.com/example/demo.git',
         defaultBranch: 'main',
         forbiddenBranches: [],
@@ -2500,6 +2504,66 @@ describe('paso Grabación', () => {
       await advance();
       return job;
     }
+
+    it('con varios repos, graba el repo del paso que dejó el bundle; una Grabación del base puede nombrar el suyo', async () => {
+      const added = await root.request({
+        method: 'POST',
+        url: `/api/projects/${projectId}/repos`,
+        payload: { name: `movil-${(counter += 1)}`, repoUrl: 'git@github.com:example/movil.git' },
+      });
+      expect(added.statusCode, added.body).toBe(201);
+      const repo = added.json<{ repo: { id: string; name: string } }>().repo;
+      const definition = branchFlow();
+      const [writerStep, recordingStep, ...rest] = definition.steps;
+      const id = await launch({
+        steps: [
+          { ...writerStep, config: { ...writerStep?.config, repo: repo.name } },
+          recordingStep,
+          ...rest,
+        ],
+      });
+      await advance();
+      const writer = await develop(id);
+      expect(writer.project).toMatchObject({
+        repoName: repo.name,
+        repoUrl: 'git@github.com:example/movil.git',
+      });
+      const job = await (await createRecorder()).claimAny();
+      if (job?.kind !== 'recording') throw new Error('sin grabación');
+      // La Grabación no nombra repo: se graba el del bundle, no el principal.
+      expect(job.project).toMatchObject({
+        repoName: repo.name,
+        repoUrl: 'git@github.com:example/movil.git',
+      });
+      expect((await runsOf(id)).at(-1)?.run.repoId).toBe(repo.id);
+
+      // Del branch base, la Grabación dice su repo; sin decirlo, el principal.
+      await ctx.database.db.update(flowRunSteps).set({ runId: null });
+      await ctx.database.db.delete(runs);
+      await ctx.database.db.delete(flowRuns);
+      await launch({
+        steps: [
+          {
+            key: 'grabar',
+            type: 'recording',
+            config: { test: 'movimientos/lista.yaml', repo: repo.name },
+            next: ['otra'],
+          },
+          { key: 'otra', type: 'recording', config: { test: 'movimientos/lista.yaml' } },
+        ],
+      });
+      await advance();
+      const recorder = await createRecorder();
+      const named = await recorder.claimAny();
+      expect(named?.project.repoName).toBe(repo.name);
+      await recorder.call(`runs/${named?.runId ?? ''}/started`);
+      await recorder.call(`runs/${named?.runId ?? ''}/finish`, {
+        status: 'succeeded',
+        recording: { video: true, nativeChanges: [] },
+      });
+      await advance();
+      expect((await recorder.claimAny())?.project.repoName).toBe('principal');
+    });
 
     it('solo JavaScript: el trabajo trae el branch y el bundle, que el runner descarga, y entrega el video', async () => {
       const id = await launch(branchFlow());

@@ -7,6 +7,7 @@ const run = {
   agentId: '0b2f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f12',
   agentVersionId: '0b2f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f13',
   projectId: '0b2f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f14',
+  repoId: '5d1f6c1e-6d0a-4b8e-9d55-0a4a3f0c9f15',
   origin: 'slack',
   instruction: '¿Qué hace este repo?',
   status: 'queued',

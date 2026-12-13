@@ -1,0 +1,158 @@
+<mxfile host="app.diagrams.net" version="24.7.17">
+  <diagram id="code-mill-alto-nivel" name="Alto nivel">
+    <mxGraphModel dx="1600" dy="900" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="usuarios" value="Usuarios y canales permitidos" style="shape=umlActor;verticalLabelPosition=bottom;verticalAlign=top;html=1;whiteSpace=wrap;strokeColor=#4a5468;fontColor=#141a2a;" vertex="1" parent="1">
+          <mxGeometry x="90" y="10" width="30" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="slack" value="&lt;b&gt;Slack&lt;/b&gt;&lt;br&gt;hilos y menciones a @agente" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#c3c9d5;fontColor=#141a2a;" vertex="1" parent="1">
+          <mxGeometry x="20" y="140" width="170" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="admin" value="&lt;b&gt;Personas del panel&lt;/b&gt;&lt;br&gt;admin, operador, lector" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#c3c9d5;fontColor=#141a2a;" vertex="1" parent="1">
+          <mxGeometry x="20" y="250" width="170" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="control" value="Plano de control (Docker Compose) — determinista, sin LLM" style="swimlane;whiteSpace=wrap;html=1;startSize=30;rounded=1;fillColor=#e6ebfd;strokeColor=#2747d8;fontColor=#1a2f99;swimlaneFillColor=#f4f5f8;" vertex="1" parent="1">
+          <mxGeometry x="260" y="60" width="460" height="560" as="geometry" />
+        </mxCell>
+        <mxCell id="app" value="Servicio app" style="swimlane;whiteSpace=wrap;html=1;startSize=26;rounded=1;fillColor=#ffffff;strokeColor=#2747d8;fontColor=#1a2f99;swimlaneFillColor=#ffffff;" vertex="1" parent="control">
+          <mxGeometry x="20" y="40" width="420" height="360" as="geometry" />
+        </mxCell>
+        <mxCell id="listeners" value="&lt;b&gt;Listeners de Slack&lt;/b&gt;&lt;br&gt;Bolt, Socket Mode,&lt;br&gt;uno por agente" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6ebfd;strokeColor=#2747d8;fontColor=#141a2a;" vertex="1" parent="app">
+          <mxGeometry x="20" y="40" width="180" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="motor-flujos" value="&lt;b&gt;Motor de flujos y planificador&lt;/b&gt;&lt;br&gt;por sondeo, sin estado en memoria" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6ebfd;strokeColor=#2747d8;fontColor=#141a2a;" vertex="1" parent="app">
+          <mxGeometry x="220" y="40" width="180" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="panel" value="&lt;b&gt;Panel web&lt;/b&gt;&lt;br&gt;React, servido por app" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6ebfd;strokeColor=#2747d8;fontColor=#141a2a;" vertex="1" parent="app">
+          <mxGeometry x="20" y="150" width="180" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="api" value="&lt;b&gt;API Fastify&lt;/b&gt;&lt;br&gt;sesión, roles, CSRF,&lt;br&gt;auditoría" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6ebfd;strokeColor=#2747d8;fontColor=#141a2a;" vertex="1" parent="app">
+          <mxGeometry x="220" y="150" width="180" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="protocolo" value="&lt;b&gt;Protocolo del runner&lt;/b&gt;&lt;br&gt;rutas /api/runner, token por runner" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e6ebfd;strokeColor=#2747d8;fontColor=#141a2a;" vertex="1" parent="app">
+          <mxGeometry x="20" y="260" width="380" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="db" value="&lt;b&gt;Servicio db: Postgres 17&lt;/b&gt;&lt;br&gt;agentes, skills y flujos versionados · cola de ejecuciones&lt;br&gt;eventos y auditoría · secretos cifrados" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#ffffff;strokeColor=#2747d8;fontColor=#141a2a;" vertex="1" parent="control">
+          <mxGeometry x="20" y="430" width="420" height="110" as="geometry" />
+        </mxCell>
+
+        <mxCell id="host" value="Host del runner (fuera de Docker)" style="swimlane;whiteSpace=wrap;html=1;startSize=30;rounded=1;fillColor=#eef0f5;strokeColor=#4a5468;fontColor=#141a2a;swimlaneFillColor=#f9fafc;" vertex="1" parent="1">
+          <mxGeometry x="860" y="60" width="700" height="560" as="geometry" />
+        </mxCell>
+        <mxCell id="runner" value="&lt;b&gt;Runner&lt;/b&gt;&lt;br&gt;solo conexiones salientes;&lt;br&gt;ejecuta lo que se le asigna" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#4a5468;fontColor=#141a2a;" vertex="1" parent="host">
+          <mxGeometry x="20" y="50" width="200" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="grabacion" value="&lt;b&gt;Grabación&lt;/b&gt;&lt;br&gt;simulador y receta del host;&lt;br&gt;video y evidencias" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#4a5468;fontColor=#141a2a;" vertex="1" parent="host">
+          <mxGeometry x="20" y="250" width="200" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="mirror" value="&lt;b&gt;Espejo del repo&lt;/b&gt;&lt;br&gt;único que usa git;&lt;br&gt;dos barreras antes del push" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#4a5468;fontColor=#141a2a;" vertex="1" parent="host">
+          <mxGeometry x="20" y="450" width="200" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="sandbox" value="Sandbox (microVM de sbx) — uno por ejecución" style="swimlane;whiteSpace=wrap;html=1;startSize=28;rounded=1;dashed=1;fillColor=#f1ebfc;strokeColor=#6234b8;fontColor=#6234b8;swimlaneFillColor=#ffffff;" vertex="1" parent="host">
+          <mxGeometry x="290" y="40" width="390" height="380" as="geometry" />
+        </mxCell>
+        <mxCell id="clon" value="&lt;b&gt;Clon del repo del proyecto&lt;/b&gt;&lt;br&gt;branch de trabajo code-mill/…" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f1ebfc;strokeColor=#6234b8;fontColor=#141a2a;" vertex="1" parent="sandbox">
+          <mxGeometry x="20" y="45" width="350" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="motor" value="&lt;b&gt;Motor: claude o codex&lt;/b&gt;&lt;br&gt;headless, permisos omitidos solo aquí;&lt;br&gt;único lugar donde corre un LLM" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f1ebfc;strokeColor=#6234b8;fontColor=#141a2a;strokeWidth=2;" vertex="1" parent="sandbox">
+          <mxGeometry x="20" y="125" width="350" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="skills" value="&lt;b&gt;Skills del agente&lt;/b&gt;&lt;br&gt;versión registrada" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f1ebfc;strokeColor=#6234b8;fontColor=#141a2a;" vertex="1" parent="sandbox">
+          <mxGeometry x="20" y="225" width="165" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="salida" value="&lt;b&gt;Salida y artefactos&lt;/b&gt;&lt;br&gt;salida.json, archivos" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#f1ebfc;strokeColor=#6234b8;fontColor=#141a2a;" vertex="1" parent="sandbox">
+          <mxGeometry x="205" y="225" width="165" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="nota-sandbox" value="Tiene tiempo máximo y se elimina al terminar o fallar.&lt;br&gt;Los secretos no entran." style="text;html=1;whiteSpace=wrap;align=center;verticalAlign=middle;fontColor=#6234b8;fontStyle=2;" vertex="1" parent="sandbox">
+          <mxGeometry x="20" y="305" width="350" height="50" as="geometry" />
+        </mxCell>
+        <mxCell id="proxy" value="&lt;b&gt;Proxy de sbx&lt;/b&gt;&lt;br&gt;inyecta credenciales desde el host;&lt;br&gt;lista de red del proyecto" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#4a5468;fontColor=#141a2a;" vertex="1" parent="host">
+          <mxGeometry x="290" y="450" width="390" height="80" as="geometry" />
+        </mxCell>
+
+        <mxCell id="git" value="&lt;b&gt;Repositorio git remoto&lt;/b&gt;&lt;br&gt;del proyecto" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#c3c9d5;fontColor=#141a2a;" vertex="1" parent="1">
+          <mxGeometry x="880" y="720" width="200" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="llm" value="&lt;b&gt;Proveedores de LLM&lt;/b&gt;&lt;br&gt;para claude y codex" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#c3c9d5;fontColor=#141a2a;" vertex="1" parent="1">
+          <mxGeometry x="1150" y="720" width="180" height="70" as="geometry" />
+        </mxCell>
+        <mxCell id="externas" value="&lt;b&gt;MCP y APIs externas&lt;/b&gt;&lt;br&gt;por agente (Jira, Figma…)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ffffff;strokeColor=#c3c9d5;fontColor=#141a2a;" vertex="1" parent="1">
+          <mxGeometry x="1370" y="720" width="180" height="70" as="geometry" />
+        </mxCell>
+
+        <mxCell id="nota" value="&lt;b&gt;Qué muestra&lt;/b&gt;&lt;br&gt;El texto de Slack viaja solo como dato hasta el prompt dentro del sandbox. El plano de control no ejecuta nada derivado de él y nunca llama al runner: es el runner quien pregunta. Solo el runner hace push, y solo al branch de la ejecución." style="shape=note;whiteSpace=wrap;html=1;size=14;align=left;spacing=10;verticalAlign=top;fillColor=#fdf0dc;strokeColor=#9a4a00;fontColor=#141a2a;" vertex="1" parent="1">
+          <mxGeometry x="260" y="680" width="460" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e-usuarios-slack" value="mencionan a un agente" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#4a5468;fontColor=#141a2a;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="usuarios" target="slack">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-slack-listeners" value="Socket Mode&lt;br&gt;eventos / respuestas al hilo" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;startArrow=block;endArrow=block;strokeColor=#2747d8;fontColor=#141a2a;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="listeners" target="slack">
+          <mxGeometry x="-0.1" y="-20" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-admin-panel" value="HTTPS&lt;br&gt;con sesión" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#2747d8;fontColor=#141a2a;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="admin" target="panel">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-panel-api" value="/api" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#2747d8;fontColor=#141a2a;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="panel" target="api">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-app-db" value="crea ejecuciones y flujos;&lt;br&gt;lee y avanza estados" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;startArrow=block;endArrow=block;strokeColor=#2747d8;fontColor=#141a2a;labelBackgroundColor=#f4f5f8;" edge="1" parent="1" source="app" target="db">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-runner-protocolo" value="HTTP saliente con token:&lt;br&gt;reclama ejecuciones, envía&lt;br&gt;eventos, artefactos y el final" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeWidth=2;strokeColor=#2747d8;fontColor=#141a2a;labelBackgroundColor=#ffffff;exitX=0;exitY=0.5;exitDx=0;exitDy=0;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="runner" target="protocolo">
+          <mxGeometry x="-0.05" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="790" y="150" />
+              <mxPoint x="790" y="395" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-runner-sandbox" value="sbx: crea,&lt;br&gt;ejecuta, elimina" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#6234b8;fontColor=#141a2a;labelBackgroundColor=#f9fafc;exitX=1;exitY=0.5;exitDx=0;exitDy=0;entryX=0;entryY=0.29;entryDx=0;entryDy=0;" edge="1" parent="1" source="runner" target="sandbox">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-runner-grabacion" value="paso Grabación&lt;br&gt;(runner con cupo)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#4a5468;fontColor=#141a2a;labelBackgroundColor=#f9fafc;exitX=0.25;exitY=1;exitDx=0;exitDy=0;entryX=0.25;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="runner" target="grabacion">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-grabacion-mirror" value="saca el branch" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#4a5468;fontColor=#141a2a;labelBackgroundColor=#f9fafc;" edge="1" parent="1" source="grabacion" target="mirror">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e-mirror-clon" value="clona el repo;&lt;br&gt;trae el branch al terminar" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;startArrow=block;endArrow=block;strokeColor=#4a5468;fontColor=#141a2a;labelBackgroundColor=#f9fafc;exitX=1;exitY=0.25;exitDx=0;exitDy=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" edge="1" parent="1" source="mirror" target="clon">
+          <mxGeometry x="-0.55" relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1120" y="530" />
+              <mxPoint x="1120" y="175" />
+            </Array>
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-mirror-git" value="fetch; push solo a code-mill/…,&lt;br&gt;sin forzar" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;startArrow=block;endArrow=block;strokeWidth=2;strokeColor=#4a5468;fontColor=#141a2a;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="mirror" target="git">
+          <mxGeometry x="0.2" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-motor-proxy" value="todo el tráfico saliente" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#6234b8;fontColor=#141a2a;labelBackgroundColor=#ffffff;exitX=0.97;exitY=1;exitDx=0;exitDy=0;entryX=0.97;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="motor" target="proxy">
+          <mxGeometry x="0.75" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-proxy-llm" value="con credenciales&lt;br&gt;del motor" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#4a5468;fontColor=#141a2a;labelBackgroundColor=#ffffff;exitX=0.25;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="proxy" target="llm">
+          <mxGeometry x="0.2" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e-proxy-externas" value="solo hosts&lt;br&gt;permitidos" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;endArrow=block;strokeColor=#4a5468;fontColor=#141a2a;labelBackgroundColor=#ffffff;exitX=0.8;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="proxy" target="externas">
+          <mxGeometry x="0.2" relative="1" as="geometry">
+            <mxPoint as="offset" />
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

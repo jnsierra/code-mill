@@ -16,7 +16,7 @@ import { secrets, users } from './admin.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
 import { engineEnum } from './enums.js';
 import { flows } from './flows.js';
-import { projects } from './projects.js';
+import { projectRepos, projects } from './projects.js';
 import { skillVersions, skills } from './skills.js';
 
 /** Lo que no se versiona de un agente: identidad, si está activo y su conexión con Slack. */
@@ -38,6 +38,8 @@ export const agents = pgTable(
     }),
     /** Flujo asignado, del mismo proyecto. Los flujos no se borran, se desactivan. */
     flowId: uuid('flow_id'),
+    /** Repo del proyecto sobre el que trabaja. Nulo: el repo principal del proyecto. */
+    repoId: uuid('repo_id'),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },
@@ -50,6 +52,12 @@ export const agents = pgTable(
       name: 'agents_project_flow_fk',
       columns: [t.projectId, t.flowId],
       foreignColumns: [flows.projectId, flows.id],
+    }).onDelete('restrict'),
+    // El repo asignado es del mismo proyecto que el agente.
+    foreignKey({
+      name: 'agents_project_repo_fk',
+      columns: [t.projectId, t.repoId],
+      foreignColumns: [projectRepos.projectId, projectRepos.id],
     }).onDelete('restrict'),
   ],
 );

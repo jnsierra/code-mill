@@ -141,6 +141,13 @@
       "when": 1797007403901,
       "tag": "0019_quitar_rol_global",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797095210732,
+      "tag": "0020_repos_del_proyecto",
+      "breakpoints": true
     }
   ]
 }

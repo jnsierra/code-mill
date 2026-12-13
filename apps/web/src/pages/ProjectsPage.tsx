@@ -1,15 +1,13 @@
 import {
   DEFAULT_GIT_AUTHOR,
-  DEFAULT_PROTECTED_PATHS,
   ENGINES,
-  WORK_BRANCH_PREFIX,
-  gitAccountProblem,
   projectDetailResponseSchema,
   projectListResponseSchema,
   type CreateProjectRequest,
   type Engine,
   type Project,
   type ProjectDetailResponse,
+  type UpdateProjectRequest,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type SyntheticEvent } from 'react';
@@ -18,9 +16,11 @@ import { z } from 'zod';
 import { apiRequest, errorMessage } from '../api.js';
 import { Icon } from '../icons.js';
 import { legacyRedirect, projectSectionPath } from '../lib/project-routes.js';
+import { EMPTY_DEFAULT_REPO, toRepoRequest, type RepoFormValues } from '../lib/repo-draft.js';
 import { Empty, Loading } from '../Loading.js';
 import { refreshSession, useIsSuperadmin, usePanelAccess } from '../session.js';
 import { Message } from './Message.js';
+import { RepoFields } from './ProjectRepos.js';
 
 /** La lista global de proyectos. La ficha de cada uno vive en sus ajustes (`ProjectSettingsPage`). */
 export const PROJECTS_KEY = ['projects'] as const;
@@ -80,7 +80,7 @@ function ProjectList() {
         <div>
           <h1>Proyectos</h1>
           <p className="muted">
-            Todos los proyectos de la fábrica. Cada uno es un repo con sus agentes, flujos, skills y
+            Todos los proyectos de la fábrica. Cada uno tiene sus repos, agentes, flujos, skills y
             secretos; sus datos, sus canales y sus usuarios de Slack se cambian en sus ajustes.
           </p>
         </div>
@@ -108,7 +108,7 @@ function ProjectList() {
             <thead>
               <tr>
                 <th>Nombre</th>
-                <th>Repo</th>
+                <th>Repo principal</th>
                 <th>Branch base</th>
                 <th>Motor</th>
                 <th>Canales</th>
@@ -127,8 +127,13 @@ function ProjectList() {
                       {project.name}
                     </Link>
                   </td>
-                  <td className="mono">{project.repoUrl}</td>
-                  <td className="mono">{project.defaultBranch}</td>
+                  <td className="mono">
+                    {project.defaultRepo?.repoUrl ?? '—'}
+                    {project.repoCount > 1 && (
+                      <span className="muted">{` · y ${String(project.repoCount - 1)} más`}</span>
+                    )}
+                  </td>
+                  <td className="mono">{project.defaultRepo?.defaultBranch ?? '—'}</td>
                   <td>{project.defaultEngine}</td>
                   <td>{project.slackChannelCount}</td>
                   <td>{project.slackUserCount}</td>
@@ -149,67 +154,55 @@ function ProjectList() {
 
 export interface ProjectFormValues {
   name: string;
-  repoUrl: string;
-  defaultBranch: string;
   defaultEngine: Engine;
   hosts: string;
-  forbiddenBranches: string;
-  protectedPaths: string;
-  forbiddenCommitPrefixes: string;
   gitAuthorName: string;
   gitAuthorEmail: string;
-  /** Vacío: sin cuenta propia. */
-  gitAccount: string;
   /** Vacío: sin perfil de IA, el login global del host del runner. */
   engineProfile: string;
 }
 
 const EMPTY: ProjectFormValues = {
   name: '',
-  repoUrl: '',
-  defaultBranch: 'main',
   defaultEngine: 'claude',
   hosts: '',
-  forbiddenBranches: '',
-  protectedPaths: DEFAULT_PROTECTED_PATHS.join('\n'),
-  forbiddenCommitPrefixes: '',
   gitAuthorName: DEFAULT_GIT_AUTHOR.name,
   gitAuthorEmail: DEFAULT_GIT_AUTHOR.email,
-  gitAccount: '',
   engineProfile: '',
 };
 
-/** La cuenta de git del formulario: vacía es `null`, que quita la cuenta. */
-function gitAccountOf(values: ProjectFormValues): string | null {
-  const account = values.gitAccount.trim();
-  return account === '' ? null : account;
-}
-
-/** Una entrada por línea, sin las vacías. */
-function lines(text: string): string[] {
-  return text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '');
-}
-
-export function toProjectRequest(values: ProjectFormValues): CreateProjectRequest {
+/** Los datos del proyecto en sí, sin sus repos: lo que guarda `PATCH /api/projects/:id`. */
+export function toProjectUpdate(values: ProjectFormValues): UpdateProjectRequest {
   return {
     name: values.name,
-    repoUrl: values.repoUrl,
-    defaultBranch: values.defaultBranch,
     defaultEngine: values.defaultEngine,
     allowedNetworkHosts: values.hosts
       .split(/[\n,]/)
       .map((host) => host.trim())
       .filter((host) => host !== ''),
-    forbiddenBranches: lines(values.forbiddenBranches),
-    protectedPaths: lines(values.protectedPaths),
-    forbiddenCommitPrefixes: lines(values.forbiddenCommitPrefixes),
     gitAuthorName: values.gitAuthorName,
     gitAuthorEmail: values.gitAuthorEmail,
-    gitAccount: gitAccountOf(values),
     engineProfile: values.engineProfile.trim() === '' ? null : values.engineProfile.trim(),
+  };
+}
+
+/** Un proyecto nuevo: sus datos y los de su repo principal. */
+export function toProjectRequest(
+  values: ProjectFormValues,
+  repo: RepoFormValues,
+): CreateProjectRequest {
+  // El repo principal es siempre de trabajo: el alta de un proyecto no envía el tipo.
+  const request = toRepoRequest(repo);
+  return {
+    ...toProjectUpdate(values),
+    name: values.name,
+    repoName: request.name,
+    repoUrl: request.repoUrl,
+    defaultBranch: request.defaultBranch,
+    forbiddenBranches: request.forbiddenBranches,
+    protectedPaths: request.protectedPaths,
+    forbiddenCommitPrefixes: request.forbiddenCommitPrefixes,
+    gitAccount: request.gitAccount,
   };
 }
 
@@ -217,16 +210,10 @@ export function toProjectRequest(values: ProjectFormValues): CreateProjectReques
 export function projectFormValues(project: Project): ProjectFormValues {
   return {
     name: project.name,
-    repoUrl: project.repoUrl,
-    defaultBranch: project.defaultBranch,
     defaultEngine: project.defaultEngine,
     hosts: project.allowedNetworkHosts.join('\n'),
-    forbiddenBranches: project.forbiddenBranches.join('\n'),
-    protectedPaths: project.protectedPaths.join('\n'),
-    forbiddenCommitPrefixes: project.forbiddenCommitPrefixes.join('\n'),
     gitAuthorName: project.gitAuthorName,
     gitAuthorEmail: project.gitAuthorEmail,
-    gitAccount: project.gitAccount ?? '',
     engineProfile: project.engineProfile ?? '',
   };
 }
@@ -237,18 +224,23 @@ export function ProjectForm(props: {
   pending: boolean;
   submitLabel: string;
   error: unknown;
-  onSubmit: (values: ProjectFormValues) => void;
+  /**
+   * Solo en el alta: el proyecto nace con su repo principal y el formulario lo pide. En un
+   * proyecto que ya existe los repos se cambian en la pestaña «Repos».
+   */
+  withRepo?: boolean;
+  onSubmit: (values: ProjectFormValues, repo: RepoFormValues) => void;
 }) {
   const [values, setValues] = useState(props.initial);
+  const [repo, setRepo] = useState(EMPTY_DEFAULT_REPO);
   const set = (field: keyof ProjectFormValues) => (value: string) => {
     setValues((current) => ({ ...current, [field]: value }));
   };
 
   function submit(event: SyntheticEvent) {
     event.preventDefault();
-    props.onSubmit(values);
+    props.onSubmit(values, repo);
   }
-  const accountProblem = gitAccountProblem(values.repoUrl, gitAccountOf(values));
 
   return (
     <form className="card stack" onSubmit={submit} aria-label="Datos del proyecto">
@@ -277,32 +269,6 @@ export function ProjectForm(props: {
               ))}
             </select>
           </label>
-          <label>
-            URL del repo
-            <input
-              required
-              className="mono"
-              placeholder="https://github.com/org/repo.git"
-              value={values.repoUrl}
-              onChange={(event) => {
-                set('repoUrl')(event.target.value);
-              }}
-            />
-          </label>
-          <label>
-            Branch base
-            <input
-              required
-              className="mono"
-              value={values.defaultBranch}
-              onChange={(event) => {
-                set('defaultBranch')(event.target.value);
-              }}
-            />
-            <small className="muted">
-              De él nace el branch de cada requerimiento. El runner nunca sube a este branch.
-            </small>
-          </label>
         </div>
         <label>
           Red permitida
@@ -319,59 +285,16 @@ export function ProjectForm(props: {
             Un host por línea. El sandbox solo alcanza a estos y al proveedor de su motor.
           </small>
         </label>
-        <h2>Push del runner</h2>
-        <p className="muted">
-          Una ejecución marcada «escribe» sube su trabajo a un branch{' '}
-          <span className="mono">{WORK_BRANCH_PREFIX}&lt;id&gt;</span> y a ningún otro. Estas listas
-          acotan además qué puede llevar ese push.
-        </p>
-        <div className="grid-2">
-          <label>
-            Branches prohibidos
-            <textarea
-              className="mono"
-              rows={3}
-              placeholder={'release\nproduccion'}
-              value={values.forbiddenBranches}
-              onChange={(event) => {
-                set('forbiddenBranches')(event.target.value);
-              }}
-            />
-            <small className="muted">
-              Uno por línea. El runner no sube a ellos, igual que al branch base.
-            </small>
-          </label>
-          <label>
-            Rutas protegidas
-            <textarea
-              className="mono"
-              rows={3}
-              placeholder={'.github/'}
-              value={values.protectedPaths}
-              onChange={(event) => {
-                set('protectedPaths')(event.target.value);
-              }}
-            />
-            <small className="muted">
-              Una por línea, relativas al repo. Un push con un commit que las toque se rechaza.
-            </small>
-          </label>
-        </div>
-        <label>
-          Prefijos de commit prohibidos
-          <textarea
-            className="mono"
-            rows={2}
-            placeholder={'[skip ci]\nrelease:'}
-            value={values.forbiddenCommitPrefixes}
-            onChange={(event) => {
-              set('forbiddenCommitPrefixes')(event.target.value);
-            }}
-          />
-          <small className="muted">
-            Uno por línea. Un push con un commit cuyo asunto empiece así se rechaza.
-          </small>
-        </label>
+        {props.withRepo === true && (
+          <>
+            <h2>Repo principal</h2>
+            <p className="muted">
+              El repo sobre el que trabajan las ejecuciones cuando nada dice otro. Los demás repos
+              del proyecto se agregan después, en la pestaña «Repos» de sus ajustes.
+            </p>
+            <RepoFields values={repo} onChange={setRepo} showKind={false} />
+          </>
+        )}
         <h2>Suscripción de IA</h2>
         <label>
           Perfil de IA del runner
@@ -391,30 +314,6 @@ export function ProjectForm(props: {
             ninguno lo tiene, se quedan en cola.
           </small>
         </label>
-        <h2>Cuenta de git</h2>
-        <label>
-          Perfil del runner
-          <input
-            className="mono"
-            placeholder="personal"
-            value={values.gitAccount}
-            onChange={(event) => {
-              set('gitAccount')(event.target.value);
-            }}
-          />
-          <small className="muted">
-            Nombre de un perfil del archivo <span className="mono">RUNNER_GIT_ACCOUNTS</span> del
-            runner. El runner clona, trae y sube este repo con la llave SSH de ese perfil; la llave
-            vive en el host del runner y nunca pasa por el panel ni por el sandbox. Solo con una URL
-            ssh. Vacío: la configuración de git del host. Si el runner no tiene el perfil, la
-            ejecución falla antes de clonar.
-          </small>
-        </label>
-        {accountProblem !== null && (
-          <p className="notice warn" role="status">
-            {accountProblem}
-          </p>
-        )}
         <h2>Autor de los commits</h2>
         <p className="muted">
           Los commits que haga un agente dentro del sandbox salen con este nombre y este correo,
@@ -465,10 +364,10 @@ function NewProject() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const create = useMutation({
-    mutationFn: (values: ProjectFormValues) =>
+    mutationFn: (input: { values: ProjectFormValues; repo: RepoFormValues }) =>
       apiRequest('/api/projects', {
         method: 'POST',
-        body: toProjectRequest(values),
+        body: toProjectRequest(input.values, input.repo),
         schema: createdSchema,
       }),
     onSuccess: async (data) => {
@@ -494,7 +393,10 @@ function NewProject() {
         pending={create.isPending}
         submitLabel="Crear proyecto"
         error={create.error}
-        onSubmit={create.mutate}
+        withRepo
+        onSubmit={(values, repo) => {
+          create.mutate({ values, repo });
+        }}
       />
     </section>
   );

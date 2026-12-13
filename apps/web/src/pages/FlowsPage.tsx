@@ -7,6 +7,7 @@ import {
   flowSaveResponseSchema,
   flowSchema,
   flowVersionContentSchema,
+  projectDetailResponseSchema,
   parseFlowFile,
   sameFlowDefinition,
   validateFlowDefinition,
@@ -14,6 +15,7 @@ import {
   type FlowDefinition,
   type FlowDetailResponse,
   type FlowProblem,
+  type FlowValidationContext,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
@@ -77,7 +79,8 @@ export interface DraftCheck {
  */
 export function checkDraft(
   text: string,
-  agents: readonly { name: string; active: boolean }[] | undefined,
+  agents: readonly { name: string; active: boolean; repoName?: string | null }[] | undefined,
+  repos?: FlowValidationContext['repos'],
 ): DraftCheck {
   let data: unknown;
   try {
@@ -91,15 +94,24 @@ export function checkDraft(
       ],
     };
   }
-  return checkDefinition(data, agents);
+  return checkDefinition(data, agents, repos);
 }
 
 /** Revisa el borrador del formulario, igual que `checkDraft` revisa el texto del JSON. */
 export function checkDefinition(
   value: unknown,
-  agents: readonly { name: string; active: boolean }[] | undefined,
+  agents: readonly { name: string; active: boolean; repoName?: string | null }[] | undefined,
+  /** Los repos del proyecto. Mientras no llegan, no se revisa nada de repos. */
+  repos?: FlowValidationContext['repos'],
 ): DraftCheck {
-  const result = validateFlowDefinition(value, { agents: agents ?? [] });
+  const result = validateFlowDefinition(value, {
+    agents: (agents ?? []).map((agent) => ({
+      name: agent.name,
+      active: agent.active,
+      repo: agent.repoName ?? null,
+    })),
+    ...(repos === undefined ? {} : { repos }),
+  });
   if (agents !== undefined) return result;
   return {
     definition: result.definition,
@@ -365,12 +377,19 @@ export function FlowEditor(props: FlowEditorProps) {
     queryKey: scope.key('agents'),
     queryFn: () => apiRequest(scope.api('/agents'), { schema: agentListResponseSchema }),
   });
+  // Los repos del proyecto: un paso puede decir en cuál trabaja. Es la misma consulta, y la
+  // misma clave, que los ajustes del proyecto.
+  const project = useQuery({
+    queryKey: scope.key('project'),
+    queryFn: () => apiRequest(`/api/projects/${scope.id}`, { schema: projectDetailResponseSchema }),
+  });
+  const repos = project.data?.repos;
   // Un JSON sin la forma esperada no llega al borrador: se revisa el texto.
   const jsonPending = jsonText !== null && readJsonDraft(jsonText) === null;
   const check =
     jsonText !== null && jsonPending
-      ? checkDraft(jsonText, agents.data?.agents)
-      : checkDefinition(draft, agents.data?.agents);
+      ? checkDraft(jsonText, agents.data?.agents, repos)
+      : checkDefinition(draft, agents.data?.agents, repos);
   const valid = check.definition !== null && check.problems.length === 0;
   const unchanged =
     props.current !== undefined &&
@@ -456,6 +475,7 @@ export function FlowEditor(props: FlowEditorProps) {
             draft={draft}
             problems={check.problems}
             agents={agents.data?.agents}
+            repos={repos}
             selected={selected}
             onSelect={setSelected}
             onChange={changeDraft}

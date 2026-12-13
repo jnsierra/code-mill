@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -55,6 +55,18 @@ export interface RepoSource {
    * se detuvo: lo que no haya empezado a subirse ya no se sube.
    */
   deliver(job: RepoJob, signal: AbortSignal): Promise<PushOutcome>;
+  /**
+   * Deja en `target` una copia al día del branch base de un repo de referencia, de solo consulta.
+   * Si `target` ya está en el commit del remoto, no toca nada. La copia nueva se arma en
+   * `tmpDir` (misma partición) y se cambia con `rename`: quien esté leyendo `target` nunca ve
+   * una copia a medias. En el host no se ejecuta nada del repo.
+   */
+  syncReference(
+    project: CheckoutProject,
+    target: string,
+    tmpDir: string,
+    signal?: AbortSignal,
+  ): Promise<{ commit: string; changed: boolean }>;
 }
 
 const GIT_TIMEOUT_MS = 10 * 60_000;
@@ -222,6 +234,135 @@ export class RepoMirror implements RepoSource {
     );
   }
 
+  async syncReference(
+    project: CheckoutProject,
+    target: string,
+    tmpDir: string,
+    signal?: AbortSignal,
+  ): Promise<{ commit: string; changed: boolean }> {
+    const base = projectBranchSchema.parse(project.defaultBranch);
+    const url = projectRepoUrlSchema.parse(project.repoUrl);
+    if (!isAbsolute(target) || !isAbsolute(tmpDir)) {
+      throw new Error('carpeta de referencia inválida');
+    }
+    const env = this.gitEnvFor(project);
+    const dir = this.dirFor(project);
+    return this.enqueue(dir, async () => {
+      await this.sync(this.readJob(project), dir, env, signal);
+      const sha = await this.resolve(dir, `refs/remotes/origin/${base}`, signal);
+      if (sha === null) throw new Error(`el branch ${base} no está en el remoto`);
+      // Ya está al día: no se toca lo que un sandbox puede estar leyendo.
+      const exists = await stat(join(target, '.git')).then(
+        () => true,
+        () => false,
+      );
+      if (exists && (await this.resolve(target, 'HEAD', signal)) === sha) {
+        return { commit: sha, changed: false };
+      }
+      const fresh = join(tmpDir, `ref-${randomUUID()}`);
+      const old = join(tmpDir, `old-${randomUUID()}`);
+      try {
+        // Solo el branch base y lo que alcanza: sin `--no-local` el clon enlazaría todos los
+        // objetos del espejo, y ahí hay trabajo de otros (branches de requerimientos, lo traído
+        // de sandboxes, un push rechazado) que una copia de consulta no debe llevar.
+        await this.git(
+          'clone',
+          [
+            'clone',
+            '--quiet',
+            '--no-local',
+            '--no-checkout',
+            '--single-branch',
+            '--branch',
+            base,
+            '--',
+            dir,
+            fresh,
+          ],
+          signal,
+        );
+        // Ningún hook del repo corre en el host al sacar los archivos.
+        await this.git(
+          'checkout',
+          [
+            '-C',
+            fresh,
+            '-c',
+            'core.hooksPath=/dev/null',
+            '-c',
+            'advice.detachedHead=false',
+            'checkout',
+            '--quiet',
+            '--detach',
+            sha,
+          ],
+          signal,
+        );
+        // El origen de la copia es la URL del repo, no la carpeta del espejo en el host.
+        await this.git('remote', ['-C', fresh, 'remote', 'set-url', 'origin', url], signal);
+        const had = await rename(target, old).then(
+          () => true,
+          () => false,
+        );
+        await rename(fresh, target);
+        if (had) await rm(old, { recursive: true, force: true });
+      } catch (error) {
+        await rm(fresh, { recursive: true, force: true });
+        throw error;
+      }
+      return { commit: sha, changed: true };
+    });
+  }
+
+  /** Un trabajo de solo lectura sobre el branch base: lo que `sync` necesita para poner al día el espejo. */
+  private readJob(project: CheckoutProject): RepoJob {
+    return {
+      runId: '00000000-0000-4000-8000-000000000000',
+      sandboxName: '',
+      repoAccess: 'read',
+      workBranch: null,
+      project: {
+        allowedNetworkHosts: [],
+        protectedPaths: [],
+        forbiddenCommitPrefixes: [],
+        gitAuthor: { name: 'code-mill', email: 'code-mill@localhost' },
+        // Ni una grabación ni una copia de referencia usan motor: no llevan perfil de IA.
+        engineProfile: null,
+        // Solo es una etiqueta para los mensajes: el espejo se elige por URL y cuenta.
+        repoName: 'principal',
+        ...project,
+      },
+    };
+  }
+
+  /** Clon local del espejo en `target`, con el commit `sha` suelto y sin hooks. */
+  private async cloneAt(
+    dir: string,
+    target: string,
+    sha: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    // Clon local: los objetos se enlazan, no se copian. Sin checkout todavía.
+    await this.git('clone', ['clone', '--quiet', '--no-checkout', '--', dir, target], signal);
+    // Ningún hook del repo corre en el host al sacar los archivos.
+    await this.git(
+      'checkout',
+      [
+        '-C',
+        target,
+        '-c',
+        'core.hooksPath=/dev/null',
+        '-c',
+        'advice.detachedHead=false',
+        'checkout',
+        '--quiet',
+        '--detach',
+        sha,
+      ],
+      signal,
+    );
+  }
+
   /** Clon local del espejo en `target`, con el commit de `origin/<branch>` suelto y sin hooks. */
   private async checkoutRemote(
     project: CheckoutProject,
@@ -232,45 +373,13 @@ export class RepoMirror implements RepoSource {
   ): Promise<string> {
     if (!isAbsolute(target)) throw new Error(`carpeta de destino inválida: ${target}`);
     const env = this.gitEnvFor(project);
-    const job: RepoJob = {
-      runId: '00000000-0000-4000-8000-000000000000',
-      sandboxName: '',
-      repoAccess: 'read',
-      workBranch: null,
-      project: {
-        allowedNetworkHosts: [],
-        protectedPaths: [],
-        forbiddenCommitPrefixes: [],
-        gitAuthor: { name: 'code-mill', email: 'code-mill@localhost' },
-        // Una grabación no usa motor: no lleva perfil de IA.
-        engineProfile: null,
-        ...project,
-      },
-    };
+    const job = this.readJob(project);
     const dir = this.dirFor(project);
     return this.enqueue(dir, async () => {
       await this.sync(job, dir, env);
       const sha = await this.resolve(dir, `refs/remotes/origin/${branch}`, signal);
       if (sha === null) throw new Error(missing);
-      // Clon local: los objetos se enlazan, no se copian. Sin checkout todavía.
-      await this.git('clone', ['clone', '--quiet', '--no-checkout', '--', dir, target], signal);
-      // Ningún hook del repo corre en el host al sacar los archivos.
-      await this.git(
-        'checkout',
-        [
-          '-C',
-          target,
-          '-c',
-          'core.hooksPath=/dev/null',
-          '-c',
-          'advice.detachedHead=false',
-          'checkout',
-          '--quiet',
-          '--detach',
-          sha,
-        ],
-        signal,
-      );
+      await this.cloneAt(dir, target, sha, signal);
       return sha;
     });
   }
@@ -297,7 +406,13 @@ export class RepoMirror implements RepoSource {
     return branch;
   }
 
-  private async sync(job: RepoJob, dir: string, env: GitEnv): Promise<void> {
+  private async sync(
+    job: RepoJob,
+    dir: string,
+    env: GitEnv,
+    /** Solo la copia de referencia la pasa: traer un repo de consulta se corta al cancelar. */
+    signal?: AbortSignal,
+  ): Promise<void> {
     const { project } = job;
     const url = projectRepoUrlSchema.parse(project.repoUrl);
     const base = projectBranchSchema.parse(project.defaultBranch);
@@ -311,15 +426,10 @@ export class RepoMirror implements RepoSource {
       await rm(dir, { recursive: true, force: true });
       await mkdir(this.rootDir, { recursive: true });
       this.log(`clonando ${project.name}`);
-      await this.git(
-        'clone',
-        ['clone', '--quiet', '--branch', base, '--', url, dir],
-        undefined,
-        env,
-      );
+      await this.git('clone', ['clone', '--quiet', '--branch', base, '--', url, dir], signal, env);
       if (work === null) return;
     } else {
-      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin'], undefined, env);
+      await this.git('fetch', ['-C', dir, 'fetch', '--quiet', '--prune', 'origin'], signal, env);
     }
 
     // El branch del requerimiento sale del remoto si ya existe; si no, nace del base.
@@ -603,5 +713,14 @@ export class NoRepo implements RepoSource {
 
   deliver(job: RepoJob): Promise<PushOutcome> {
     return Promise.resolve({ status: 'unchanged', branch: job.workBranch ?? '' });
+  }
+
+  /** Sin repos de verdad: la carpeta queda creada y vacía, para recorrer el camino completo. */
+  async syncReference(
+    _project: CheckoutProject,
+    target: string,
+  ): Promise<{ commit: string; changed: boolean }> {
+    await mkdir(target, { recursive: true });
+    return { commit: '0'.repeat(40), changed: false };
   }
 }

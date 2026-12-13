@@ -368,7 +368,7 @@ describe('carga de una carpeta de datos iniciales', () => {
   });
 
   it('con varios proyectos hay que decir a cuál entran las skills y los agentes', async () => {
-    await database.db.insert(projects).values({ name: 'otro', repoUrl: 'https://x/otro.git' });
+    await database.db.insert(projects).values({ name: 'otro' });
 
     await expect(seedDatabase(database.db, dir)).rejects.toThrow(/SEED_PROJECT/);
     await expect(seedDatabase(database.db, dir, { projectName: 'no-hay' })).rejects.toThrow(

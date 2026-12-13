@@ -1526,3 +1526,130 @@ describe('prompt de un paso que pide la carpeta de evidencias', () => {
     }
   });
 });
+
+describe('repo de un paso (varios repos por proyecto)', () => {
+  const repos: NonNullable<FlowValidationContext['repos']> = [
+    { name: 'backend', kind: 'work', active: true, isDefault: true },
+    { name: 'web', kind: 'work', active: true, isDefault: false },
+    { name: 'viejo', kind: 'work', active: false, isDefault: false },
+    { name: 'docs', kind: 'reference', active: true, isDefault: false },
+  ];
+  const withRepos: FlowValidationContext = {
+    agents: [
+      { name: 'desarrollador', active: true },
+      { name: 'de-web', active: true, repo: 'web' },
+    ],
+    repos,
+  };
+  const recording = (config: Step = {}): Step => ({
+    key: 'grabar',
+    type: 'recording',
+    config: { test: 'login/entrar.yaml', source: 'branch', ...config },
+  });
+  const bundler = (key: string, config: Step = {}, next = ['grabar']): Step =>
+    agent(key, { next }, { repoAccess: 'write', bundle: true, ...config });
+
+  it('un paso Agente y una Grabación pueden nombrar un repo de trabajo activo; sin nombrarlo no se escribe', () => {
+    const { definition, problems } = validateFlowDefinition(
+      {
+        steps: [
+          agent('uno', { next: ['dos'] }, { repo: 'web' }),
+          agent('dos', { next: ['grabar'] }),
+          { key: 'grabar', type: 'recording', config: { test: 'a.yaml', repo: 'web' } },
+        ],
+      },
+      withRepos,
+    );
+    expect(problems).toEqual([]);
+    expect(definition?.steps[0]).toMatchObject({ config: { repo: 'web' } });
+    expect(definition?.steps[1]?.type === 'agent' && 'repo' in definition.steps[1].config).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    ['no-existe', /no existe/],
+    ['viejo', /inactivo/],
+    ['docs', /referencia/],
+  ])('rechaza el repo "%s"', (repo, text) => {
+    for (const step of [
+      agent('uno', {}, { repo }),
+      { key: 'uno', type: 'recording', config: { test: 'a.yaml', repo } },
+    ]) {
+      const problems = problemsOf({ steps: [step] }, withRepos);
+      expect(problems).toMatchObject([{ code: 'unknown_repo', step: 'uno', field: 'config.repo' }]);
+      expect(problems[0]?.message).toMatch(text);
+    }
+  });
+
+  it('el nombre tiene que tener forma de nombre de repo: nada que se lea como opción o como ruta', () => {
+    for (const repo of ['--force', '../otro', 'Web', '']) {
+      const problems = problemsOf({ steps: [agent('uno', {}, { repo })] }, withRepos);
+      expect(problems, repo).toMatchObject([{ code: 'structure' }]);
+    }
+  });
+
+  it('sin la lista de repos (un borrador que todavía no la cargó) no se revisa nada de repos', () => {
+    expect(problemsOf({ steps: [agent('uno', {}, { repo: 'cualquiera' })] }, context)).toEqual([]);
+  });
+
+  it('una Grabación del branch sin repo, con pasos que escriben en repos distintos, pide decir cuál', () => {
+    const steps = [bundler('back', {}, ['front']), bundler('front', { repo: 'web' }), recording()];
+    expect(problemsOf({ steps }, withRepos)).toMatchObject([
+      { code: 'recording_bundle', step: 'grabar', field: 'config.repo' },
+    ]);
+    // El repo de un paso sin `repo` es el de su agente: aquí los dos escriben en web.
+    expect(
+      problemsOf(
+        {
+          steps: [
+            bundler('uno', { agent: 'de-web' }, ['dos']),
+            bundler('dos', { repo: 'web' }),
+            recording(),
+          ],
+        },
+        withRepos,
+      ),
+    ).toEqual([]);
+  });
+
+  it('con repo, a la Grabación del branch solo le cuentan los pasos que escriben en ese repo', () => {
+    // El de backend no genera bundle y no importa: no es el repo que se graba.
+    const steps = [
+      agent('back', { next: ['front'] }, { repoAccess: 'write' }),
+      bundler('front', { repo: 'web' }),
+    ];
+    expect(problemsOf({ steps: [...steps, recording({ repo: 'web' })] }, withRepos)).toEqual([]);
+    // Y si se graba backend, ese paso sí tiene que generarlo.
+    const problems = problemsOf({ steps: [...steps, recording({ repo: 'backend' })] }, withRepos);
+    expect(problems).toMatchObject([
+      { code: 'recording_bundle', step: 'grabar', field: 'config.source' },
+    ]);
+    expect(problems[0]?.message).toContain('"back"');
+    // En un repo donde nadie escribe no hay branch que grabar.
+    expect(
+      problemsOf(
+        { steps: [bundler('front', { repo: 'web' }), recording({ repo: 'backend' })] },
+        withRepos,
+      )[0]?.message,
+    ).toMatch(/ningún paso que escribe corre antes/);
+  });
+
+  it('la Entrega de branch nombra los repos solo cuando el branch quedó en más de uno', () => {
+    const none = new Map<string, Record<string, unknown>>();
+    const config = { kind: 'branch' as const, text: 'Listo.' };
+    expect(buildFlowDeliveryText(config, none, 'code-mill/x', [])).toBe(
+      'Listo.\n\nBranch: `code-mill/x`',
+    );
+    expect(buildFlowDeliveryText(config, none, 'code-mill/x', ['web'])).toBe(
+      'Listo.\n\nBranch: `code-mill/x`',
+    );
+    expect(buildFlowDeliveryText(config, none, 'code-mill/x', ['backend', 'web'])).toBe(
+      'Listo.\n\nBranch `code-mill/x` en los repos: `backend`, `web`',
+    );
+    // Una Entrega de texto no habla de branches, tenga los repos que tenga la corrida.
+    expect(buildFlowDeliveryText({ kind: 'text', text: 'Hola.' }, none, 'b', ['a', 'c'])).toBe(
+      'Hola.',
+    );
+  });
+});

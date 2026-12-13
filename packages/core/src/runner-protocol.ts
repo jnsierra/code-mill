@@ -157,6 +157,11 @@ export const runnerJobSchema = z.object({
   sandboxName: z.string(),
   project: z.object({
     name: z.string(),
+    /**
+     * Nombre, dentro del proyecto, del repo sobre el que trabaja: los datos de repo de este objeto
+     * (URL, branch base, barreras, cuenta de git) son los de ese repo. Va al log y al evento `push`.
+     */
+    repoName: z.string().default('principal'),
     repoUrl: z.string(),
     /** Branch base. */
     defaultBranch: z.string(),
@@ -221,6 +226,23 @@ export const runnerJobSchema = z.object({
    */
   evidence: z.boolean().default(false),
   /**
+   * Los demás repos del proyecto (de trabajo y de referencia), que el runner deja al día en
+   * `RUNNER_REFERENCE_DIR/<proyecto>/<nombre>` y monta, de solo lectura, en
+   * `SANDBOX_REFERENCE_DIR`. Viajan el nombre, la URL, el branch base y el nombre de la cuenta de
+   * git; nunca una ruta del host ni una credencial. El runner valida cada dato otra vez: acaban
+   * como carpetas del host y como argumentos de `git`.
+   */
+  referenceRepos: z
+    .array(
+      z.object({
+        name: z.string(),
+        repoUrl: z.string(),
+        branch: z.string(),
+        gitAccount: z.string().nullable(),
+      }),
+    )
+    .default([]),
+  /**
    * Archivos de pasos anteriores del mismo flujo que este paso recibe. El runner los descarga
    * (`GET /api/runner/runs/:id/input-files/:artifactId`) y los deja en
    * `SANDBOX_INPUTS_DIR/<step>/<name>`, fuera del repo.
@@ -258,6 +280,11 @@ export const runnerRecordingJobSchema = z.object({
   attempt: z.number().int(),
   project: z.object({
     name: z.string(),
+    /**
+     * Nombre, dentro del proyecto, del repo sobre el que trabaja: los datos de repo de este objeto
+     * (URL, branch base, barreras, cuenta de git) son los de ese repo. Va al log y al evento `push`.
+     */
+    repoName: z.string().default('principal'),
     repoUrl: z.string(),
     /** Branch base: de él salen siempre los scripts de soporte y los subflujos de Maestro. */
     defaultBranch: z.string(),
@@ -387,6 +414,8 @@ export const runSummarySchema = z.object({
   recordingTest: z.string().nullable(),
   projectId: z.uuid(),
   projectName: z.string(),
+  /** Nombre del repo del proyecto sobre el que trabaja. */
+  repoName: z.string(),
   repoAccess: repoAccessSchema,
   workBranch: z.string().nullable(),
   /** Ejecución de flujo de la que es un paso, o `null` si es una ejecución suelta. */

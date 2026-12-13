@@ -859,3 +859,46 @@ describe('auditoría por proyecto', () => {
     expect((await b.admin.request({ method: 'GET', url: `${a.api}/audit` })).statusCode).toBe(404);
   });
 });
+
+describe('los repos de un proyecto', () => {
+  it('el repo de A no existe por la ruta de B, ni para asignarlo a un agente de B', async () => {
+    const repoOfA = await ctx.defaultRepoId(a.projectId);
+    const before = await snapshot(a);
+    // Por la ruta global de repos, con el proyecto B en la dirección (superadmin).
+    const patched = await root.request({
+      method: 'PATCH',
+      url: `/api/projects/${b.projectId}/repos/${repoOfA}`,
+      payload: { defaultBranch: 'otro', active: false },
+    });
+    const missing = await root.request({
+      method: 'PATCH',
+      url: `/api/projects/${b.projectId}/repos/00000000-0000-4000-8000-000000000000`,
+      payload: { defaultBranch: 'otro', active: false },
+    });
+    expect(patched.statusCode).toBe(404);
+    expect(patched.body).toBe(missing.body);
+
+    // Como repo de un agente de B: igual que uno que no existe.
+    const agents = (await b.admin.request({ method: 'GET', url: `${b.api}/agents` })).json<{
+      agents: { id: string }[];
+    }>().agents;
+    const assigned = await b.admin.request({
+      method: 'PATCH',
+      url: `${b.api}/agents/${agents[0]?.id ?? ''}`,
+      payload: { repoId: repoOfA },
+    });
+    expect(assigned.statusCode, assigned.body).toBe(400);
+    expect(await snapshot(a)).toBe(before);
+
+    // Y quien no es superadmin no cambia repos, ni siendo admin del proyecto.
+    for (const session of [a.admin, a.operador, a.lector]) {
+      const denied = await session.request({
+        method: 'PATCH',
+        url: `/api/projects/${a.projectId}/repos/${repoOfA}`,
+        payload: { defaultBranch: 'otro' },
+      });
+      expect(denied.statusCode).toBe(403);
+    }
+    expect(await snapshot(a)).toBe(before);
+  });
+});

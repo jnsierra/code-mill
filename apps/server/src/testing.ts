@@ -1,11 +1,13 @@
 import {
   CSRF_HEADER,
   projectApiPath,
+  type ProjectRepo,
   sessionResponseSchema,
   type User,
   type UserRole,
 } from '@code-mill/core';
 import { schema } from '@code-mill/db';
+import { and, eq } from 'drizzle-orm';
 import { createTestDatabase, type TestDatabase } from '@code-mill/db/testing';
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -61,6 +63,13 @@ export interface TestContext {
    * que diga `projectId`) y de ningún otro; con `superadmin`, entra a todos.
    */
   loginAs(role: TestRole, options?: { projectId?: string }): Promise<LoggedIn>;
+  /** Id del repo principal de un proyecto, para llamar a `/api/projects/:id/repos/:repoId`. */
+  defaultRepoId(projectId: string): Promise<string>;
+  /** Cambia en la base, sin pasar por la API, datos del repo principal: para preparar una prueba. */
+  setDefaultRepo(
+    projectId: string,
+    values: Partial<Pick<ProjectRepo, 'repoUrl' | 'defaultBranch' | 'gitAccount'>>,
+  ): Promise<void>;
   destroy(): Promise<void>;
 }
 
@@ -75,12 +84,24 @@ export async function createTestContext(
   const database = await createTestDatabase();
   const [defaultProject, otherProject] = await database.db
     .insert(schema.projects)
-    .values([
-      { name: 'proyecto-de-pruebas', repoUrl: 'https://example.com/pruebas.git' },
-      { name: 'otro-proyecto-de-pruebas', repoUrl: 'https://example.com/otro.git' },
-    ])
+    .values([{ name: 'proyecto-de-pruebas' }, { name: 'otro-proyecto-de-pruebas' }])
     .returning({ id: schema.projects.id });
   if (!defaultProject || !otherProject) throw new Error('no se crearon los proyectos de pruebas');
+  // Cada proyecto nace con su repo principal, como por la API.
+  await database.db.insert(schema.projectRepos).values([
+    {
+      projectId: defaultProject.id,
+      name: 'principal',
+      repoUrl: 'https://example.com/pruebas.git',
+      isDefault: true,
+    },
+    {
+      projectId: otherProject.id,
+      name: 'principal',
+      repoUrl: 'https://example.com/otro.git',
+      isDefault: true,
+    },
+  ]);
   const artifactsDir = await mkdtemp(join(tmpdir(), 'code-mill-artifacts-'));
   const app = await buildApp({
     db: database.db,
@@ -100,6 +121,20 @@ export async function createTestContext(
     otherProjectId: otherProject.id,
     otherProjectApi: projectApiPath(otherProject.id),
     apiOf: projectApiPath,
+    async defaultRepoId(projectId) {
+      const [repo] = await database.db
+        .select({ id: schema.projectRepos.id })
+        .from(schema.projectRepos)
+        .where(and(eq(schema.projectRepos.projectId, projectId), schema.projectRepos.isDefault));
+      if (!repo) throw new Error('el proyecto no tiene repo principal');
+      return repo.id;
+    },
+    async setDefaultRepo(projectId, values) {
+      await database.db
+        .update(schema.projectRepos)
+        .set(values)
+        .where(and(eq(schema.projectRepos.projectId, projectId), schema.projectRepos.isDefault));
+    },
     async createUser(role, overrides = {}) {
       counter += 1;
       sharedHash ??= hashPassword(TEST_PASSWORD);

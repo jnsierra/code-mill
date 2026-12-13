@@ -14,6 +14,7 @@ import {
   flowVersions,
   flows,
   projectMembers,
+  projectRepos,
   projects,
   runs,
   secrets,
@@ -27,18 +28,29 @@ describe('multi-proyecto: restricciones', () => {
   let database: TestDatabase;
   let a: string;
   let b: string;
+  /** Repo principal de cada proyecto, por id de proyecto. */
+  const repoOf = new Map<string, string>();
 
   beforeAll(async () => {
     database = await createTestDatabase();
     const rows = await database.db
       .insert(projects)
-      .values([
-        { name: 'a', repoUrl: 'https://example.com/a.git' },
-        { name: 'b', repoUrl: 'https://example.com/b.git' },
-      ])
+      .values([{ name: 'a' }, { name: 'b' }])
       .returning();
     a = rows.find((row) => row.name === 'a')?.id ?? '';
     b = rows.find((row) => row.name === 'b')?.id ?? '';
+    const repos = await database.db
+      .insert(projectRepos)
+      .values(
+        [a, b].map((projectId) => ({
+          projectId,
+          name: 'principal',
+          repoUrl: 'https://example.com/r.git',
+          isDefault: true,
+        })),
+      )
+      .returning();
+    for (const repo of repos) repoOf.set(repo.projectId, repo.id);
   });
 
   afterAll(async () => {
@@ -142,6 +154,7 @@ describe('multi-proyecto: restricciones', () => {
         agentId: agent.id,
         agentVersionId: version.id,
         projectId,
+        repoId: repoOf.get(projectId) ?? '',
         origin: 'panel',
         instruction: 'x',
       });

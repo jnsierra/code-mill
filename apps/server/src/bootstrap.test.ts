@@ -38,7 +38,6 @@ async function insertProject(active = true): Promise<string> {
     .insert(projects)
     .values({
       name: `proyecto-${(counter += 1)}`,
-      repoUrl: 'https://example.com/repo.git',
       active,
     })
     .returning({ id: projects.id });

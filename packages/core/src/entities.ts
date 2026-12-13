@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { repoAccessSchema } from './branches.js';
 import {
   engineSchema,
+  projectRepoKindSchema,
   runKindSchema,
   runOriginSchema,
   runnerDriverSchema,
@@ -35,23 +36,12 @@ const json = z.record(z.string(), z.unknown());
 export const projectSchema = z.object({
   id,
   name: z.string().min(1),
-  repoUrl: z.string().min(1),
-  /** Branch base: de él nace el branch de cada requerimiento y a él nunca sube el runner. */
-  defaultBranch: z.string().min(1),
   defaultEngine: engineSchema,
   /** Hosts que el sandbox puede alcanzar además del proveedor de su motor. */
   allowedNetworkHosts: z.array(z.string().min(1)),
-  /** Branches a los que el runner nunca sube, además del branch base. */
-  forbiddenBranches: z.array(z.string().min(1)),
-  /** Rutas que un commit subido por el runner no puede tocar. */
-  protectedPaths: z.array(z.string().min(1)),
-  /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
-  forbiddenCommitPrefixes: z.array(z.string().min(1)),
   /** Autor (y committer) de los commits que hace un agente dentro del sandbox. */
   gitAuthorName: z.string().min(1),
   gitAuthorEmail: z.string().min(1),
-  /** Perfil de cuenta de git del runner (solo el nombre). `null`: la config de git del host. */
-  gitAccount: z.string().min(1).nullable(),
   /** Perfil de suscripción de IA del runner (solo el nombre). `null`: el login global de `sbx`. */
   engineProfile: z.string().min(1).nullable(),
   active: z.boolean(),
@@ -59,6 +49,35 @@ export const projectSchema = z.object({
   updatedAt: date,
 });
 export type Project = z.infer<typeof projectSchema>;
+
+/**
+ * Un repo de git de un proyecto. `work`: un agente puede trabajar en él (y subir su branch).
+ * `reference`: solo se consulta. Cada proyecto tiene un repo principal (`isDefault`), que es de
+ * trabajo y está activo.
+ */
+export const projectRepoSchema = z.object({
+  id,
+  projectId: id,
+  /** Único en el proyecto. Es también el nombre de su carpeta, en el host y en el sandbox. */
+  name: z.string().min(1),
+  kind: projectRepoKindSchema,
+  repoUrl: z.string().min(1),
+  /** Branch base: de él nace el branch de cada requerimiento y a él nunca sube el runner. */
+  defaultBranch: z.string().min(1),
+  /** Branches a los que el runner nunca sube, además del branch base. */
+  forbiddenBranches: z.array(z.string().min(1)),
+  /** Rutas que un commit subido por el runner no puede tocar. */
+  protectedPaths: z.array(z.string().min(1)),
+  /** Prefijos que el asunto de un commit subido por el runner no puede tener. */
+  forbiddenCommitPrefixes: z.array(z.string().min(1)),
+  /** Perfil de cuenta de git del runner (solo el nombre). `null`: la config de git del host. */
+  gitAccount: z.string().min(1).nullable(),
+  isDefault: z.boolean(),
+  active: z.boolean(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type ProjectRepo = z.infer<typeof projectRepoSchema>;
 
 /** Rol de una persona dentro de un proyecto. */
 export const projectMemberSchema = z.object({
@@ -148,6 +167,8 @@ export const agentSchema = z.object({
   slackAppTokenSecretId: id.nullable(),
   /** Flujo que lanza este agente en vez de una ejecución suelta. `null`: sin flujo. */
   flowId: id.nullable(),
+  /** Repo del proyecto sobre el que trabaja. `null`: el repo principal. */
+  repoId: id.nullable(),
   createdAt: date,
   updatedAt: date,
 });
@@ -348,6 +369,8 @@ export const runSchema = z.object({
   agentId: id.nullable(),
   agentVersionId: id.nullable(),
   projectId: id,
+  /** Repo del proyecto sobre el que trabaja; se fija al crearla. */
+  repoId: id,
   origin: runOriginSchema,
   /** Lo que pidió el usuario. Viaja como dato al prompt; nunca se ejecuta en el host. */
   instruction: z.string(),

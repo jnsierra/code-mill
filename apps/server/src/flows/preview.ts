@@ -13,6 +13,7 @@ import { schema, type Db } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { HttpError } from '../http-error.js';
+import { previewReferenceRepos } from '../projects/repos.js';
 import { inProject } from '../projects/scope.js';
 import { checkFlowDefinition } from './definitions.js';
 
@@ -87,6 +88,22 @@ export async function previewFlowStep(
         }
       : inputs,
   );
+  // El repo del paso: el que nombra (en una Revisión, el de su autor), si no el de su agente.
+  const author =
+    step.type === 'review'
+      ? definition.steps.find((candidate) => candidate.key === step.config.reviews)
+      : step;
+  const [authorAgent] =
+    author?.type === 'agent' && author.config.agent !== agent.name
+      ? await db
+          .select()
+          .from(agents)
+          .where(inProject(agents, projectId, eq(agents.name, author.config.agent)))
+      : [agent];
+  const reference = await previewReferenceRepos(db, projectId, {
+    repoName: author?.type === 'agent' ? author.config.repo : undefined,
+    agentRepoId: authorAgent?.repoId ?? null,
+  });
   const checked = await checkFlowDefinition(db, projectId, definition);
   const skills = await resolveAgentSkills(db, version.id);
   return {
@@ -107,6 +124,7 @@ export async function previewFlowStep(
         step.type === 'agent' && step.config.evidence === true
           ? { baseBranch: PREVIEW_BASE_BRANCH }
           : null,
+      reference,
     }),
     skills: skills.map((skill) => ({ name: skill.name, version: skill.version })),
     problems: [...checked.problems, ...flowExecutionProblems(definition)],

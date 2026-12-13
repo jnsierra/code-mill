@@ -167,6 +167,8 @@ export const flowRunDetailResponseSchema = z.object({
   flowRun: flowRunSummarySchema,
   steps: z.array(flowRunStepViewSchema),
   events: z.array(flowRunEventViewSchema),
+  /** Repos del proyecto en los que algún paso subió el branch del requerimiento. */
+  pushedRepos: z.array(z.string()).default([]),
 });
 export type FlowRunDetailResponse = z.infer<typeof flowRunDetailResponseSchema>;
 

@@ -262,13 +262,12 @@ beforeAll(async () => {
   mention = await fixture('app-mention');
   reply = await fixture('thread-reply');
 
+  await ctx.setDefaultRepo(ctx.projectId, { repoUrl: 'https://github.com/example/demo.git' });
   const project = await root.request({
     method: 'PATCH',
     url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
-      repoUrl: 'https://github.com/example/demo.git',
-      defaultBranch: 'main',
     },
   });
   projectId = project.json<{ project: { id: string } }>().project.id;
@@ -351,8 +350,30 @@ describe('mención en un canal', () => {
     expect(slack.reactions).toEqual([]);
   });
 
-  it('ignora un canal que no está asociado a ningún proyecto', async () => {
+  it('en un canal sin proyecto no crea nada y lo dice en el hilo, una sola vez', async () => {
     const outcome = await handleSlackEvent(handler(), envelope(mention, { channel: 'C0OTRO0001' }));
+    expect(outcome).toEqual({ result: 'ignored', reason: 'channel_without_project' });
+    expect(await threadRuns()).toHaveLength(0);
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.posts[0]).toMatchObject({ channel: 'C0OTRO0001', threadTs: '1796321000.000100' });
+    expect(slack.posts[0]?.text).toContain('no está asociado a ningún proyecto');
+    expect(slack.posts[0]?.text).toContain('C0OTRO0001');
+    expect(slack.reactions).toEqual([]);
+
+    const again = await handleSlackEvent(handler(), envelope(mention, { channel: 'C0OTRO0001' }));
+    expect(again).toEqual({ result: 'duplicate' });
+    expect(slack.posts).toHaveLength(1);
+  });
+
+  it('en un canal sin proyecto, una respuesta de hilo que no menciona al agente se ignora en silencio', async () => {
+    const outcome = await handleSlackEvent(
+      handler(),
+      envelope(
+        mention,
+        { type: 'message', channel: 'C0OTRO0001', text: 'hola', thread_ts: '1700000000.000001' },
+        'Ev0SINPROY01',
+      ),
+    );
     expect(outcome).toEqual({ result: 'ignored', reason: 'channel_without_project' });
     expect(slack.posts).toEqual([]);
   });
@@ -624,6 +645,7 @@ describe('dos agentes en un mismo hilo', () => {
         agentId: existing.agentId,
         agentVersionId: existing.agentVersionId,
         projectId,
+        repoId: existing.repoId,
         origin: 'slack',
         instruction: 'duplicada',
         slackChannelId: CHANNEL,

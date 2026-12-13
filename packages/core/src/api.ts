@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   auditLogEntrySchema,
   flowSchema,
+  projectRepoSchema,
   projectSchema,
   projectSlackChannelSchema,
   projectSlackUserSchema,
@@ -15,11 +16,17 @@ import {
   forbiddenBranchesSchema,
   forbiddenCommitPrefixesSchema,
   projectBranchSchema,
+  projectRepoNameSchema,
   protectedPathsSchema,
   gitAuthorEmailSchema,
   gitAuthorNameSchema,
 } from './branches.js';
-import { ENGINE_PROFILE_PATTERN, engineSchema, userRoleSchema } from './enums.js';
+import {
+  ENGINE_PROFILE_PATTERN,
+  engineSchema,
+  projectRepoKindSchema,
+  userRoleSchema,
+} from './enums.js';
 import {
   mcpHeaderSchema,
   mcpKindSchema,
@@ -237,6 +244,12 @@ export function gitAccountProblem(repoUrl: string, gitAccount: string | null): s
   return 'Una cuenta de git solo se usa con una URL ssh (ssh:// o git@host:ruta): con https no tendría efecto';
 }
 
+/** Nombre del repo con el que nace un proyecto, y el del repo de un proyecto anterior a varios repos. */
+export const DEFAULT_PROJECT_REPO_NAME = 'principal';
+
+/** Repos por proyecto, activos o no. Todos acaban en la carpeta de referencia de cada sandbox. */
+export const MAX_PROJECT_REPOS = 20;
+
 /** Host de red, con comodín inicial y puerto opcionales: `api.example.com`, `*.example.com:443`. */
 export const networkHostSchema = z
   .string()
@@ -251,6 +264,8 @@ export const networkHostSchema = z
 export const createProjectRequestSchema = z
   .object({
     name: projectName,
+    /** Nombre de su repo principal. Los demás repos se agregan después, uno por uno. */
+    repoName: projectRepoNameSchema.default(DEFAULT_PROJECT_REPO_NAME),
     repoUrl: projectRepoUrlSchema,
     defaultBranch: projectBranchSchema.default('main'),
     defaultEngine: engineSchema.default('claude'),
@@ -278,17 +293,10 @@ export type CreateProjectRequest = z.input<typeof createProjectRequestSchema>;
 export const updateProjectRequestSchema = z
   .object({
     name: projectName,
-    repoUrl: projectRepoUrlSchema,
-    defaultBranch: projectBranchSchema,
     defaultEngine: engineSchema,
     allowedNetworkHosts: z.array(networkHostSchema).max(100),
-    forbiddenBranches: forbiddenBranchesSchema,
-    protectedPaths: protectedPathsSchema,
-    forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema,
     gitAuthorName: gitAuthorNameSchema,
     gitAuthorEmail: gitAuthorEmailSchema,
-    /** `null` la quita. Que case con la URL lo comprueba el servidor con la fila completa. */
-    gitAccount: gitAccountSchema.nullable(),
     /** `null` lo quita: el proyecto vuelve al login global del host. */
     engineProfile: engineProfileSchema.nullable(),
     active: z.boolean(),
@@ -298,6 +306,50 @@ export const updateProjectRequestSchema = z
     error: 'No hay ningún cambio',
   });
 export type UpdateProjectRequest = z.infer<typeof updateProjectRequestSchema>;
+
+// Los repos de un proyecto. Son datos del proyecto en sí: los cambia un superadmin.
+
+export const createProjectRepoRequestSchema = z
+  .object({
+    name: projectRepoNameSchema,
+    kind: projectRepoKindSchema.default('work'),
+    repoUrl: projectRepoUrlSchema,
+    defaultBranch: projectBranchSchema.default('main'),
+    forbiddenBranches: forbiddenBranchesSchema.default([]),
+    protectedPaths: protectedPathsSchema.default([...DEFAULT_PROTECTED_PATHS]),
+    forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema.default([]),
+    /** Perfil de cuenta de git del runner. `null`: la configuración de git por defecto del host. */
+    gitAccount: gitAccountSchema.nullable().default(null),
+  })
+  .superRefine((value, ctx) => {
+    const problem = gitAccountProblem(value.repoUrl, value.gitAccount);
+    if (problem !== null) ctx.addIssue({ code: 'custom', path: ['gitAccount'], message: problem });
+  });
+export type CreateProjectRepoRequest = z.input<typeof createProjectRepoRequestSchema>;
+
+export const updateProjectRepoRequestSchema = z
+  .object({
+    name: projectRepoNameSchema,
+    kind: projectRepoKindSchema,
+    repoUrl: projectRepoUrlSchema,
+    defaultBranch: projectBranchSchema,
+    forbiddenBranches: forbiddenBranchesSchema,
+    protectedPaths: protectedPathsSchema,
+    forbiddenCommitPrefixes: forbiddenCommitPrefixesSchema,
+    /** `null` la quita. Que case con la URL lo comprueba el servidor con la fila completa. */
+    gitAccount: gitAccountSchema.nullable(),
+    /** Solo `true`: este repo pasa a ser el principal y el anterior deja de serlo. */
+    isDefault: z.literal(true),
+    active: z.boolean(),
+  })
+  .partial()
+  .refine((value) => Object.values(value).some((field) => field !== undefined), {
+    error: 'No hay ningún cambio',
+  });
+export type UpdateProjectRepoRequest = z.infer<typeof updateProjectRepoRequestSchema>;
+
+export const projectRepoResponseSchema = z.object({ repo: projectRepoSchema });
+export type ProjectRepoResponse = z.infer<typeof projectRepoResponseSchema>;
 
 export const addSlackChannelRequestSchema = z.object({
   slackChannelId: z
@@ -322,11 +374,18 @@ export const projectListResponseSchema = z.object({
     projectSchema.extend({
       slackChannelCount: z.number().int(),
       slackUserCount: z.number().int(),
+      repoCount: z.number().int(),
+      /** Su repo principal. `null` solo si la base quedó sin él, que no debería pasar. */
+      defaultRepo: projectRepoSchema
+        .pick({ name: true, repoUrl: true, defaultBranch: true })
+        .nullable(),
     }),
   ),
 });
 export const projectDetailResponseSchema = z.object({
   project: projectSchema,
+  /** Todos sus repos, el principal primero. */
+  repos: z.array(projectRepoSchema),
   slackChannels: z.array(projectSlackChannelSchema),
   slackUsers: z.array(projectSlackUserSchema),
 });
@@ -542,6 +601,8 @@ export const updateAgentRequestSchema = z
     slackAppTokenSecretId: z.uuid().nullable(),
     /** Flujo asignado, o `null` para quitarlo. */
     flowId: z.uuid().nullable(),
+    /** Repo del proyecto sobre el que trabaja, o `null` para volver al principal. */
+    repoId: z.uuid().nullable(),
   })
   .partial()
   .refine((value) => Object.values(value).some((field) => field !== undefined), {
@@ -587,6 +648,13 @@ export const agentInfoSchema = z.object({
   slackAppTokenSecret: secretRefSchema.nullable(),
   /** Flujo asignado. Puede estar inactivo: se desactivó después de asignarlo. */
   flow: z.object({ id: z.uuid(), name: z.string(), active: z.boolean() }).nullable(),
+  /**
+   * Repo asignado. `null`: trabaja sobre el principal del proyecto. Puede haber quedado inactivo
+   * o de referencia después de asignarlo: entonces sus ejecuciones no arrancan y lo dicen.
+   */
+  repo: z
+    .object({ id: z.uuid(), name: z.string(), kind: projectRepoKindSchema, active: z.boolean() })
+    .nullable(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 });
@@ -607,6 +675,8 @@ export const agentListResponseSchema = z.object({
       slackConfigured: z.boolean(),
       /** Nombre del flujo asignado, o `null`. */
       flowName: z.string().nullable(),
+      /** Nombre del repo asignado, o `null`: trabaja sobre el principal del proyecto. */
+      repoName: z.string().nullable(),
     }),
   ),
 });

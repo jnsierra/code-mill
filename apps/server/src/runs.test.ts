@@ -17,6 +17,9 @@ let operador: LoggedIn;
 let lector: LoggedIn;
 let agentId: string;
 let projectId: string;
+/** Ruta del repo principal del proyecto de pruebas: ahí viven las barreras del push y la cuenta de git. */
+const defaultRepoUrl = async () =>
+  `/api/projects/${projectId}/repos/${await ctx.defaultRepoId(projectId)}`;
 let skillId: string;
 
 interface TestRunner {
@@ -99,13 +102,12 @@ beforeAll(async () => {
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
+  await ctx.setDefaultRepo(ctx.projectId, { repoUrl: 'https://github.com/example/demo.git' });
   const project = await root.request({
     method: 'PATCH',
     url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
-      repoUrl: 'https://github.com/example/demo.git',
-      defaultBranch: 'main',
       allowedNetworkHosts: ['registry.npmjs.org'],
     },
   });
@@ -309,7 +311,7 @@ describe('ejecuciones que escriben', () => {
     // Las barreras se leen al reclamar: valen las del proyecto en ese momento.
     const edited = await root.request({
       method: 'PATCH',
-      url: `/api/projects/${projectId}`,
+      url: await defaultRepoUrl(),
       payload: {
         forbiddenBranches: ['release'],
         protectedPaths: ['.github/', 'deploy'],
@@ -336,7 +338,7 @@ describe('ejecuciones que escriben', () => {
 
     await root.request({
       method: 'PATCH',
-      url: `/api/projects/${projectId}`,
+      url: await defaultRepoUrl(),
       payload: { forbiddenBranches: [], protectedPaths: ['.github/'], forbiddenCommitPrefixes: [] },
     });
   });
@@ -394,7 +396,7 @@ describe('ejecuciones que escriben', () => {
 
     await root.request({
       method: 'PATCH',
-      url: `/api/projects/${projectId}`,
+      url: await defaultRepoUrl(),
       payload: { forbiddenBranches: ['code-mill/no'] },
     });
     for (const workBranch of ['main', 'feature/x', '--force', 'code-mill/no']) {
@@ -408,7 +410,7 @@ describe('ejecuciones que escriben', () => {
     }
     await root.request({
       method: 'PATCH',
-      url: `/api/projects/${projectId}`,
+      url: await defaultRepoUrl(),
       payload: { forbiddenBranches: [] },
     });
   });
@@ -1054,8 +1056,8 @@ describe('herramientas bloqueadas y autor de los commits en el trabajo', () => {
     expect(first?.runId).toBe(before);
     expect(first?.project.gitAccount).toBeNull();
 
-    const setAccount = (payload: Record<string, unknown>) =>
-      root.request({ method: 'PATCH', url: `/api/projects/${projectId}`, payload });
+    const setAccount = async (payload: Record<string, unknown>) =>
+      root.request({ method: 'PATCH', url: await defaultRepoUrl(), payload });
     const edited = await setAccount({
       repoUrl: 'git@github.com:example/demo.git',
       gitAccount: 'banco',

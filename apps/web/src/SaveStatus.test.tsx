@@ -137,6 +137,7 @@ describe('el resultado de guardar sale junto a su botón', () => {
       slackBotTokenSecret: null,
       slackAppTokenSecret: null,
       flow: null,
+      repo: null,
       createdAt: now,
       updatedAt: now,
     };

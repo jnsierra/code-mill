@@ -13,8 +13,9 @@ export interface SandboxSpec {
   /** Hosts que el sandbox puede alcanzar además del proveedor de su motor. */
   allowedNetworkHosts: string[];
   /**
-   * Carpetas del host montadas de solo lectura en el sandbox, además del repo. Hoy solo la
-   * carpeta de evidencias del proyecto, en un paso que la pide. Nunca se montan escribibles.
+   * Carpetas del host montadas de solo lectura en el sandbox, además del repo: la de evidencias
+   * del proyecto, en un paso que la pide, y la de referencia del proyecto (los demás repos), en
+   * un proyecto con más de un repo. Nunca se montan escribibles.
    */
   readOnlyMounts?: readonly ReadOnlyMount[];
 }

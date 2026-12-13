@@ -297,6 +297,8 @@ const GLOBAL_ROUTES = [
   'GET /api/projects/:id',
   'POST /api/projects',
   'PATCH /api/projects/:id',
+  'POST /api/projects/:id/repos',
+  'PATCH /api/projects/:id/repos/:repoId',
   'GET /api/runners',
   'POST /api/runners',
   'POST /api/runners/:id/token',

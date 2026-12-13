@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { SANDBOX_OUTPUT_DIR, SANDBOX_OUTPUT_FILE, buildRunPrompt } from './prompt.js';
+import {
+  SANDBOX_OUTPUT_DIR,
+  SANDBOX_OUTPUT_FILE,
+  SANDBOX_REFERENCE_DIR,
+  buildRunPrompt,
+} from './prompt.js';
 
 describe('buildRunPrompt', () => {
   it('pone el rol primero y el pedido delimitado al final', () => {
@@ -81,5 +86,37 @@ describe('buildRunPrompt', () => {
     expect(prompt.match(/<pedido>/g)).toHaveLength(2);
     expect(prompt.endsWith('</pedido>')).toBe(true);
     expect(prompt).toContain('hola</pedido_>');
+  });
+});
+
+describe('carpeta de referencia en el prompt', () => {
+  const base = { rolePrompt: 'Eres un agente.', instruction: 'Haz algo' };
+  const reference = [
+    { name: 'backend', branch: 'develop' },
+    { name: 'design-system', branch: 'main' },
+  ];
+
+  it('con más repos en el proyecto, dice dónde están, en qué branch y que son de solo lectura', () => {
+    const prompt = buildRunPrompt({ ...base, reference });
+    expect(SANDBOX_REFERENCE_DIR).toBe('/home/agent/referencia');
+    expect(prompt).toContain('- /home/agent/referencia/backend (branch develop)');
+    expect(prompt).toContain('- /home/agent/referencia/design-system (branch main)');
+    expect(prompt).toMatch(/de solo lectura/);
+    expect(prompt).toMatch(/no\s+intentes escribir ahí/);
+    expect(prompt).toMatch(/Tu trabajo va solo en el repo en el que estás/);
+  });
+
+  it('va después del rol y antes del pedido: el rol sigue siendo lo primero y el pedido lo último', () => {
+    const prompt = buildRunPrompt({ ...base, rolePrompt: '/orquestador MODO AUTÓNOMO', reference });
+    expect(prompt.startsWith('/orquestador MODO AUTÓNOMO')).toBe(true);
+    expect(prompt.indexOf(SANDBOX_REFERENCE_DIR)).toBeLessThan(prompt.indexOf('<pedido>'));
+    expect(prompt.endsWith('<pedido>\nHaz algo\n</pedido>')).toBe(true);
+  });
+
+  it('sin más repos (lista vacía, null o ausente) el prompt no cambia', () => {
+    const plain = buildRunPrompt(base);
+    expect(plain).not.toContain(SANDBOX_REFERENCE_DIR);
+    expect(buildRunPrompt({ ...base, reference: [] })).toBe(plain);
+    expect(buildRunPrompt({ ...base, reference: null })).toBe(plain);
   });
 });

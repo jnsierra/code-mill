@@ -48,6 +48,20 @@ if (config.evidenceDir !== null) {
   log(`evidencias: ${config.evidenceDir}`);
 }
 
+if (config.referenceDir !== null) {
+  // Igual que la de evidencias: la carpeta es de la persona; el runner solo llena sus subcarpetas.
+  const info = await stat(config.referenceDir).catch(() => null);
+  if (info?.isDirectory() !== true) {
+    log(`RUNNER_REFERENCE_DIR no es una carpeta que exista: ${config.referenceDir}`);
+    process.exit(1);
+  }
+  if (config.referenceDir === config.evidenceDir) {
+    log('RUNNER_REFERENCE_DIR y RUNNER_EVIDENCE_DIR no pueden ser la misma carpeta');
+    process.exit(1);
+  }
+  log(`referencia: ${config.referenceDir}`);
+}
+
 /**
  * Perfiles de suscripción de IA: si el archivo falta o no vale, el runner no arranca. Aquí no se
  * lee ninguna credencial: solo los nombres y dónde está cada fuente.
@@ -56,7 +70,12 @@ let engineProfiles: EngineProfiles = new Map();
 if (config.engineProfilesFile !== null) {
   try {
     engineProfiles = await loadEngineProfiles(config.engineProfilesFile, {
-      forbiddenDirs: [config.workDir, ...(config.evidenceDir === null ? [] : [config.evidenceDir])],
+      forbiddenDirs: [
+        config.workDir,
+        ...(config.evidenceDir === null ? [] : [config.evidenceDir]),
+        // Ningún archivo de credenciales puede vivir en algo que se monta en un sandbox.
+        ...(config.referenceDir === null ? [] : [config.referenceDir]),
+      ],
     });
     log(`perfiles de IA: ${[...engineProfiles.keys()].join(', ') || 'ninguno'}`);
   } catch (error) {
@@ -163,6 +182,7 @@ const runner = new Runner({
   workDir: join(config.workDir, 'runs'),
   sandbox: config.sandbox,
   evidenceDir: config.evidenceDir,
+  referenceDir: config.referenceDir,
   engineProfiles,
   pollMs: config.pollMs,
   log,

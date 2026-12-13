@@ -7,21 +7,23 @@ import { useProjectScope } from '../project.js';
 import { refreshSession, useCanAdminister, useIsSuperadmin } from '../session.js';
 import { Tabs } from '../Tabs.js';
 import { CloneFromProject } from './CloneFromProject.js';
+import { ProjectRepos } from './ProjectRepos.js';
 import {
   PROJECTS_KEY,
   ProjectForm,
   SlackList,
   projectFormValues,
-  toProjectRequest,
+  toProjectUpdate,
 } from './ProjectsPage.js';
 
 /**
  * Ajustes del proyecto actual. Dos permisos distintos conviven aquí, y los dos se miran contra
  * **este** proyecto, no contra otro:
  *
- * - Los datos (repo, branches, red, barreras del push, perfil de IA, cuenta de git, autor) y
- *   activar o desactivar los guarda la ruta global `PATCH /api/projects/:id`, que es de
- *   superadmin. Los demás los ven de solo lectura.
+ * - Los datos (red, perfil de IA, autor) y activar o desactivar los guarda la ruta global
+ *   `PATCH /api/projects/:id`, y sus repos (URL, branch base, barreras del push, cuenta de git),
+ *   las rutas globales `/api/projects/:id/repos`: todo de superadmin. Los demás los ven de solo
+ *   lectura.
  * - Los canales y los usuarios de Slack son del admin del proyecto
  *   (`/api/p/<proyecto>/slack-channels` y `slack-users`), y también traer agentes, skills y
  *   flujos de otro proyecto (`CloneFromProject`, `/api/p/<proyecto>/clone`).
@@ -72,7 +74,7 @@ export function ProjectSettingsPage() {
       </section>
     );
   }
-  const { project, slackChannels, slackUsers } = detail.data;
+  const { project, repos, slackChannels, slackUsers } = detail.data;
 
   return (
     <section className="stack">
@@ -85,8 +87,8 @@ export function ProjectSettingsPage() {
             </span>
           </h1>
           <p className="muted">
-            <span className="mono">{project.name}</span>: su repo, lo que el runner puede subir, su
-            suscripción de IA y quién puede pedirle trabajo desde Slack.
+            <span className="mono">{project.name}</span>: sus repos, lo que el runner puede subir,
+            su suscripción de IA y quién puede pedirle trabajo desde Slack.
           </p>
         </div>
         {isSuperadmin && (
@@ -128,7 +130,7 @@ export function ProjectSettingsPage() {
                   submitLabel="Guardar cambios"
                   error={update.error}
                   onSubmit={(values) => {
-                    update.mutate({ ...toProjectRequest(values) });
+                    update.mutate({ ...toProjectUpdate(values) });
                   }}
                 />
                 {update.isSuccess && (
@@ -137,6 +139,21 @@ export function ProjectSettingsPage() {
                   </p>
                 )}
               </>
+            ),
+          },
+          {
+            id: 'repos',
+            label: 'Repos',
+            content: (
+              <ProjectRepos
+                projectId={scope.id}
+                repos={repos}
+                canEdit={isSuperadmin}
+                onChange={async () => {
+                  await detail.refetch();
+                  await client.invalidateQueries({ queryKey: PROJECTS_KEY });
+                }}
+              />
             ),
           },
           {

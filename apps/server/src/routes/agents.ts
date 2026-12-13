@@ -33,6 +33,7 @@ import {
   type AgentVersionData,
 } from '../agents/service.js';
 import { HttpError } from '../http-error.js';
+import { loadProjectRepo, previewReferenceRepos, workRepoProblem } from '../projects/repos.js';
 import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { idParamsSchema } from './params.js';
@@ -73,6 +74,9 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         slackConfigured: sql<boolean>`(
           "agents"."slack_bot_token_secret_id" is not null and "agents"."slack_app_token_secret_id" is not null)`,
         flowName: sql<string | null>`(select f.name from flows f where f.id = "agents"."flow_id")`,
+        repoName: sql<
+          string | null
+        >`(select r.name from project_repos r where r.id = "agents"."repo_id")`,
       })
       .from(agents)
       .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
@@ -128,7 +132,7 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
     async (request): Promise<AgentPreviewResponse> => {
       const { id } = idParamsSchema.parse(request.params);
       const { instruction } = previewQuerySchema.parse(request.query);
-      await requireAgentInProject(db, requireProject(request).id, id);
+      const agent = await requireAgentInProject(db, requireProject(request).id, id);
       const current = await latestAgentVersion(db, id);
       if (!current) throw new HttpError(404, 'not_found', 'El agente no existe');
 
@@ -159,6 +163,10 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
         parameters,
         prompt: buildRunPrompt({
           parameters,
+          // Los demás repos del proyecto, como en una ejecución de este agente.
+          reference: await previewReferenceRepos(db, agent.projectId, {
+            agentRepoId: agent.repoId,
+          }),
           rolePrompt: current.rolePrompt,
           instruction:
             instruction === undefined || instruction.trim() === ''
@@ -294,6 +302,21 @@ export function registerAgentRoutes(app: FastifyInstance, db: Db, slack?: SlackC
           flowChange = {
             from: await flowName(current.flowId, false),
             to: await flowName(body.flowId, true),
+          };
+        }
+        // Asignar o quitar el repo. Solo uno de trabajo y activo, de este proyecto.
+        if (body.repoId !== undefined && body.repoId !== current.repoId) {
+          const repoName = async (repoId: string | null, assigning: boolean) => {
+            if (repoId === null) return null;
+            const repo = await loadProjectRepo(tx, projectId, repoId);
+            if (!repo) throw new HttpError(400, 'invalid_request', 'El repo elegido no existe');
+            const problem = assigning ? workRepoProblem(repo) : null;
+            if (problem !== null) throw new HttpError(400, 'invalid_request', problem);
+            return repo.name;
+          };
+          changes.repo = {
+            from: await repoName(current.repoId, false),
+            to: await repoName(body.repoId, true),
           };
         }
         if (Object.keys(changes).length === 0 && !activeChanges && !flowChange) return;

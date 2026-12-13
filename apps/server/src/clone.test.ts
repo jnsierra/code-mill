@@ -838,6 +838,112 @@ describe('cuando el nombre ya existe en el destino', () => {
   });
 });
 
+describe('repos al clonar (varios repos por proyecto)', () => {
+  const addRepo = (projectId: string, payload: Record<string, unknown>) =>
+    ok<{ repo: { id: string } }>(root, 'POST', `/api/projects/${projectId}/repos`, payload);
+  let webOfA = '';
+
+  beforeAll(async () => {
+    webOfA = (
+      await addRepo(ctx.projectId, { name: 'web', repoUrl: 'git@github.com:origen/web.git' })
+    ).repo.id;
+    await addRepo(ctx.projectId, { name: 'solo-en-a', repoUrl: 'https://example.com/solo.git' });
+  });
+
+  async function agentWithRepo(name: string, repoId: string): Promise<string> {
+    const created = await ok<{ agentId: string }>(ana, 'POST', `${apiA}/agents`, {
+      ...workerPayload({ mcpServers: [], externalApis: [], skills: [] }),
+      name,
+    });
+    await ok(ana, 'PATCH', `${apiA}/agents/${created.agentId}`, { repoId }, 200);
+    return created.agentId;
+  }
+
+  it('el repo de un agente se reubica por nombre si el destino tiene uno de trabajo igual; no se copia ningún repo', async () => {
+    const mine = await addRepo(ctx.otherProjectId, {
+      name: 'web',
+      repoUrl: 'git@github.com:destino/web.git',
+    });
+    const agentId = await agentWithRepo('con-repo-web', webOfA);
+    const reposBefore = await ctx.database.db
+      .select()
+      .from(schema.projectRepos)
+      .where(eq(schema.projectRepos.projectId, ctx.otherProjectId));
+
+    const items = await cloned(puente, { agents: [agentId] });
+    expect(items['agent:con-repo-web']).toMatchObject({ status: 'created', pending: [] });
+    // El repo del destino, nunca el id del origen.
+    const copy = await agentIn(ctx.otherProjectId, 'con-repo-web');
+    expect(copy.repoId).toBe(mine.repo.id);
+    expect(copy.repoId).not.toBe(webOfA);
+    // Y queda en la auditoría del destino, con el nombre.
+    const entries = (await auditOf(ctx.otherProjectId)).filter(
+      (entry) => entry.entityId === copy.id,
+    );
+    expect(entries.map((entry) => entry.action)).toEqual(['agent.create', 'agent.settings']);
+    expect(entries[1]?.details).toMatchObject({
+      source: 'clone',
+      changes: { repo: { from: null, to: 'web' } },
+    });
+    // Los repos del destino son los mismos: clonar no crea ni cambia repos.
+    expect(
+      await ctx.database.db
+        .select()
+        .from(schema.projectRepos)
+        .where(eq(schema.projectRepos.projectId, ctx.otherProjectId)),
+    ).toEqual(reposBefore);
+  });
+
+  it('si el destino no tiene ese repo, o lo tiene de referencia, el agente nace sobre el principal y lo avisa', async () => {
+    const missing = await ctx.database.db
+      .select()
+      .from(schema.projectRepos)
+      .where(eq(schema.projectRepos.projectId, ctx.projectId));
+    const soloEnA = missing.find((repo) => repo.name === 'solo-en-a')?.id ?? '';
+    const first = await agentWithRepo('con-repo-ausente', soloEnA);
+    const items = await cloned(puente, { agents: [first] });
+    expect(items['agent:con-repo-ausente']?.status).toBe('created');
+    expect(items['agent:con-repo-ausente']?.pending.join(' ')).toMatch(
+      /«solo-en-a».*repo principal/,
+    );
+    expect((await agentIn(ctx.otherProjectId, 'con-repo-ausente')).repoId).toBeNull();
+
+    // Mismo nombre, pero en el destino es de referencia: no sirve para trabajar.
+    await addRepo(ctx.otherProjectId, {
+      name: 'solo-en-a',
+      kind: 'reference',
+      repoUrl: 'https://example.com/otra-cosa.git',
+    });
+    const second = await agentWithRepo('con-repo-de-referencia', soloEnA);
+    const again = await cloned(puente, { agents: [second] });
+    expect(again['agent:con-repo-de-referencia']?.pending.join(' ')).toMatch(/«solo-en-a»/);
+    expect((await agentIn(ctx.otherProjectId, 'con-repo-de-referencia')).repoId).toBeNull();
+  });
+
+  it('un flujo que cita un repo que falta en el destino falla y lo dice; con el repo, se copia', async () => {
+    await addRepo(ctx.projectId, { name: 'tercer-repo', repoUrl: 'https://example.com/3.git' });
+    const saved = await ok<{ flow: { id: string } }>(ana, 'POST', `${apiA}/flows`, {
+      name: 'con-repo',
+      definition: {
+        steps: [
+          { key: 'trabajar', type: 'agent', config: { agent: 'trabajador', repo: 'tercer-repo' } },
+        ],
+      },
+    });
+
+    const failed = await cloned(puente, { flows: [saved.flow.id] });
+    expect(failed['flow:con-repo']?.status).toBe('failed');
+    expect(failed['flow:con-repo']?.message).toMatch(/tercer-repo/);
+
+    await addRepo(ctx.otherProjectId, {
+      name: 'tercer-repo',
+      repoUrl: 'https://example.com/3b.git',
+    });
+    const copied = await cloned(puente, { flows: [saved.flow.id] });
+    expect(copied['flow:con-repo']).toMatchObject({ status: 'created', version: 1 });
+  });
+});
+
 describe('aislamiento después de clonar', () => {
   it('cada admin sigue viendo solo lo suyo y no cruza ids, aunque los nombres ya coincidan', async () => {
     const targetWorker = await agentIn(ctx.otherProjectId, 'trabajador');

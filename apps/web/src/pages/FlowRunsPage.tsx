@@ -783,7 +783,7 @@ function FlowRunDetail({ id }: { id: string }) {
       <Message title="No se pudo abrir la ejecución de flujo">{errorMessage(detail.error)}</Message>
     );
   }
-  const { steps, events } = detail.data;
+  const { steps, events, pushedRepos } = detail.data;
 
   return (
     <section className="stack">
@@ -862,6 +862,12 @@ function FlowRunDetail({ id }: { id: string }) {
           <div>
             <div className="label-caps">Branch del requerimiento</div>
             <div className="mono">{flowRun.branchName}</div>
+            {pushedRepos.length > 0 && (
+              <div className="muted">
+                {pushedRepos.length === 1 ? 'subido al repo ' : 'subido a los repos '}
+                <span className="mono">{pushedRepos.join(', ')}</span>
+              </div>
+            )}
           </div>
           <CopyButton text={flowRun.branchName} label="Copiar branch" />
         </div>

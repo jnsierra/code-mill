@@ -6,6 +6,7 @@ import {
   SANDBOX_BUNDLE_DIR,
   SANDBOX_EVIDENCE_DIR,
   SANDBOX_NAME_PREFIX,
+  SANDBOX_REFERENCE_DIR,
   buildFlowStepInstruction,
   buildRunPrompt,
   flowOutputSchema,
@@ -49,6 +50,7 @@ function job(engine: Engine, model: string): RunnerJob {
     sandboxName: `${SANDBOX_NAME_PREFIX}${runId}`,
     project: {
       name: 'ejemplo',
+      repoName: 'principal',
       repoUrl: 'https://github.com/octocat/Hello-World.git',
       gitAccount: null,
       engineProfile: null,
@@ -78,6 +80,7 @@ function job(engine: Engine, model: string): RunnerJob {
     structuredOutput: false,
     bundle: false,
     evidence: false,
+    referenceRepos: [],
     inputFiles: [],
     skills: [
       {
@@ -470,6 +473,123 @@ describe.skipIf(!enabled)('ejecución real en Docker Sandboxes', () => {
       }
       // Nada se escribió en el host.
       expect(await readdir(evidenceDir)).toEqual(['nota.txt']);
+      expect((await driver.list()).map((sandbox) => sandbox.name)).not.toContain(
+        target.sandboxName,
+      );
+    }, 300_000);
+
+    it('sin motor: la carpeta de referencia llega de solo lectura junto a la de evidencias, y se actualiza con el sandbox vivo', async () => {
+      // Carpeta de referencia (varios repos por proyecto, R3). No gasta tokens. Comprueba que
+      // `sbx create --clone` acepta dos workspaces extra de solo lectura a la vez, que la copia
+      // de otro repo se lee y no se escribe, y que cambiarla con `rename` en el host se ve
+      // dentro del sandbox sin recrearlo.
+      const referenceRoot = await realpath(await mkdtemp(join(workDir, 'referencia-')));
+      const projectDir = join(referenceRoot, 'local');
+      const tmpDir = join(referenceRoot, '.tmp');
+      await mkdir(projectDir);
+      await mkdir(tmpDir);
+      const evidenceDir = join(await realpath(workDir), 'evidencias-ref', 'local');
+      await mkdir(evidenceDir, { recursive: true });
+      await writeFile(join(evidenceDir, 'nota.txt'), 'hola\n');
+
+      // Otro repo del proyecto, con su propio origen.
+      const otherOrigin = join(workDir, 'backend.git');
+      const otherSeed = join(workDir, 'backend-semilla');
+      execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch', 'main', otherOrigin]);
+      git(workDir, 'clone', '--quiet', otherOrigin, otherSeed);
+      await writeFile(join(otherSeed, 'CONTRATO.md'), 'version uno\n');
+      git(otherSeed, 'add', '.');
+      git(otherSeed, 'commit', '--quiet', '-m', 'contrato uno');
+      git(otherSeed, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+      const OTHER_URL = 'https://example.com/backend.git';
+      const mirror = new RepoMirror(join(workDir, 'repos-referencia'), (command, args, options) =>
+        spawnProcess(
+          command,
+          args.map((arg) => (arg === LOCAL_URL ? origin : arg === OTHER_URL ? otherOrigin : arg)),
+          options,
+        ),
+      );
+      const backend = {
+        name: 'local',
+        repoUrl: OTHER_URL,
+        defaultBranch: 'main',
+        forbiddenBranches: [],
+        gitAccount: null,
+      };
+      const copy = join(projectDir, 'backend');
+      const first = await mirror.syncReference(backend, copy, tmpDir);
+      expect(first.changed).toBe(true);
+
+      const target = localJob('read');
+      let repoDir = '';
+      await mirror.use(target, async (dir) => {
+        repoDir = dir;
+        await driver.create({
+          name: target.sandboxName,
+          engine: 'claude',
+          repoDir: dir,
+          memory: '4g',
+          cpus: 2,
+          allowedNetworkHosts: [],
+          readOnlyMounts: [
+            { hostPath: evidenceDir, sandboxPath: SANDBOX_EVIDENCE_DIR },
+            { hostPath: projectDir, sandboxPath: SANDBOX_REFERENCE_DIR },
+          ],
+        });
+      });
+      try {
+        const run = async (argv: string[]) => {
+          let out = '';
+          const result = await driver.exec(target.sandboxName, argv, {
+            cwd: repoDir,
+            onStdout: (chunk) => {
+              out += chunk;
+            },
+            onStderr: (chunk) => {
+              out += chunk;
+            },
+          });
+          return { code: result.exitCode, out: out.trim() };
+        };
+        const contract = `${SANDBOX_REFERENCE_DIR}/backend/CONTRATO.md`;
+        // Los dos montajes a la vez.
+        expect(await run(['cat', `${SANDBOX_EVIDENCE_DIR}/nota.txt`])).toEqual({
+          code: 0,
+          out: 'hola',
+        });
+        expect(await run(['cat', contract])).toEqual({ code: 0, out: 'version uno' });
+        // Solo lectura: ni crear, ni cambiar, ni borrar.
+        expect(
+          (await run(['touch', `${SANDBOX_REFERENCE_DIR}/backend/escrito.txt`])).code,
+        ).not.toBe(0);
+        expect((await run(['sh', '-c', `echo x >> ${contract}`])).code).not.toBe(0);
+        expect((await run(['rm', '-f', contract])).code).not.toBe(0);
+        expect((await run(['mkdir', `${SANDBOX_REFERENCE_DIR}/otro`])).code).not.toBe(0);
+        // La copia trae su historia: `git` sirve dentro de ella sin ninguna opción especial.
+        const plain = await run([
+          'git',
+          '-C',
+          `${SANDBOX_REFERENCE_DIR}/backend`,
+          'log',
+          '--format=%s',
+          '-1',
+        ]);
+        console.log(`git log en la copia de referencia: código ${plain.code}: ${plain.out}`);
+        expect(plain).toEqual({ code: 0, out: 'contrato uno' });
+
+        // El otro repo avanza y el runner cambia la copia con el sandbox vivo.
+        await writeFile(join(otherSeed, 'CONTRATO.md'), 'version dos\n');
+        git(otherSeed, 'commit', '--quiet', '-am', 'contrato dos');
+        git(otherSeed, 'push', '--quiet', 'origin', 'HEAD:refs/heads/main');
+        expect((await mirror.syncReference(backend, copy, tmpDir)).changed).toBe(true);
+        expect(await run(['cat', contract])).toEqual({ code: 0, out: 'version dos' });
+      } finally {
+        await driver.remove(target.sandboxName);
+      }
+      // Nada se escribió en el host, y no quedó nada temporal.
+      expect((await readdir(copy)).sort()).toEqual(['.git', 'CONTRATO.md']);
+      expect(await readdir(projectDir)).toEqual(['backend']);
+      expect(await readdir(tmpDir)).toEqual([]);
       expect((await driver.list()).map((sandbox) => sandbox.name)).not.toContain(
         target.sandboxName,
       );

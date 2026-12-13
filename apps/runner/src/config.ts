@@ -62,6 +62,18 @@ const envSchema = z.object({
       error: 'debe ser una ruta absoluta, sin ":"',
     })
     .optional(),
+  /**
+   * Carpeta de referencia (ruta absoluta, sin dos puntos; debe existir): una subcarpeta por
+   * proyecto con una copia del branch base de cada uno de sus repos, que el runner mantiene al
+   * día. Cada ejecución recibe la de su proyecto, de solo lectura. Sin ella, no se copia ni se
+   * monta nada.
+   */
+  RUNNER_REFERENCE_DIR: z
+    .string()
+    .refine((value) => isAbsolute(value) && !value.includes(':') && !value.includes('\0'), {
+      error: 'debe ser una ruta absoluta, sin ":"',
+    })
+    .optional(),
 });
 
 export interface RunnerConfig {
@@ -80,6 +92,8 @@ export interface RunnerConfig {
   engineProfilesFile: string | null;
   /** Carpeta de evidencias del host, o `null`. */
   evidenceDir: string | null;
+  /** Carpeta de referencia del host, o `null`. */
+  referenceDir: string | null;
   recording: {
     enabled: boolean;
     recipesFile: string | null;
@@ -119,6 +133,10 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
       parsed.data.RUNNER_EVIDENCE_DIR === undefined
         ? null
         : resolve(parsed.data.RUNNER_EVIDENCE_DIR),
+    referenceDir:
+      parsed.data.RUNNER_REFERENCE_DIR === undefined
+        ? null
+        : resolve(parsed.data.RUNNER_REFERENCE_DIR),
     recording: {
       enabled: parsed.data.RUNNER_RECORDING === '1',
       recipesFile:

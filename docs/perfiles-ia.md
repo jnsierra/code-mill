@@ -18,7 +18,7 @@ El login global de `sbx` (`sbx secret ls` muestra `anthropic` y `openai` con alc
 
 ## Configurar un perfil
 
-1. Guarda cada credencial en un archivo de **una sola línea**, fuera del repo, de `RUNNER_WORK_DIR` y de `RUNNER_EVIDENCE_DIR`, con permisos 0600:
+1. Guarda cada credencial en un archivo de **una sola línea**, fuera del repo, de `RUNNER_WORK_DIR`, de `RUNNER_EVIDENCE_DIR` y de `RUNNER_REFERENCE_DIR`, con permisos 0600:
 
    ```sh
    mkdir -p ~/.code-mill && chmod 700 ~/.code-mill

@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { repoAccessSchema } from './branches.js';
+import { projectRepoNameSchema, repoAccessSchema } from './branches.js';
+import type { ProjectRepoKind } from './enums.js';
 import { SANDBOX_INPUTS_DIR } from './prompt.js';
 import { escapeSlackText } from './slack.js';
 
@@ -234,6 +235,11 @@ const agentStepSchema = z.strictObject({
     agent: agentName,
     /** `write`: el paso deja commits en el branch del requerimiento. */
     repoAccess: repoAccessSchema.default('read'),
+    /**
+     * Repo del proyecto sobre el que trabaja el paso, por nombre. Sin este dato: el repo
+     * asignado al agente y, si no tiene, el principal del proyecto.
+     */
+    repo: projectRepoNameSchema.optional(),
     output: flowOutputSchema.optional(),
     /**
      * Solo en un paso que escribe: al terminar, el agente genera el bundle de JavaScript de la
@@ -344,6 +350,11 @@ const recordingStepSchema = z.strictObject({
     ]),
     /** Qué código se graba: el branch base o el branch del requerimiento. */
     source: z.enum(['base', 'branch']).default('base'),
+    /**
+     * Repo del proyecto que se graba, por nombre. Sin este dato: con `branch`, el del paso que
+     * dejó el bundle; con `base`, el principal del proyecto.
+     */
+    repo: projectRepoNameSchema.optional(),
   }),
   next: nextSchema,
 });
@@ -417,6 +428,8 @@ export const FLOW_PROBLEM_CODES = [
   'recording_bundle',
   'unknown_agent',
   'inactive_agent',
+  /** Repo que no existe en el proyecto, está inactivo o es solo de referencia. */
+  'unknown_repo',
   /** La definición es válida, pero el motor todavía no ejecuta ese paso. */
   'not_runnable',
 ] as const;
@@ -434,7 +447,13 @@ export type FlowProblem = z.infer<typeof flowProblemSchema>;
 
 /** Lo que el validador necesita saber de fuera de la definición. */
 export interface FlowValidationContext {
-  agents: readonly { name: string; active: boolean }[];
+  /** `repo`: nombre del repo asignado al agente; `null` o ausente, el principal del proyecto. */
+  agents: readonly { name: string; active: boolean; repo?: string | null }[];
+  /**
+   * Los repos del proyecto. Sin este dato no se comprueba nada de repos (un borrador que todavía
+   * no los cargó); el servidor siempre lo pasa.
+   */
+  repos?: readonly { name: string; kind: ProjectRepoKind; active: boolean; isDefault: boolean }[];
 }
 
 export interface FlowValidation {
@@ -680,10 +699,18 @@ export function buildFlowDeliveryText(
   config: Extract<FlowStep, { type: 'delivery' }>['config'],
   outputs: ReadonlyMap<string, FlowOutputValue>,
   branchName: string,
+  /** Repos en los que la corrida subió su branch. Sin el dato, o con uno solo, no se nombran. */
+  repos?: readonly string[],
 ): string {
   const rendered =
     config.text === undefined ? '' : renderFlowText(config.text, outputs, escapeSlackText);
-  const parts = config.kind === 'branch' ? [rendered, `Branch: \`${branchName}\``] : [rendered];
+  // Con un solo repo, la línea de siempre. Con varios, el mismo branch existe en cada repo en
+  // el que algún paso subió trabajo: se nombran. Los nombres de repo vienen de la base.
+  const branchLine =
+    repos === undefined || repos.length <= 1
+      ? `Branch: \`${branchName}\``
+      : `Branch \`${branchName}\` en los repos: ${repos.map((repo) => `\`${repo}\``).join(', ')}`;
+  const parts = config.kind === 'branch' ? [rendered, branchLine] : [rendered];
   return clip(parts.filter((part) => part.trim() !== '').join('\n\n'), FLOW_DELIVERY_MAX_CHARS);
 }
 
@@ -1216,11 +1243,36 @@ export function validateFlowDefinition(
     }
   };
 
+  // Repos. Un paso cita el suyo por nombre; si no lo dice, es el de su agente o el principal.
+  const repos = context.repos === undefined ? null : new Map(context.repos.map((r) => [r.name, r]));
+  const defaultRepo = context.repos?.find((repo) => repo.isDefault)?.name ?? null;
+  const agentRepos = new Map(context.agents.map((agent) => [agent.name, agent.repo ?? null]));
+  const checkRepo = (step: FlowStep, name: string | undefined) => {
+    if (name === undefined || repos === null) return;
+    const repo = repos.get(name);
+    if (repo === undefined) {
+      add('unknown_repo', step, 'config.repo', `El repo "${name}" no existe en el proyecto.`);
+    } else if (!repo.active) {
+      add('unknown_repo', step, 'config.repo', `El repo "${name}" está inactivo.`);
+    } else if (repo.kind !== 'work') {
+      add(
+        'unknown_repo',
+        step,
+        'config.repo',
+        `El repo "${name}" es de referencia: solo se consulta, no se trabaja en él.`,
+      );
+    }
+  };
+  /** Nombre del repo en el que trabajará un paso Agente, o `null` si aquí no se puede saber. */
+  const agentStepRepo = (step: Extract<FlowStep, { type: 'agent' }>): string | null =>
+    step.config.repo ?? agentRepos.get(step.config.agent) ?? defaultRepo;
+
   // Referencias y agentes, paso por paso.
   for (const step of unique) {
     switch (step.type) {
       case 'agent': {
         checkAgent(step, step.config.agent);
+        checkRepo(step, step.config.repo);
         checkInputs(step, step.inputs);
         if (step.config.bundle === true && step.config.repoAccess !== 'write') {
           add(
@@ -1322,15 +1374,30 @@ export function validateFlowDefinition(
         if (typeof step.config.test !== 'string') {
           checkRef(step, 'config.test', step.config.test.step, step.config.test.field);
         }
+        checkRepo(step, step.config.repo);
         if (step.config.source !== 'branch') break;
-        // Se graba el bundle del último paso que escribió: todos los que escriben antes de la
-        // Grabación tienen que generarlo, o el bundle no sería el del branch.
-        const writersBefore = unique.filter(
-          (candidate) =>
+        // Se graba el bundle del último paso que escribió en el repo de la Grabación: todos los
+        // que escriben en él antes tienen que generarlo, o el bundle no sería el del branch.
+        const allWritersBefore = unique.filter(
+          (candidate): candidate is Extract<FlowStep, { type: 'agent' }> =>
             candidate.type === 'agent' &&
             candidate.config.repoAccess === 'write' &&
             reaches(candidate.key, step.key),
         );
+        const recordingRepo = step.config.repo;
+        const writerRepos = new Set(allWritersBefore.map(agentStepRepo));
+        if (repos !== null && recordingRepo === undefined && writerRepos.size > 1) {
+          add(
+            'recording_bundle',
+            step,
+            'config.repo',
+            'Antes de esta Grabación escriben pasos en repos distintos: indica qué repo se graba (config.repo).',
+          );
+        }
+        const writersBefore =
+          repos === null || recordingRepo === undefined
+            ? allWritersBefore
+            : allWritersBefore.filter((writer) => agentStepRepo(writer) === recordingRepo);
         if (writersBefore.length === 0) {
           add(
             'recording_bundle',
@@ -1340,7 +1407,7 @@ export function validateFlowDefinition(
           );
         }
         for (const writer of writersBefore) {
-          if (writer.type === 'agent' && writer.config.bundle !== true) {
+          if (writer.config.bundle !== true) {
             add(
               'recording_bundle',
               step,

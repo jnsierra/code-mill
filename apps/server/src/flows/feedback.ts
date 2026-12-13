@@ -32,6 +32,7 @@ import { and, asc, count, desc, eq, inArray } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../audit.js';
 import { requireAuth, requireProject } from '../auth/access-control.js';
+import { loadDefaultRepo, loadProjectRepo, workRepoProblem } from '../projects/repos.js';
 import { inProject } from '../projects/scope.js';
 import { HttpError } from '../http-error.js';
 import { idParamsSchema } from '../routes/params.js';
@@ -71,7 +72,7 @@ async function loadFeedbackRun(
   db: Db,
   projectId: string,
   flowRunId: string,
-): Promise<FeedbackRun | null> {
+): Promise<(FeedbackRun & { branchRepoId: string | null }) | null> {
   const [row] = await db
     .select({
       flowRun: flowRuns,
@@ -99,6 +100,8 @@ async function loadFeedbackRun(
     .orderBy(asc(flowRunSteps.createdAt), asc(flowRunSteps.iteration), asc(flowRunSteps.id));
 
   let branch: FeedbackBranch | null = null;
+  /** Repo de la ejecución que hizo el último push: el análisis lee el branch de ese repo. */
+  let branchRepoId: string | null = null;
   const steps: FeedbackStep[] = [];
   for (const [position, step] of stepRows.entries()) {
     const base: FeedbackStep = {
@@ -132,6 +135,7 @@ async function loadFeedbackRun(
     const [run] = await db
       .select({
         status: runs.status,
+        repoId: runs.repoId,
         costUsd: runs.costUsd,
         agentName: agents.name,
         agentVersion: agentVersions.version,
@@ -182,6 +186,7 @@ async function loadFeedbackRun(
         parsed.data.status === 'pushed' &&
         parsed.data.branch === flowRun.branchName
       ) {
+        branchRepoId = run?.repoId ?? null;
         branch = {
           name: flowRun.branchName,
           commit: parsed.data.to,
@@ -288,7 +293,19 @@ async function loadFeedbackRun(
   }
 
   // Un branch que el proyecto ya no admite no se le pasa a `createRun`: se analiza sin él.
-  if (branch !== null && workBranchProblem(branch.name, row.project) !== null) branch = null;
+  // Tampoco el de un repo que ya no sirve para trabajar (inactivo o pasado a referencia).
+  if (branch !== null) {
+    const repo =
+      branchRepoId === null
+        ? await loadDefaultRepo(db, projectId)
+        : await loadProjectRepo(db, projectId, branchRepoId);
+    if (!repo || workRepoProblem(repo) !== null || workBranchProblem(branch.name, repo) !== null) {
+      branch = null;
+    } else {
+      branchRepoId = repo.id;
+    }
+  }
+  if (branch === null) branchRepoId = null;
 
   return {
     id: flowRun.id,
@@ -304,6 +321,7 @@ async function loadFeedbackRun(
     maxCostUsd: flowRun.maxCostUsd,
     durationSeconds: seconds(flowRun.createdAt, flowRun.finishedAt),
     branch,
+    branchRepoId,
     definition: row.definition,
     stepsNotRun,
     steps,
@@ -515,6 +533,8 @@ export function registerFlowRunFeedbackRoutes(
             // Solo si algún paso lo subió: un branch que no existe en el remoto se clona,
             // en silencio, como el branch base.
             ...(data.branch === null ? {} : { workBranch: data.branch.name }),
+            // Y del repo en el que se subió, no del que tenga asignado el analista.
+            ...(data.branchRepoId === null ? {} : { repoId: data.branchRepoId }),
           });
           // El material queda como artefacto de la propia ejecución de análisis: la ruta de
           // insumos del runner sigue sirviendo solo artefactos de una lista guardada.

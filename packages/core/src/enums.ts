@@ -24,6 +24,14 @@ export type RunnerDriver = z.infer<typeof runnerDriverSchema>;
  * Qué hace una ejecución. `agent`: un agente en un sandbox. `recording`: un paso Grabación, que
  * corre en el host del runner una prueba del repo y no tiene agente.
  */
+/**
+ * Uso de un repo de un proyecto. `work`: un agente puede trabajar en él. `reference`: solo se
+ * consulta, nunca recibe un push.
+ */
+export const PROJECT_REPO_KINDS = ['work', 'reference'] as const;
+export const projectRepoKindSchema = z.enum(PROJECT_REPO_KINDS);
+export type ProjectRepoKind = z.infer<typeof projectRepoKindSchema>;
+
 export const RUN_KINDS = ['agent', 'recording'] as const;
 export const runKindSchema = z.enum(RUN_KINDS);
 export type RunKind = z.infer<typeof runKindSchema>;

@@ -1,38 +1,53 @@
 import {
+  MAX_PROJECT_REPOS,
+  createProjectRepoRequestSchema,
   createProjectRequestSchema,
   gitAccountProblem,
+  updateProjectRepoRequestSchema,
   updateProjectRequestSchema,
   type Project,
   type ProjectDetailResponse,
+  type ProjectRepo,
   type User,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, eq, sql, type SQL } from 'drizzle-orm';
+import { z } from 'zod';
 import type { FastifyInstance } from 'fastify';
 import { recordAudit } from '../audit.js';
 import { requireAuth } from '../auth/access-control.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { bootstrapProject } from '../projects/bootstrap.js';
+import { listProjectRepos } from '../projects/repos.js';
 import { idParamsSchema } from './params.js';
 
-const { projects, projectSlackChannels, projectSlackUsers } = schema;
+const { projects, projectRepos, projectSlackChannels, projectSlackUsers } = schema;
 
-/** Campos cuyo cambio se anota en auditoría con el valor anterior y el nuevo. */
+/** Campos del proyecto cuyo cambio se anota en auditoría con el valor anterior y el nuevo. */
 const TRACKED = [
   'name',
-  'repoUrl',
-  'defaultBranch',
   'defaultEngine',
   'allowedNetworkHosts',
+  'gitAuthorName',
+  'gitAuthorEmail',
+  'engineProfile',
+] as const;
+
+/** Lo mismo, de un repo del proyecto. Son nombres, URL y listas: nada de esto es un secreto. */
+const TRACKED_REPO = [
+  'name',
+  'kind',
+  'repoUrl',
+  'defaultBranch',
   'forbiddenBranches',
   'protectedPaths',
   'forbiddenCommitPrefixes',
-  'gitAuthorName',
-  'gitAuthorEmail',
   'gitAccount',
-  'engineProfile',
+  'active',
 ] as const;
+
+const repoParamsSchema = z.object({ id: z.uuid(), repoId: z.uuid() });
 
 function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -42,7 +57,8 @@ function sameValue(a: unknown, b: unknown): boolean {
 export async function loadProjectDetail(db: Db, id: string): Promise<ProjectDetailResponse> {
   const [project] = await db.select().from(projects).where(eq(projects.id, id));
   if (!project) throw new HttpError(404, 'not_found', 'El proyecto no existe');
-  const [slackChannels, slackUsers] = await Promise.all([
+  const [repos, slackChannels, slackUsers] = await Promise.all([
+    listProjectRepos(db, id),
     db
       .select()
       .from(projectSlackChannels)
@@ -54,7 +70,7 @@ export async function loadProjectDetail(db: Db, id: string): Promise<ProjectDeta
       .where(eq(projectSlackUsers.projectId, id))
       .orderBy(asc(projectSlackUsers.createdAt), asc(projectSlackUsers.id)),
   ]);
-  return { project, slackChannels, slackUsers };
+  return { project, repos, slackChannels, slackUsers };
 }
 
 export interface ProjectRouteOptions {
@@ -93,12 +109,18 @@ export function registerProjectRoutes(
         project: projects,
         slackChannelCount: sql<number>`(select count(*)::int from project_slack_channels c where c.project_id = "projects"."id")`,
         slackUserCount: sql<number>`(select count(*)::int from project_slack_users u where u.project_id = "projects"."id")`,
+        repoCount: sql<number>`(select count(*)::int from project_repos r where r.project_id = "projects"."id")`,
+        defaultRepo: sql<{
+          name: string;
+          repoUrl: string;
+          defaultBranch: string;
+        } | null>`(select json_build_object('name', r.name, 'repoUrl', r.repo_url, 'defaultBranch', r.default_branch) from project_repos r where r.project_id = "projects"."id" and r.is_default)`,
       })
       .from(projects)
       .where(visibleTo(requireAuth(request).user))
       .orderBy(asc(projects.name));
     return {
-      projects: rows.map(({ project, ...counts }) => ({ ...project, ...counts })),
+      projects: rows.map(({ project, ...extra }) => ({ ...project, ...extra })),
     };
   });
 
@@ -116,12 +138,35 @@ export function registerProjectRoutes(
   app.post('/api/projects', { config: { access: 'superadmin' } }, async (request, reply) => {
     const actor = requireAuth(request).user;
     const body = createProjectRequestSchema.parse(request.body);
+    // Lo que es del repo principal va a su fila; el resto, a la del proyecto.
+    const {
+      repoName,
+      repoUrl,
+      defaultBranch,
+      forbiddenBranches,
+      protectedPaths,
+      forbiddenCommitPrefixes,
+      gitAccount,
+      ...projectValues
+    } = body;
 
     let project: Project;
     try {
       project = await db.transaction(async (tx) => {
-        const [row] = await tx.insert(projects).values(body).returning();
+        const [row] = await tx.insert(projects).values(projectValues).returning();
         if (!row) throw new Error('no se pudo crear el proyecto');
+        await tx.insert(projectRepos).values({
+          projectId: row.id,
+          name: repoName,
+          kind: 'work',
+          repoUrl,
+          defaultBranch,
+          forbiddenBranches,
+          protectedPaths,
+          forbiddenCommitPrefixes,
+          gitAccount,
+          isDefault: true,
+        });
         await recordAudit(tx, {
           actorUserId: actor.id,
           projectId: row.id,
@@ -154,13 +199,6 @@ export function registerProjectRoutes(
       await db.transaction(async (tx) => {
         const [current] = await tx.select().from(projects).where(eq(projects.id, id)).for('update');
         if (!current) throw new HttpError(404, 'not_found', 'El proyecto no existe');
-        // La URL y la cuenta pueden llegar por separado: se comprueban con la fila resultante.
-        const problem = gitAccountProblem(
-          body.repoUrl ?? current.repoUrl,
-          body.gitAccount === undefined ? current.gitAccount : body.gitAccount,
-        );
-        if (problem !== null) throw new HttpError(400, 'invalid_request', problem);
-
         const changes: Record<string, { from: unknown; to: unknown }> = {};
         for (const field of TRACKED) {
           const next = body[field];
@@ -211,4 +249,156 @@ export function registerProjectRoutes(
     }
     return loadDetail(id);
   });
+
+  // ---------- Repos del proyecto ----------
+  // Son datos del proyecto en sí (acaban como argumentos de `git` en el runner): de superadmin,
+  // como el resto. Quien es miembro los ve en el detalle del proyecto.
+
+  app.post(
+    '/api/projects/:id/repos',
+    { config: { access: 'superadmin' } },
+    async (request, reply) => {
+      const actor = requireAuth(request).user;
+      const { id } = idParamsSchema.parse(request.params);
+      const body = createProjectRepoRequestSchema.parse(request.body);
+
+      let repo: ProjectRepo;
+      try {
+        repo = await db.transaction(async (tx) => {
+          // Con el proyecto bloqueado, el tope no se pasa con dos altas a la vez.
+          const [project] = await tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(eq(projects.id, id))
+            .for('update');
+          if (!project) throw new HttpError(404, 'not_found', 'El proyecto no existe');
+          const existing = await tx
+            .select({ id: projectRepos.id })
+            .from(projectRepos)
+            .where(eq(projectRepos.projectId, id));
+          if (existing.length >= MAX_PROJECT_REPOS) {
+            throw new HttpError(
+              409,
+              'conflict',
+              `Un proyecto admite ${MAX_PROJECT_REPOS} repos como mucho`,
+            );
+          }
+          const [row] = await tx
+            .insert(projectRepos)
+            .values({ ...body, projectId: id })
+            .returning();
+          if (!row) throw new Error('no se pudo crear el repo');
+          await recordAudit(tx, {
+            actorUserId: actor.id,
+            projectId: id,
+            action: 'project_repo.create',
+            entityType: 'project_repo',
+            entityId: row.id,
+            details: { ...body },
+          });
+          return row;
+        });
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new HttpError(409, 'conflict', 'El proyecto ya tiene un repo con ese nombre');
+        }
+        throw error;
+      }
+      return reply.code(201).send({ repo });
+    },
+  );
+
+  app.patch(
+    '/api/projects/:id/repos/:repoId',
+    { config: { access: 'superadmin' } },
+    async (request) => {
+      const actor = requireAuth(request).user;
+      const { id, repoId } = repoParamsSchema.parse(request.params);
+      const body = updateProjectRepoRequestSchema.parse(request.body);
+
+      try {
+        return await db.transaction(async (tx) => {
+          // Con el proyecto bloqueado, dos cambios de repo principal a la vez van uno tras otro.
+          await tx
+            .select({ id: projects.id })
+            .from(projects)
+            .where(eq(projects.id, id))
+            .for('update');
+          // El repo se busca dentro del proyecto de la ruta: el de otro proyecto no existe.
+          const [current] = await tx
+            .select()
+            .from(projectRepos)
+            .where(and(eq(projectRepos.projectId, id), eq(projectRepos.id, repoId)))
+            .for('update');
+          if (!current) throw new HttpError(404, 'not_found', 'El repo no existe');
+
+          const next = {
+            kind: body.kind ?? current.kind,
+            active: body.active ?? current.active,
+            isDefault: body.isDefault ?? current.isDefault,
+          };
+          // La URL y la cuenta pueden llegar por separado: se comprueban con la fila resultante.
+          const problem = gitAccountProblem(
+            body.repoUrl ?? current.repoUrl,
+            body.gitAccount === undefined ? current.gitAccount : body.gitAccount,
+          );
+          if (problem !== null) throw new HttpError(400, 'invalid_request', problem);
+          if (next.isDefault && (next.kind !== 'work' || !next.active)) {
+            throw new HttpError(
+              409,
+              'conflict',
+              'El repo principal es de trabajo y está activo: elige antes otro como principal',
+            );
+          }
+
+          const changes: Record<string, { from: unknown; to: unknown }> = {};
+          for (const field of TRACKED_REPO) {
+            const value = body[field];
+            if (value !== undefined && !sameValue(value, current[field])) {
+              changes[field] = { from: current[field], to: value };
+            }
+          }
+          const becomesDefault = body.isDefault === true && !current.isDefault;
+          if (Object.keys(changes).length === 0 && !becomesDefault) return { repo: current };
+
+          if (becomesDefault) {
+            // Primero se suelta el anterior: el índice único admite un solo principal.
+            await tx
+              .update(projectRepos)
+              .set({ isDefault: false })
+              .where(and(eq(projectRepos.projectId, id), projectRepos.isDefault));
+          }
+          // Sin las claves ausentes: `undefined` no es "dejar como está" para Drizzle.
+          const set = Object.fromEntries(
+            Object.entries(body).filter(([, value]) => value !== undefined),
+          ) as Partial<ProjectRepo>;
+          const [repo] = await tx
+            .update(projectRepos)
+            .set(set)
+            .where(eq(projectRepos.id, repoId))
+            .returning();
+          if (!repo) throw new Error('no se pudo guardar el repo');
+
+          await recordAudit(tx, {
+            actorUserId: actor.id,
+            projectId: id,
+            action: 'project_repo.update',
+            entityType: 'project_repo',
+            entityId: repoId,
+            details: {
+              name: current.name,
+              changes,
+              ...(becomesDefault ? { becomesDefault: true } : {}),
+            },
+          });
+          return { repo };
+        });
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new HttpError(409, 'conflict', 'El proyecto ya tiene un repo con ese nombre');
+        }
+        throw error;
+      }
+    },
+  );
 }

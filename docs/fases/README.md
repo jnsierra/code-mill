@@ -40,6 +40,7 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | APIs externas y parámetros | [apis-externas.md](apis-externas.md) | Cada versión de un agente declara APIs con su secreto inyectado por `sbx` (sin entrar al sandbox) y parámetros no secretos | Terminado: probado con `sbx`, Claude y Codex, y el refinador migrado (7 dic 2026); falta recorrer el panel en un navegador |
 | Flujo de desarrollo desde Jira | [flujo-desarrollo-jira.md](flujo-desarrollo-jira.md) | Con la clave de un caso refinado: valida caso e insumos, lleva la traza en Jira, programa por sistema con Claude, revisa con Codex y entrega el branch; informe de avance cada 5 min en el hilo | Construido y probado de punta a punta con un caso de Web (7 dic 2026); falta probarlo desde Slack y con Móvil y Backend. Estado por fase en su archivo |
 | Informe de una corrida | [informe-de-corrida.md](informe-de-corrida.md) | En el detalle de una corrida terminada, una persona dice qué esperaba y qué se entregó, y el agente `analista-de-corridas` deja un informe con la causa, sugerencias por pieza y predicciones; solo sugiere | Construido y probado a mano con el runner simulado (9 dic 2026); falta probarlo con un motor real |
+| Refinador: viabilidad y subtareas | [agente-refinador.md](agente-refinador.md) | `agente-refinador` dice cuándo un requerimiento no se puede generar y para; cuando sí, al publicar crea subtareas `[Validar]` y `[Configurar]` de lo que depende de una persona | Guardado en el panel (agente v5, 10 dic 2026); sin probar con un caso real |
 
 ### Pruebas manuales del 4 dic 2026
 
@@ -70,6 +71,16 @@ Cada proyecto (un repo) pasa a ser un espacio independiente: agentes, skills, fl
 | M4 | [M4-perfiles-ia.md](multi-proyecto/M4-perfiles-ia.md) | Perfiles de suscripción de IA en el runner | Código terminado, falta prueba real (`pnpm test:sbx` y dos credenciales) |
 | M5 | [M5-panel.md](multi-proyecto/M5-panel.md) | Selector de proyecto y vistas por proyecto | Terminada; falta revisar en navegador los dos temas |
 | M6 | [M6-miembros-cierre.md](multi-proyecto/M6-miembros-cierre.md) | Miembros, clonado entre proyectos, pruebas de aislamiento y documentación | Código terminado, falta prueba real (la prueba manual con el usuario) |
+
+## Varios repos por proyecto
+
+Un proyecto pasa a tener varios repos de git, cada uno con su cuenta, y cada sandbox recibe una carpeta de referencia de solo lectura con los demás repos. Decisiones y detalle, en [`multi-repo/README.md`](multi-repo/README.md). Se construye sobre la rama `multi-proyecto`.
+
+| Fase | Archivo | Entrega | Estado |
+|---|---|---|---|
+| R1 | [R1-repos-del-proyecto.md](multi-repo/R1-repos-del-proyecto.md) | Tabla `project_repos`, migración 0020, rutas de repos y pestaña «Repos» | Terminada (12 dic 2026); 0020 sin aplicar a la base real (antes, un volcado); falta revisar el panel en el navegador |
+| R2 | [R2-repo-por-ejecucion.md](multi-repo/R2-repo-por-ejecucion.md) | Cada ejecución en su repo: repo del agente, repo del paso, branch por repo | Código terminado (12 dic 2026); falta la prueba con un runner real y dos repos reales |
+| R3 | [R3-carpeta-de-referencia.md](multi-repo/R3-carpeta-de-referencia.md) | Carpeta de referencia del host, sincronizada por el runner y montada de solo lectura | Código terminado y probado con `sbx` sin motor (12 dic 2026); falta definir `RUNNER_REFERENCE_DIR` y probar con repos reales |
 
 ## Aplazada
 

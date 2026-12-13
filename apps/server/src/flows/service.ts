@@ -60,6 +60,7 @@ import { latestAgentVersion, resolveAgentSkills } from '../agents/service.js';
 import { recordAudit } from '../audit.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
+import { findProjectRepoByName, loadDefaultRepo } from '../projects/repos.js';
 import {
   createRecordingRun,
   createRun,
@@ -88,6 +89,7 @@ const {
   flowRuns,
   flowVersions,
   flows,
+  projectRepos,
   projects,
   runArtifacts,
   runEvents,
@@ -313,7 +315,9 @@ async function insertFlowRun(db: Db, input: NewFlowRun, now: Date): Promise<Flow
     // El id se genera aquí porque el branch del requerimiento sale de él.
     const id = randomUUID();
     const branchName = workBranchName(shortIdOf(id));
-    const branchProblem = workBranchProblem(branchName, project);
+    const repo = await loadDefaultRepo(tx, project.id);
+    if (!repo) throw new Error(`el proyecto ${project.id} no tiene repo principal`);
+    const branchProblem = workBranchProblem(branchName, repo);
     if (branchProblem !== null) {
       throw new HttpError(400, 'invalid_request', `Branch de trabajo inválido: ${branchProblem}`);
     }
@@ -743,7 +747,9 @@ async function runDelivery(
   rows: StepRow[],
   now: Date,
 ): Promise<void> {
-  const text = buildFlowDeliveryText(step.config, outputs, flowRun.branchName);
+  // En una Entrega de branch: los repos en los que la corrida subió trabajo.
+  const repos = step.config.kind === 'branch' ? await pushedRepos(tx, flowRun.id) : [];
+  const text = buildFlowDeliveryText(step.config, outputs, flowRun.branchName, repos);
 
   if (step.config.kind !== 'files') {
     const [row] = await tx
@@ -756,6 +762,7 @@ async function runDelivery(
         kind: step.config.kind,
         text,
         ...(step.config.kind === 'branch' ? { branch: flowRun.branchName } : {}),
+        ...(repos.length > 0 ? { repos } : {}),
       },
     });
     return;
@@ -932,6 +939,34 @@ interface AgentRun {
   /** Vuelta del paso, desde 1. */
   iteration: number;
   input: FlowStepInputData;
+  /** Repo que nombra el paso (`config.repo`). Sin él decide `createRun`: el del agente o el principal. */
+  repoName?: string | undefined;
+  /** Una Revisión no elige repo: trabaja sobre el de esta ejecución, la de su autor. */
+  repoOfRunId?: string | null | undefined;
+}
+
+/**
+ * El repo que el motor le fija a la ejecución de un paso, o nada si lo decide `createRun`. Un
+ * nombre que ya no existe en el proyecto (el repo se renombró) hace fallar el paso, diciéndolo.
+ */
+async function stepRepoId(
+  tx: DbOrTx,
+  projectId: string,
+  step: Pick<AgentRun, 'repoName' | 'repoOfRunId'>,
+): Promise<{ repoId: string | undefined } | { error: string }> {
+  if (step.repoName !== undefined) {
+    const repo = await findProjectRepoByName(tx, projectId, step.repoName);
+    if (!repo) return { error: `El repo "${step.repoName}" no existe en el proyecto` };
+    return { repoId: repo.id };
+  }
+  if (step.repoOfRunId != null) {
+    const [run] = await tx
+      .select({ repoId: runs.repoId })
+      .from(runs)
+      .where(and(eq(runs.projectId, projectId), eq(runs.id, step.repoOfRunId)));
+    return { repoId: run?.repoId };
+  }
+  return { repoId: undefined };
 }
 
 /**
@@ -965,6 +1000,11 @@ async function startAgentRun(tx: Tx, flowRun: FlowRunRow, step: AgentRun): Promi
     await closeStep(tx, row, 'failed', { error: tooMuch });
     return;
   }
+  const repo = await stepRepoId(tx, flowRun.projectId, step);
+  if ('error' in repo) {
+    await closeStep(tx, row, 'failed', { error: repo.error });
+    return;
+  }
   try {
     const run = await createRun(tx, {
       agentId: resolved.agentId,
@@ -980,6 +1020,7 @@ async function startAgentRun(tx: Tx, flowRun: FlowRunRow, step: AgentRun): Promi
         skillVersionIds: resolved.skills.map((skill) => skill.skillVersionId),
       },
       flowRunStepId: row.id,
+      ...(repo.repoId === undefined ? {} : { repoId: repo.repoId }),
     });
     await tx.update(flowRunSteps).set({ runId: run.id }).where(eq(flowRunSteps.id, row.id));
     await addEvent(tx, flowRun.id, 'step', {
@@ -993,6 +1034,29 @@ async function startAgentRun(tx: Tx, flowRun: FlowRunRow, step: AgentRun): Promi
     if (!(error instanceof HttpError)) throw error;
     await closeStep(tx, row, 'failed', { error: error.message });
   }
+}
+
+/**
+ * Nombres de los repos en los que la corrida subió su branch: los de las ejecuciones de sus
+ * pasos con un evento `push` de estado `pushed`. El repo sale de la ejecución, que lo fijó el
+ * plano de control; del evento, que lo escribe el runner, solo se mira el estado.
+ */
+export async function pushedRepos(tx: DbOrTx, flowRunId: string): Promise<string[]> {
+  const rows = await tx
+    .select({ name: projectRepos.name })
+    .from(flowRunSteps)
+    .innerJoin(runs, eq(runs.id, flowRunSteps.runId))
+    .innerJoin(runEvents, eq(runEvents.runId, runs.id))
+    .innerJoin(projectRepos, eq(projectRepos.id, runs.repoId))
+    .where(
+      and(
+        eq(flowRunSteps.flowRunId, flowRunId),
+        eq(runEvents.type, 'push'),
+        sql`${runEvents.payload}->>'status' = 'pushed'`,
+      ),
+    )
+    .orderBy(asc(projectRepos.name));
+  return [...new Set(rows.map((row) => row.name))];
 }
 
 type RecordingStep = Extract<FlowStep, { type: 'recording' }>;
@@ -1049,18 +1113,26 @@ async function startRecordingRun(
     await closeStep(tx, row, 'failed', { error: `Nombre de prueba inválido: ${problem}` });
     return;
   }
+  const named = await stepRepoId(tx, flowRun.projectId, { repoName: step.config.repo });
+  if ('error' in named) {
+    await closeStep(tx, row, 'failed', { error: named.error });
+    return;
+  }
+  let { repoId } = named;
   if (step.config.source === 'branch') {
-    const bundle = await branchBundle(tx, rows, writes);
+    const bundle = await branchBundle(tx, rows, writes, repoId);
     if ('error' in bundle) {
       await closeStep(tx, row, 'failed', { error: bundle.error });
       return;
     }
+    // Sin repo en el paso, se graba el del paso que dejó el bundle.
+    repoId = bundle.repoId;
     await tx
       .update(flowRunSteps)
       .set({ input: { ...input, files: bundle.files } })
       .where(eq(flowRunSteps.id, row.id));
   }
-  await queueRecording(tx, flowRun, row, test, step.config.source, { test });
+  await queueRecording(tx, flowRun, row, test, step.config.source, { test }, repoId);
 }
 
 /** Encola la ejecución de una vuelta de una Grabación y la ata a su fila. */
@@ -1071,6 +1143,8 @@ async function queueRecording(
   test: string,
   source: RecordingStep['config']['source'],
   detail: Record<string, unknown>,
+  /** Repo que se graba. Sin él, el principal del proyecto. */
+  repoId?: string,
 ): Promise<void> {
   try {
     const run = await createRecordingRun(tx, {
@@ -1080,6 +1154,7 @@ async function queueRecording(
       requestedByUserId: flowRun.requestedByUserId,
       flowRunStepId: row.id,
       workBranch: source === 'branch' ? flowRun.branchName : null,
+      ...(repoId === undefined ? {} : { repoId }),
     });
     await tx.update(flowRunSteps).set({ runId: run.id }).where(eq(flowRunSteps.id, row.id));
     await addEvent(tx, flowRun.id, 'step', {
@@ -1104,15 +1179,31 @@ async function branchBundle(
   tx: DbOrTx,
   rows: StepRow[],
   writes: (key: string) => boolean,
-): Promise<{ files: NonNullable<RecordingStepInput['files']> } | { error: string }> {
-  const [writer] = rows
-    .filter(
-      (row) =>
-        row.type === 'agent' &&
-        row.status === 'succeeded' &&
-        row.runId !== null &&
-        writes(row.stepKey),
-    )
+  /** Repo que nombra la Grabación. Con él, solo cuentan los pasos que escribieron en ese repo. */
+  repoId?: string,
+): Promise<
+  { files: NonNullable<RecordingStepInput['files']>; repoId: string } | { error: string }
+> {
+  const candidates = rows.filter(
+    (row) =>
+      row.type === 'agent' &&
+      row.status === 'succeeded' &&
+      row.runId !== null &&
+      writes(row.stepKey),
+  );
+  const runIds = candidates.flatMap((row) => (row.runId === null ? [] : [row.runId]));
+  const repoOfRun = new Map(
+    runIds.length === 0
+      ? []
+      : (
+          await tx
+            .select({ id: runs.id, repoId: runs.repoId })
+            .from(runs)
+            .where(inArray(runs.id, runIds))
+        ).map((run) => [run.id, run.repoId] as const),
+  );
+  const [writer] = candidates
+    .filter((row) => repoId === undefined || repoOfRun.get(row.runId ?? '') === repoId)
     .sort(
       (left, right) =>
         (right.finishedAt?.getTime() ?? 0) - (left.finishedAt?.getTime() ?? 0) ||
@@ -1133,7 +1224,10 @@ async function branchBundle(
       error: `El paso "${writer.stepKey}", el último que escribió, no dejó el bundle de JavaScript (${BUNDLE_ARTIFACT_NAME}): no hay qué grabar`,
     };
   }
+  const writerRepoId = repoOfRun.get(writer.runId);
+  if (writerRepoId === undefined) throw new Error(`la ejecución ${writer.runId} no existe`);
   return {
+    repoId: writerRepoId,
     files: [
       {
         step: writer.stepKey,
@@ -1253,12 +1347,22 @@ async function startNativeBuildRecording(
     });
     return;
   }
-  await queueRecording(tx, flowRun, row, input.test, 'branch', {
-    nativeBuild: {
-      slackUser: slackUserId,
-      ...(slackUserName === null ? {} : { slackUserName }),
+  // Se graba el mismo repo que en la vuelta anterior.
+  const sameRepo = await stepRepoId(tx, flowRun.projectId, { repoOfRunId: previous.runId });
+  await queueRecording(
+    tx,
+    flowRun,
+    row,
+    input.test,
+    'branch',
+    {
+      nativeBuild: {
+        slackUser: slackUserId,
+        ...(slackUserName === null ? {} : { slackUserName }),
+      },
     },
-  });
+    'error' in sameRepo ? undefined : sameRepo.repoId,
+  );
 }
 
 type ReviewStep = Extract<FlowStep, { type: 'review' }>;
@@ -1709,6 +1813,8 @@ async function advance(
         agent: review.config.agent,
         // Una Revisión siempre lee: lo que cambie en su sandbox muere con él.
         repoAccess: 'read',
+        // Y lee el repo en el que trabajó su autor.
+        repoOfRunId: latest.get(review.config.reviews)?.runId,
         iteration: round,
         input: {
           ...(await inputsOf(review.inputs)),
@@ -1753,6 +1859,7 @@ async function advance(
         type: 'agent',
         agent: author.config.agent,
         repoAccess: author.config.repoAccess,
+        repoName: author.config.repo,
         iteration: (previous?.iteration ?? 0) + 1,
         input: {
           ...(await inputsOf(author.inputs)),
@@ -1785,6 +1892,7 @@ async function advance(
           type: 'agent',
           agent: step.config.agent,
           repoAccess: step.config.repoAccess,
+          repoName: step.config.repo,
           iteration: 1,
           input: await inputsOf(step.inputs),
         });

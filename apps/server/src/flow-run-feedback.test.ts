@@ -219,13 +219,12 @@ beforeAll(async () => {
   operador = await ctx.loginAs('operador');
   lector = await ctx.loginAs('lector');
 
+  await ctx.setDefaultRepo(ctx.projectId, { repoUrl: 'https://github.com/example/demo.git' });
   const project = await root.request({
     method: 'PATCH',
     url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
-      repoUrl: 'https://github.com/example/demo.git',
-      defaultBranch: 'main',
       allowedNetworkHosts: [MCP_HOST],
     },
   });

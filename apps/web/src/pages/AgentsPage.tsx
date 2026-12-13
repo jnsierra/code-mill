@@ -10,6 +10,7 @@ import {
   agentSaveResponseSchema,
   agentVersionContentSchema,
   flowListResponseSchema,
+  projectDetailResponseSchema,
   secretListResponseSchema,
   skillListResponseSchema,
   type AgentDetailResponse,
@@ -971,6 +972,17 @@ export function AgentSettings(props: {
   const [bot, setBot] = useState(agent.slackBotTokenSecret?.id ?? '');
   const [appToken, setAppToken] = useState(agent.slackAppTokenSecret?.id ?? '');
   const [flowId, setFlowId] = useState(agent.flow?.id ?? '');
+  const [repoId, setRepoId] = useState(agent.repo?.id ?? '');
+  // Los repos salen del detalle del proyecto: la misma consulta, y la misma clave, que sus ajustes.
+  const project = useQuery({
+    queryKey: scope.key('project'),
+    queryFn: () => apiRequest(`/api/projects/${scope.id}`, { schema: projectDetailResponseSchema }),
+  });
+  // Solo los de trabajo y activos, más el que ya tiene aunque después lo hayan desactivado.
+  const repoOptions = (project.data?.repos ?? (agent.repo ? [agent.repo] : [])).filter(
+    (repo) => (repo.kind === 'work' && repo.active) || repo.id === agent.repo?.id,
+  );
+  const defaultRepoName = project.data?.repos.find((repo) => repo.isDefault)?.name;
   const flows = useQuery({
     queryKey: scope.key(...FLOWS_KEY),
     queryFn: () => apiRequest(scope.api('/flows'), { schema: flowListResponseSchema }),
@@ -1020,6 +1032,7 @@ export function AgentSettings(props: {
           slackBotTokenSecretId: bot === '' ? null : bot,
           slackAppTokenSecretId: appToken === '' ? null : appToken,
           flowId: flowId === '' ? null : flowId,
+          repoId: repoId === '' ? null : repoId,
         });
       }}
     >
@@ -1050,6 +1063,31 @@ export function AgentSettings(props: {
               </option>
             ))}
           </select>
+        </label>
+        <label>
+          Repo
+          <select
+            value={repoId}
+            onChange={(event) => {
+              setRepoId(event.target.value);
+            }}
+          >
+            <option value="">
+              {defaultRepoName === undefined
+                ? '(el principal del proyecto)'
+                : `(el principal del proyecto: ${defaultRepoName})`}
+            </option>
+            {repoOptions.map((repo) => (
+              <option key={repo.id} value={repo.id}>
+                {repo.name}
+                {repo.kind !== 'work' ? ' (de referencia)' : repo.active ? '' : ' (inactivo)'}
+              </option>
+            ))}
+          </select>
+          <small className="muted">
+            El repo del proyecto sobre el que trabaja este agente. Un paso de un flujo puede indicar
+            otro.
+          </small>
         </label>
         <p className="muted">
           Con un flujo asignado, "Nueva ejecución" y las menciones en Slack lanzan el flujo en vez

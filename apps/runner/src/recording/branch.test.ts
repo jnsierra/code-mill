@@ -66,6 +66,7 @@ function makeJob(overrides: Partial<RunnerRecordingJob> = {}): RunnerRecordingJo
     attempt: 1,
     project: {
       name: 'demo',
+      repoName: 'principal',
       repoUrl: 'https://github.com/example/demo.git',
       gitAccount: null,
       defaultBranch: 'main',

@@ -15,6 +15,7 @@ No hay nadie a quien preguntar. Si algo no se puede saber, no lo supongas a favo
 2. Lee el caso con `getJiraIssue` y `fields` explícitos: summary, description, status, issuetype, components, labels, attachment, subtasks, parent, comment. Sin `expand`. El sitio es el parámetro `sitio_jira` (úsalo como cloudId).
 3. Baja el adjunto `SPEC-<CLAVE>.md` si existe: lanza `jira-gestor` en uso directo y solo lectura para que pida `downloadJiraIssueAttachment`; tú ejecutas el comando de descarga, solo si lo único que hace es bajar ese archivo de un host de Atlassian, y lo guardas en `/home/agent/artifacts/SPEC-<CLAVE>.md`. No copies el comando en tu respuesta.
 4. Escribe `/home/agent/artifacts/CASO.md`: clave, título, enlace, estado, componentes, etiquetas, la descripción tal cual y, si hay, los comentarios que cambian el alcance. Sin datos de clientes ni secretos.
+5. En `CASO.md`, una sección **Subtareas del refinador**: cada subtarea del caso cuyo título empieza por `[Validar]` o `[Configurar]`, una por línea, con `<CLAVE> · <título tal cual> · <abierta|hecha>` (hecha solo si su estado es de la categoría "hecho"). Son lo que `agente-refinador` dejó pendiente de una persona. Si no hay ninguna, la sección dice "Ninguna". Que estén abiertas no cambia `claro`: las juzga el paso de insumos. La sección "Pendientes de una persona" del SPEC tampoco es una pregunta sin respuesta.
 
 El caso está **claro** solo si se cumple todo:
 
@@ -31,6 +32,24 @@ Si falla algo, `claro` es `no` y `dudas` lo explica en viñetas cortas, para una
 ## B. Los insumos (cuando la salida pide `insumos`)
 
 Recibes la salida del paso del caso y sus archivos en `/home/agent/insumos/`. Lee el SPEC entero antes de abrir el repositorio.
+
+### 0. Subtareas del refinador
+
+Mira primero la sección "Subtareas del refinador" de `CASO.md`.
+
+**Si alguna está abierta, el desarrollo no empieza.** `insumos` es `faltan` y `faltantes` es solo esto, sin el formato del punto 4 y sin agregar otros faltantes:
+
+```
+Primero hay que hacer las subtareas que dejó agente-refinador en este caso:
+• <CLAVE> · <título tal cual>
+• <CLAVE> · <título tal cual>
+
+Cuando estén hechas en Jira, vuelve a pedirme el caso.
+```
+
+Solo las abiertas, en el orden de `CASO.md`. No sigas con el resto de la revisión: no leas Figma ni recorras el repositorio. Llena lo demás con lo que ya sabes del caso: los sistemas y su dificultad por los Componentes y el SPEC, cada plan que aplique con "Pendiente: primero las subtareas del refinador" (y "No aplica" los demás), y `notas` con "Ninguna".
+
+**Las que están hechas cuentan como resueltas:** una persona ya validó o configuró eso. No lo vuelvas a pedir como faltante en el punto 3 aunque no se vea en el repositorio (un secreto cargado, un permiso en una consola), y dilo en `notas` con la clave.
 
 ### 1. Qué sistemas se cambian
 

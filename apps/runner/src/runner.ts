@@ -20,6 +20,8 @@ export interface RunnerOptions {
   sandbox: { memory: string; cpus: number };
   /** Carpeta de evidencias del host (`RUNNER_EVIDENCE_DIR`), o `null`. */
   evidenceDir?: string | null;
+  /** Carpeta de referencia del host (`RUNNER_REFERENCE_DIR`), o `null`. */
+  referenceDir?: string | null;
   /**
    * Perfiles de suscripción de IA de este host (`RUNNER_ENGINE_PROFILES`). Sus nombres se
    * declaran en cada reclamo: el plano de control solo da ejecuciones de proyectos sin perfil o
@@ -187,6 +189,7 @@ export class Runner {
               workDir: this.options.workDir,
               sandbox: this.options.sandbox,
               evidenceDir: this.options.evidenceDir ?? null,
+              referenceDir: this.options.referenceDir ?? null,
               engineProfiles: this.options.engineProfiles,
               log: this.log,
             });

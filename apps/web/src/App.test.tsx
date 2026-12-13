@@ -389,18 +389,19 @@ describe('App', () => {
         {
           id: '11111111-1111-4111-8111-111111111111',
           name: 'ejemplo',
-          repoUrl: 'https://github.com/octocat/Hello-World.git',
-          defaultBranch: 'master',
           defaultEngine: 'claude',
           allowedNetworkHosts: [],
-          forbiddenBranches: [],
-          protectedPaths: ['.github/'],
-          forbiddenCommitPrefixes: [],
           active: true,
           createdAt: now,
           updatedAt: now,
           slackChannelCount: 1,
           slackUserCount: 2,
+          repoCount: 3,
+          defaultRepo: {
+            name: 'backend',
+            repoUrl: 'https://github.com/octocat/Hello-World.git',
+            defaultBranch: 'master',
+          },
         },
       ],
     };
@@ -424,9 +425,58 @@ describe('App', () => {
         name: TEST_PROJECT.name,
         gitAuthorName: 'code-mill',
         gitAuthorEmail: 'code-mill@localhost',
-        gitAccount: null,
         engineProfile: 'banco',
       },
+      repos: [
+        {
+          id: '77777777-7777-4777-8777-777777777771',
+          projectId: SESSION_PROJECT,
+          name: 'backend',
+          kind: 'work',
+          repoUrl: 'https://github.com/octocat/Hello-World.git',
+          defaultBranch: 'master',
+          forbiddenBranches: [],
+          protectedPaths: ['.github/'],
+          forbiddenCommitPrefixes: [],
+          gitAccount: null,
+          isDefault: true,
+          active: true,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: '77777777-7777-4777-8777-777777777772',
+          projectId: SESSION_PROJECT,
+          name: 'web',
+          kind: 'work',
+          repoUrl: 'git@github.com:octocat/web.git',
+          defaultBranch: 'develop',
+          forbiddenBranches: ['release'],
+          protectedPaths: ['.github/'],
+          forbiddenCommitPrefixes: [],
+          gitAccount: 'banco',
+          isDefault: false,
+          active: true,
+          createdAt: now,
+          updatedAt: now,
+        },
+        {
+          id: '77777777-7777-4777-8777-777777777773',
+          projectId: SESSION_PROJECT,
+          name: 'design-system',
+          kind: 'reference',
+          repoUrl: 'git@github.com:octocat/design-system.git',
+          defaultBranch: 'main',
+          forbiddenBranches: [],
+          protectedPaths: ['.github/'],
+          forbiddenCommitPrefixes: [],
+          gitAccount: 'personal',
+          isDefault: false,
+          active: true,
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
       slackChannels: [
         {
           id: '66666666-6666-4666-8666-666666666661',
@@ -477,6 +527,10 @@ describe('App', () => {
       expect(html).toContain('<h1>Proyectos</h1>');
       expect(html).toContain('Nuevo proyecto');
       expect(html).toContain('<th>Branch base</th>');
+      // El repo principal y cuántos repos más tiene el proyecto.
+      expect(html).toContain('<th>Repo principal</th>');
+      expect(html).toContain('https://github.com/octocat/Hello-World.git');
+      expect(html).toContain('y 2 más');
       expect(html).toContain(
         `<a title="Ajustes de ejemplo" href="/p/${projects.projects[0]?.id ?? ''}/ajustes"`,
       );
@@ -509,9 +563,15 @@ describe('App', () => {
       expect(render('/proyectos/nuevo', session('admin'))).toContain(notice);
     });
 
-    it('el alta de un proyecto presenta su branch base y las barreras del push', () => {
+    it('el alta de un proyecto presenta su repo principal, con su branch base y las barreras del push', () => {
       const form = render('/proyectos/nuevo', session('admin'));
+      // El repo principal nace con un nombre propuesto y sin selector de tipo: es de trabajo.
+      expect(form).toContain('Repo principal');
+      expect(form).toMatch(/<input[^>]*placeholder="backend"[^>]*value="principal"/);
+      expect(form).not.toContain('>referencia</option>');
       for (const label of [
+        'Nombre del repo',
+        'Cuenta de git (perfil del runner)',
         'Branch base',
         'Branches prohibidos',
         'Rutas protegidas',
@@ -590,6 +650,64 @@ describe('App', () => {
         expect(html).toContain('C0123ABCDEF');
         expect(html).not.toContain(addChannel);
         expect(html).not.toContain('aria-label="Quitar C0123ABCDEF"');
+      });
+
+      describe('repos', () => {
+        const panel = (html: string) => {
+          const start = html.indexOf('id="panel-repos"');
+          return html.slice(start, html.indexOf('id="panel-canales"'));
+        };
+
+        it('lista los repos del proyecto, con su uso, su branch base y su cuenta de git', () => {
+          const html = render(path, session('lector'), undefined, seed);
+          const repos = panel(html);
+
+          expect(html).toContain('id="tab-repos"');
+          for (const text of [
+            '<span class="mono">backend</span> <span class="badge ok">principal</span>',
+            '<span class="badge outline">trabajo</span>',
+            '<span class="badge outline">referencia</span>',
+            'git@github.com:octocat/web.git',
+            '<span class="mono">develop</span>',
+            '<span class="mono">banco</span>',
+            'la del host',
+            'design-system',
+          ]) {
+            expect(repos, text).toContain(text);
+          }
+          // Los datos del repo ya no están en el formulario del proyecto.
+          const datos = html.slice(
+            html.indexOf('id="panel-datos"'),
+            html.indexOf('id="panel-repos"'),
+          );
+          expect(datos).not.toContain('URL del repo');
+          expect(datos).not.toContain('Branches prohibidos');
+        });
+
+        it('un superadmin agrega, edita, desactiva y elige el principal', () => {
+          const repos = panel(render(path, session('admin'), undefined, seed));
+
+          expect(repos).toContain('Agregar repo');
+          expect(repos).toContain('aria-label="Editar backend"');
+          // Solo un repo de trabajo activo que no es el principal puede pasar a serlo.
+          expect(repos.match(/Hacer principal/g)).toHaveLength(1);
+          // El principal no se desactiva: antes se elige otro.
+          expect(repos.match(/>Desactivar<\/button>/g)).toHaveLength(2);
+          expect(repos).not.toContain('Los repos los cambia un superadmin');
+        });
+
+        it.each(['admin', 'operador', 'lector'] as const)(
+          '%s del proyecto los ve de solo lectura',
+          (role) => {
+            const repos = panel(render(path, session(role, false), undefined, seed));
+
+            expect(repos).toContain('git@github.com:octocat/web.git');
+            expect(repos).toContain('Los repos los cambia un superadmin');
+            for (const action of ['Agregar repo', 'Hacer principal', 'aria-label="Editar']) {
+              expect(repos).not.toContain(action);
+            }
+          },
+        );
       });
 
       it('mientras llegan los datos muestra la carga, no una pantalla rota', () => {
@@ -1282,7 +1400,10 @@ describe('App', () => {
       changes: object = {},
       stepList: object[] = steps,
     ): [readonly unknown[], unknown][] => [
-      [['flow-runs', id], { flowRun: { ...flowRun, ...changes }, steps: stepList, events }],
+      [
+        ['flow-runs', id],
+        { flowRun: { ...flowRun, ...changes }, steps: stepList, events, pushedRepos: [] },
+      ],
       [['flow-runs', 'list'], { flowRuns: [{ ...flowRun, ...changes }] }],
       [
         ['flows', flowRun.flowId, 'version', flowRun.flowVersion],
@@ -1447,7 +1568,12 @@ describe('App', () => {
         render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, [
           [
             ['flow-runs', id],
-            { flowRun: { ...flowRun, ...changes }, steps: [questionStep], events: log },
+            {
+              flowRun: { ...flowRun, ...changes },
+              steps: [questionStep],
+              events: log,
+              pushedRepos: [],
+            },
           ],
         ]);
 
@@ -1610,7 +1736,7 @@ describe('App', () => {
         `/api/p/${SESSION_PROJECT}/runs/${runId}/artifacts/${item.id}`;
       const view = (stepList: object[], log: object[] = events) =>
         render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, [
-          [['flow-runs', id], { flowRun, steps: stepList, events: log }],
+          [['flow-runs', id], { flowRun, steps: stepList, events: log, pushedRepos: [] }],
         ]);
 
       it('cada paso muestra sus archivos: imágenes y video con vista previa, el resto para descargar', () => {
@@ -1772,7 +1898,10 @@ describe('App', () => {
       };
       const view = (steps: object[], changes: object = {}, log: object[] = events) =>
         render(`${P}/ejecuciones/flujos/${id}`, session('lector'), undefined, [
-          [['flow-runs', id], { flowRun: { ...flowRun, ...changes }, steps, events: log }],
+          [
+            ['flow-runs', id],
+            { flowRun: { ...flowRun, ...changes }, steps, events: log, pushedRepos: [] },
+          ],
         ]);
 
       it('muestra cada vuelta con su veredicto, sus observaciones y su ejecución', () => {
@@ -1963,6 +2092,7 @@ describe('App', () => {
           {
             flowRun: { ...flowRun, status: 'succeeded', finishedAt: now },
             steps: [recording],
+            pushedRepos: [],
             events: [
               {
                 id: 1,

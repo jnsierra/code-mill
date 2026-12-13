@@ -14,6 +14,7 @@ const EXPECTED_TABLES = [
   'flow_versions',
   'flows',
   'project_members',
+  'project_repos',
   'project_slack_channels',
   'project_slack_users',
   'projects',

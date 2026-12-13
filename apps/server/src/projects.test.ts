@@ -57,11 +57,26 @@ describe('proyectos', () => {
     );
 
     expect(detail.project).toMatchObject({
-      defaultBranch: 'main',
       defaultEngine: 'claude',
       allowedNetworkHosts: ['api.example.com', '*.npmjs.org'],
       active: true,
     });
+    // Nace con su repo principal, de trabajo, con los valores por defecto.
+    expect(detail.repos).toMatchObject([
+      {
+        projectId: project.id,
+        name: 'principal',
+        kind: 'work',
+        repoUrl: 'https://github.com/octocat/Hello-World.git',
+        defaultBranch: 'main',
+        forbiddenBranches: [],
+        protectedPaths: ['.github/'],
+        forbiddenCommitPrefixes: [],
+        gitAccount: null,
+        isDefault: true,
+        active: true,
+      },
+    ]);
     expect((await audit(project.id)).map((entry) => entry.action)).toEqual(['project.create']);
   });
 
@@ -79,6 +94,12 @@ describe('proyectos', () => {
     expect(list.projects.find((item) => item.id === project.id)).toMatchObject({
       slackChannelCount: 1,
       slackUserCount: 0,
+      repoCount: 1,
+      defaultRepo: {
+        name: 'principal',
+        repoUrl: 'https://github.com/octocat/Hello-World.git',
+        defaultBranch: 'main',
+      },
     });
   });
 
@@ -101,6 +122,8 @@ describe('proyectos', () => {
     ['http sin TLS', { repoUrl: 'http://example.com/repo.git' }],
     ['rama que parece opción', { defaultBranch: '--force' }],
     ['rama con ..', { defaultBranch: 'a..b' }],
+    ['nombre de repo que parece opción', { repoName: '--force' }],
+    ['nombre de repo con barra', { repoName: '../otro' }],
     ['motor desconocido', { defaultEngine: 'gpt' }],
     ['host con esquema', { allowedNetworkHosts: ['https://example.com'] }],
     ['host con espacios', { allowedNetworkHosts: ['example.com; rm -rf /'] }],
@@ -121,6 +144,16 @@ describe('proyectos', () => {
     ['ruta protegida que sale del repo', { protectedPaths: ['../otro'] }],
     ['ruta protegida con patrón', { protectedPaths: ['*.yml'] }],
     ['prefijo de commit con salto de línea', { forbiddenCommitPrefixes: ['a\nb'] }],
+  ])('rechaza %s en el repo principal al crear', async (_name, overrides) => {
+    const created = await admin.request({
+      method: 'POST',
+      url: '/api/projects',
+      payload: { ...valid(), ...overrides },
+    });
+    expect(created.statusCode, created.body).toBe(400);
+  });
+
+  it.each([
     ['autor que parece opción', { gitAuthorName: '--global' }],
     ['autor con salto de línea', { gitAuthorName: 'Ana\n[user]' }],
     ['correo de autor con espacio', { gitAuthorEmail: 'ana @example.com' }],
@@ -168,30 +201,6 @@ describe('proyectos', () => {
     });
   });
 
-  it('nace sin cuenta de git; se pone, se cambia y se quita, y se audita', async () => {
-    const ssh = 'git@github.com:example/demo.git';
-    const project = await createProject({ repoUrl: ssh });
-    const detail = async () =>
-      projectDetailResponseSchema.parse(
-        (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
-      ).project;
-    expect((await detail()).gitAccount).toBeNull();
-
-    const patch = (payload: Record<string, unknown>) =>
-      admin.request({ method: 'PATCH', url: `/api/projects/${project.id}`, payload });
-    expect((await patch({ gitAccount: 'personal' })).statusCode).toBe(200);
-    expect((await detail()).gitAccount).toBe('personal');
-    expect((await patch({ gitAccount: null })).statusCode).toBe(200);
-    expect((await detail()).gitAccount).toBeNull();
-
-    const entries = await audit(project.id);
-    expect(entries.map((entry) => entry.details)).toMatchObject([
-      { gitAccount: null },
-      { changes: { gitAccount: { from: null, to: 'personal' } } },
-      { changes: { gitAccount: { from: 'personal', to: null } } },
-    ]);
-  });
-
   it('nace sin perfil de IA; se pone, se cambia y se quita, y se audita solo el nombre', async () => {
     const project = await createProject();
     const detail = async () =>
@@ -205,7 +214,7 @@ describe('proyectos', () => {
     expect((await patch({ engineProfile: 'banco' })).statusCode).toBe(200);
     expect((await detail()).engineProfile).toBe('banco');
     // Editar otro campo no lo toca.
-    expect((await patch({ defaultBranch: 'develop' })).statusCode).toBe(200);
+    expect((await patch({ gitAuthorName: 'Otra' })).statusCode).toBe(200);
     expect((await detail()).engineProfile).toBe('banco');
     expect((await patch({ engineProfile: null })).statusCode).toBe(200);
     expect((await detail()).engineProfile).toBeNull();
@@ -214,7 +223,7 @@ describe('proyectos', () => {
     expect(entries.map((entry) => entry.details)).toMatchObject([
       { engineProfile: null },
       { changes: { engineProfile: { from: null, to: 'banco' } } },
-      { changes: { defaultBranch: { to: 'develop' } } },
+      { changes: { gitAuthorName: { to: 'Otra' } } },
       { changes: { engineProfile: { from: 'banco', to: null } } },
     ]);
 
@@ -252,11 +261,11 @@ describe('proyectos', () => {
     const detail = projectDetailResponseSchema.parse(
       (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
     );
-    expect(detail.project.gitAccount).toBe('banco');
+    expect(detail.repos[0]?.gitAccount).toBe('banco');
     expect((await audit(project.id))[0]?.details).toMatchObject({ gitAccount: 'banco' });
   });
 
-  it('rechaza una cuenta de git inválida o con URL https, también por separado al editar', async () => {
+  it('rechaza al crear una cuenta de git inválida o con URL https', async () => {
     for (const payload of [
       { ...valid(), repoUrl: 'git@github.com:example/demo.git', gitAccount: '--upload-pack=x' },
       { ...valid(), gitAccount: 'banco' },
@@ -264,84 +273,25 @@ describe('proyectos', () => {
       const response = await admin.request({ method: 'POST', url: '/api/projects', payload });
       expect(response.statusCode, JSON.stringify(payload)).toBe(400);
     }
-
-    const https = await createProject();
-    const withAccount = await admin.request({
-      method: 'PATCH',
-      url: `/api/projects/${https.id}`,
-      payload: { gitAccount: 'banco' },
-    });
-    expect(withAccount.statusCode, withAccount.body).toBe(400);
-    expect(withAccount.json<{ error: string }>().error).toMatch(/ssh/);
-
-    const ssh = await createProject({
-      repoUrl: 'git@github.com:example/demo.git',
-      gitAccount: 'banco',
-    });
-    const toHttps = await admin.request({
-      method: 'PATCH',
-      url: `/api/projects/${ssh.id}`,
-      payload: { repoUrl: 'https://github.com/example/demo.git' },
-    });
-    expect(toHttps.statusCode, toHttps.body).toBe(400);
-    // Cambiar a https y quitar la cuenta a la vez sí vale.
-    const both = await admin.request({
-      method: 'PATCH',
-      url: `/api/projects/${ssh.id}`,
-      payload: { repoUrl: 'https://github.com/example/demo.git', gitAccount: null },
-    });
-    expect(both.statusCode, both.body).toBe(200);
-    // Los rechazos no escribieron auditoría.
-    expect((await audit(https.id)).map((entry) => entry.action)).toEqual(['project.create']);
   });
 
-  it('nace con .github/ protegida; las barreras del push se editan y se auditan', async () => {
+  it('los datos del repo ya no se cambian por el proyecto: van por sus repos', async () => {
     const project = await createProject();
-    const before = projectDetailResponseSchema.parse(
+    const response = await admin.request({
+      method: 'PATCH',
+      url: `/api/projects/${project.id}`,
+      payload: { repoUrl: 'https://github.com/otro/repo.git', defaultBranch: 'develop' },
+    });
+    // Sin ningún campo del proyecto, no hay cambio que guardar.
+    expect(response.statusCode, response.body).toBe(400);
+    const detail = projectDetailResponseSchema.parse(
       (await admin.request({ method: 'GET', url: `/api/projects/${project.id}` })).json(),
     );
-    expect(before.project).toMatchObject({
-      forbiddenBranches: [],
-      protectedPaths: ['.github/'],
-      forbiddenCommitPrefixes: [],
+    expect(detail.repos[0]).toMatchObject({
+      repoUrl: 'https://github.com/octocat/Hello-World.git',
+      defaultBranch: 'main',
     });
-
-    const changes = {
-      forbiddenBranches: ['release', 'produccion'],
-      protectedPaths: ['.github/', 'deploy'],
-      forbiddenCommitPrefixes: ['[skip ci]', 'release:'],
-    };
-    const denied = await operador.request({
-      method: 'PATCH',
-      url: `/api/projects/${project.id}`,
-      payload: changes,
-    });
-    expect(denied.statusCode).toBe(403);
-    const edited = await admin.request({
-      method: 'PATCH',
-      url: `/api/projects/${project.id}`,
-      payload: changes,
-    });
-    expect(edited.statusCode, edited.body).toBe(200);
-    expect(projectDetailResponseSchema.parse(edited.json()).project).toMatchObject(changes);
-
-    const entries = await audit(project.id);
-    expect(entries.map((entry) => entry.action)).toEqual(['project.create', 'project.update']);
-    expect(entries[1]?.details).toMatchObject({
-      changes: {
-        forbiddenBranches: { from: [], to: ['release', 'produccion'] },
-        protectedPaths: { from: ['.github/'], to: ['.github/', 'deploy'] },
-        forbiddenCommitPrefixes: { from: [], to: ['[skip ci]', 'release:'] },
-      },
-    });
-
-    // Quitar la protección por defecto es una decisión explícita del administrador.
-    const cleared = await admin.request({
-      method: 'PATCH',
-      url: `/api/projects/${project.id}`,
-      payload: { protectedPaths: [] },
-    });
-    expect(projectDetailResponseSchema.parse(cleared.json()).project.protectedPaths).toEqual([]);
+    expect(await audit(project.id)).toHaveLength(1);
   });
 
   it.each([
@@ -357,10 +307,10 @@ describe('proyectos', () => {
     const edited = await admin.request({
       method: 'PATCH',
       url: `/api/projects/${project.id}`,
-      payload: { defaultBranch: 'develop', defaultEngine: 'claude' },
+      payload: { gitAuthorName: 'Ana', defaultEngine: 'claude' },
     });
     expect(edited.statusCode).toBe(200);
-    expect(projectDetailResponseSchema.parse(edited.json()).project.defaultBranch).toBe('develop');
+    expect(projectDetailResponseSchema.parse(edited.json()).project.gitAuthorName).toBe('Ana');
 
     const off = await admin.request({
       method: 'PATCH',
@@ -376,10 +326,10 @@ describe('proyectos', () => {
       'project.deactivate',
     ]);
     expect(entries[1]?.details).toMatchObject({
-      changes: { defaultBranch: { from: 'main', to: 'develop' } },
+      changes: { gitAuthorName: { from: 'code-mill', to: 'Ana' } },
     });
     expect(Object.keys((entries[1]?.details as { changes: object }).changes)).toEqual([
-      'defaultBranch',
+      'gitAuthorName',
     ]);
   });
 
@@ -388,7 +338,7 @@ describe('proyectos', () => {
     await admin.request({
       method: 'PATCH',
       url: `/api/projects/${project.id}`,
-      payload: { defaultBranch: 'main' },
+      payload: { defaultEngine: 'claude' },
     });
 
     expect(await audit(project.id)).toHaveLength(1);
@@ -633,7 +583,7 @@ describe('permisos de proyectos', () => {
     await admin.request({
       method: 'PATCH',
       url: `/api/projects/${project.id}`,
-      payload: { defaultBranch: 'develop' },
+      payload: { gitAuthorName: 'Ana' },
     });
     const entries = await audit(project.id);
     expect(entries.map((entry) => [entry.action, entry.projectId])).toEqual([

@@ -9,6 +9,7 @@ import {
   flowRuns,
   flowVersions,
   flows,
+  projectRepos,
   projectSlackChannels,
   projects,
   runEvents,
@@ -25,6 +26,7 @@ import { createTestDatabase, violatedConstraint, type TestDatabase } from './tes
 describe('restricciones de la base', () => {
   let database: TestDatabase;
   let projectId: string;
+  let repoId: string;
   let agentId: string;
   let agentVersionId: string;
   let skillId: string;
@@ -35,12 +37,20 @@ describe('restricciones de la base', () => {
     database = await createTestDatabase();
     const { db } = database;
 
-    const [project] = await db
-      .insert(projects)
-      .values({ name: 'p', repoUrl: 'https://example.com/p.git' })
-      .returning();
+    const [project] = await db.insert(projects).values({ name: 'p' }).returning();
     if (!project) throw new Error('no se creó el proyecto');
     projectId = project.id;
+    const [repo] = await db
+      .insert(projectRepos)
+      .values({
+        projectId,
+        name: 'principal',
+        repoUrl: 'https://example.com/p.git',
+        isDefault: true,
+      })
+      .returning();
+    if (!repo) throw new Error('no se creó el repo');
+    repoId = repo.id;
     const [agent] = await db.insert(agents).values({ projectId, name: 'a' }).returning();
     const [skill] = await db.insert(skills).values({ projectId, name: 's' }).returning();
     if (!agent || !skill) throw new Error('no se crearon los datos base');
@@ -85,6 +95,7 @@ describe('restricciones de la base', () => {
         agentId,
         agentVersionId,
         projectId,
+        repoId,
         origin: 'slack',
         instruction: 'hola',
         ...thread,
@@ -96,7 +107,7 @@ describe('restricciones de la base', () => {
   function panelRun() {
     return database.db
       .insert(runs)
-      .values({ agentId, agentVersionId, projectId, origin: 'panel', instruction: 'hola' })
+      .values({ agentId, agentVersionId, projectId, repoId, origin: 'panel', instruction: 'hola' })
       .returning();
   }
 
@@ -159,9 +170,14 @@ describe('restricciones de la base', () => {
 
   describe('ejecuciones', () => {
     it('una ejecución de Slack necesita su hilo', async () => {
-      const insert = database.db
-        .insert(runs)
-        .values({ agentId, agentVersionId, projectId, origin: 'slack', instruction: 'hola' });
+      const insert = database.db.insert(runs).values({
+        agentId,
+        agentVersionId,
+        projectId,
+        repoId,
+        origin: 'slack',
+        instruction: 'hola',
+      });
 
       expect(await violatedConstraint(insert)).toBe('runs_slack_origin_has_thread');
     });
@@ -171,6 +187,7 @@ describe('restricciones de la base', () => {
         agentId,
         agentVersionId,
         projectId,
+        repoId,
         origin: 'panel',
         instruction: 'hola',
         slackChannelId: 'C1',
@@ -184,6 +201,7 @@ describe('restricciones de la base', () => {
         agentId,
         agentVersionId,
         projectId,
+        repoId,
         origin: 'panel' as const,
         instruction: 'x',
       };
@@ -207,9 +225,16 @@ describe('restricciones de la base', () => {
       expect(writer?.workBranch).toBe('code-mill/abc12345');
     });
 
-    it('un proyecto nuevo protege .github/ y no prohíbe nada más', async () => {
-      const [project] = await database.db.select().from(projects).where(eq(projects.id, projectId));
-      expect(project).toMatchObject({
+    it('un repo nuevo protege .github/ y no prohíbe nada más', async () => {
+      const [repo] = await database.db
+        .insert(projectRepos)
+        .values({ projectId, name: 'barreras', repoUrl: 'https://example.com/p.git' })
+        .returning();
+      expect(repo).toMatchObject({
+        kind: 'work',
+        defaultBranch: 'main',
+        isDefault: false,
+        active: true,
         forbiddenBranches: [],
         protectedPaths: ['.github/'],
         forbiddenCommitPrefixes: [],
@@ -226,6 +251,7 @@ describe('restricciones de la base', () => {
         agentId: other.id,
         agentVersionId,
         projectId,
+        repoId,
         origin: 'panel',
         instruction: 'hola',
       });
@@ -354,10 +380,7 @@ describe('restricciones de la base', () => {
     });
 
     it('un canal de Slack pertenece a un solo proyecto', async () => {
-      const [other] = await database.db
-        .insert(projects)
-        .values({ name: 'p2', repoUrl: 'https://example.com/p2.git' })
-        .returning();
+      const [other] = await database.db.insert(projects).values({ name: 'p2' }).returning();
       if (!other) throw new Error('no se creó el proyecto');
       await database.db.insert(projectSlackChannels).values({ projectId, slackChannelId: 'C9' });
 
@@ -561,6 +584,7 @@ describe('restricciones de la base', () => {
             agentId,
             agentVersionId,
             projectId,
+            repoId,
             origin: 'panel',
             instruction: 'hola',
             flowRunStepId: step.id,

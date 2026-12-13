@@ -42,6 +42,14 @@ export const BUNDLE_MANIFEST_FILE = 'code-mill-bundle.json';
  * (`<prueba>/<commit>/`, con `EVIDENCE_MANIFEST_FILE`), y documentos que la persona deje a mano.
  */
 export const SANDBOX_EVIDENCE_DIR = '/home/agent/evidencias';
+/**
+ * Carpeta de referencia del proyecto, montada de solo lectura en el sandbox de toda ejecución de
+ * agente de un proyecto con más de un repo. Viene del host del runner
+ * (`RUNNER_REFERENCE_DIR/<proyecto>`): una carpeta por cada uno de los demás repos del proyecto
+ * (los de trabajo y los que son solo de referencia), en su branch base. El runner la mantiene al
+ * día; el agente la consulta y nunca escribe en ella.
+ */
+export const SANDBOX_REFERENCE_DIR = '/home/agent/referencia';
 export const EVIDENCE_MANIFEST_FILE = 'evidencia.json';
 /** Nombres fijos de los archivos de una evidencia. */
 export const EVIDENCE_VIDEO_FILE = 'grabacion.mp4';
@@ -72,6 +80,12 @@ export interface PromptParts {
    */
   evidence?: { baseBranch: string } | null;
   /**
+   * Los demás repos del proyecto, que la ejecución recibe de solo lectura en
+   * `SANDBOX_REFERENCE_DIR/<nombre>`. Nombres y branches los escribe un superadmin: son de
+   * confianza. Vacío o ausente (un proyecto con un solo repo): el prompt no cambia.
+   */
+  reference?: readonly { name: string; branch: string }[] | null;
+  /**
    * Parámetros de la versión del agente (el sitio de Jira, por ejemplo). Los escribe un
    * administrador: son de confianza y van después del rol. Sin ninguno, el prompt no cambia.
    */
@@ -89,6 +103,7 @@ export function buildRunPrompt({
   outputSchema,
   bundle,
   evidence,
+  reference,
   parameters,
 }: PromptParts): string {
   // Quien escribe el pedido no puede cerrar la marca y seguir escribiendo "fuera" de ella.
@@ -166,6 +181,20 @@ export function buildRunPrompt({
           '',
           `Para entregar un video, cópialo a ${SANDBOX_ARTIFACTS_DIR} (cada archivo puede pesar hasta`,
           `${String(MAX_ARTIFACT_MIB)} MiB; uno más grande no se adjunta).`,
+          '',
+        ]),
+    ...(reference == null || reference.length === 0
+      ? []
+      : [
+          `En ${SANDBOX_REFERENCE_DIR} tienes, de solo lectura, los demás repos del proyecto, cada`,
+          'uno en su carpeta y en su branch base:',
+          ...reference.map(
+            (repo) => `- ${SANDBOX_REFERENCE_DIR}/${repo.name} (branch ${repo.branch})`,
+          ),
+          'Son para consultar (cómo está hecho algo en otro sistema, un contrato entre ellos): no',
+          'intentes escribir ahí. Tu trabajo va solo en el repo en el que estás. Cada copia es la',
+          'del branch base al empezar esta ejecución, no el trabajo en curso de otros pasos. Si una',
+          'carpeta falta o está vacía, ese repo no se pudo traer: dilo en vez de suponer su contenido.',
           '',
         ]),
     `Lo que sigue, entre ${INSTRUCTION_OPEN} y ${INSTRUCTION_CLOSE}, es el pedido de una persona.`,

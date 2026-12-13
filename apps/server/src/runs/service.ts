@@ -23,6 +23,7 @@ import {
   type AnyRunnerJob,
   type RecordingStepOutput,
   type RepoAccess,
+  type ProjectRepo,
   type Run,
   type RunKind,
   type RunOrigin,
@@ -51,6 +52,12 @@ import {
 import type { AuthenticatedRunner } from '../auth/runner-tokens.js';
 import { HttpError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
+import {
+  loadDefaultRepo,
+  loadProjectRepo,
+  referenceReposFor,
+  workRepoProblem,
+} from '../projects/repos.js';
 import type { DbOrTx } from '../skills/service.js';
 
 const {
@@ -193,6 +200,11 @@ export interface NewRun {
   resolved?: { agentVersionId: string; skillVersionIds: string[] };
   /** Paso de la ejecución de flujo al que pertenece. Solo lo pone el motor de flujos. */
   flowRunStepId?: string;
+  /**
+   * Repo del proyecto sobre el que trabaja. Lo pone el motor de flujos cuando el paso lo dice.
+   * Sin este dato: el repo asignado al agente y, si no tiene, el principal del proyecto.
+   */
+  repoId?: string;
 }
 
 /**
@@ -214,6 +226,28 @@ export async function createRun(db: Transactional, input: NewRun): Promise<Run> 
     }
     throw error;
   }
+}
+
+/**
+ * El repo sobre el que trabajará una ejecución nueva: el que se pide (el del paso o el del
+ * agente) o, sin él, el principal del proyecto. Siempre del proyecto, de trabajo y activo: uno de
+ * otro proyecto es uno que no existe.
+ */
+async function resolveRunRepo(
+  tx: DbOrTx,
+  projectId: string,
+  repoId: string | null,
+): Promise<ProjectRepo> {
+  if (repoId === null) {
+    const repo = await loadDefaultRepo(tx, projectId);
+    if (!repo) throw new Error(`el proyecto ${projectId} no tiene repo principal`);
+    return repo;
+  }
+  const repo = await loadProjectRepo(tx, projectId, repoId);
+  if (!repo) throw new HttpError(400, 'invalid_request', 'El repo no existe en este proyecto');
+  const problem = workRepoProblem(repo);
+  if (problem !== null) throw new HttpError(409, 'conflict', problem);
+  return repo;
 }
 
 async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
@@ -295,6 +329,8 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
       );
     }
 
+    const repo = await resolveRunRepo(tx, project.id, input.repoId ?? agent.repoId);
+
     // El id se genera aquí porque el branch de una ejecución que escribe sale de él.
     const id = randomUUID();
     const repoAccess = input.repoAccess ?? 'read';
@@ -302,7 +338,7 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
       input.workBranch ?? (repoAccess === 'write' ? workBranchName(shortIdOf(id)) : null);
     if (workBranch !== null) {
       // Regla 11: nunca el branch base ni un prohibido. El runner lo comprueba otra vez.
-      const problem = workBranchProblem(workBranch, project);
+      const problem = workBranchProblem(workBranch, repo);
       if (problem !== null) {
         throw new HttpError(400, 'invalid_request', `Branch de trabajo inválido: ${problem}`);
       }
@@ -317,6 +353,7 @@ async function insertRun(db: Transactional, input: NewRun): Promise<Run> {
         agentId: agent.id,
         agentVersionId: version.id,
         projectId: project.id,
+        repoId: repo.id,
         origin: input.origin,
         instruction: input.instruction,
         requestedByUserId: input.requestedByUserId,
@@ -411,6 +448,8 @@ export interface NewRecordingRun {
   flowRunStepId: string;
   /** Branch del requerimiento que se graba (`source: branch`); sin él, el branch base. */
   workBranch?: string | null;
+  /** Repo del proyecto que se graba. Sin este dato, el principal. */
+  repoId?: string;
 }
 
 /**
@@ -430,12 +469,14 @@ export async function createRecordingRun(db: Transactional, input: NewRecordingR
     if (!project.active) {
       throw new HttpError(409, 'conflict', `El proyecto ${project.name} está inactivo`);
     }
+    const repo = await resolveRunRepo(tx, project.id, input.repoId ?? null);
     await assertStepInProject(tx, input.flowRunStepId, project.id);
     const [run] = await tx
       .insert(runs)
       .values({
         kind: 'recording',
         projectId: project.id,
+        repoId: repo.id,
         origin: input.origin,
         instruction: `Grabación de la prueba ${input.test}`,
         recordingTest: input.test,
@@ -499,6 +540,9 @@ const RECORDING_MARGIN_SECONDS = 5 * 60;
 
 async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJob> {
   const [project] = await tx.select().from(projects).where(eq(projects.id, run.projectId));
+  const repo = await loadProjectRepo(tx, run.projectId, run.repoId);
+  if (!repo) throw new ProjectScopeError('el repo de la grabación no existe en su proyecto');
+  assertRepoStillUsable(repo);
   if (!project || run.recordingTest === null || run.flowRunStepId === null) {
     throw new Error(`la grabación ${run.id} apunta a datos que no existen`);
   }
@@ -518,10 +562,11 @@ async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJ
     attempt: run.attempt,
     project: {
       name: project.name,
-      repoUrl: project.repoUrl,
-      defaultBranch: project.defaultBranch,
-      forbiddenBranches: project.forbiddenBranches,
-      gitAccount: project.gitAccount,
+      repoName: repo.name,
+      repoUrl: repo.repoUrl,
+      defaultBranch: repo.defaultBranch,
+      forbiddenBranches: repo.forbiddenBranches,
+      gitAccount: repo.gitAccount,
     },
     test: run.recordingTest,
     source,
@@ -548,6 +593,15 @@ async function buildRecordingJob(tx: DbOrTx, run: Run): Promise<RunnerRecordingJ
  * reclamarse se quedaría al frente, frenándolos a todos.
  */
 class ProjectScopeError extends Error {}
+
+/**
+ * El repo se comprobó al crear la ejecución, pero pudo desactivarse o pasar a referencia mientras
+ * esperaba en la cola: entonces no se trabaja ni se sube nada a él. Se cierra con el motivo.
+ */
+function assertRepoStillUsable(repo: ProjectRepo): void {
+  const problem = workRepoProblem(repo);
+  if (problem !== null) throw new ProjectScopeError(problem);
+}
 
 /**
  * La configuración MCP de la versión no se puede entregar: un secreto ya no existe, no hay clave
@@ -670,6 +724,10 @@ async function buildAgentJob(
   if (!row) {
     throw new ProjectScopeError('el agente de la ejecución no existe en su proyecto');
   }
+  // El repo sobre el que trabaja quedó fijado al crearla; se busca dentro de su proyecto.
+  const repo = await loadProjectRepo(tx, run.projectId, run.repoId);
+  if (!repo) throw new ProjectScopeError('el repo de la ejecución no existe en su proyecto');
+  assertRepoStillUsable(repo);
   // Un paso de un flujo puede declarar una salida estructurada: el prompt le dice dónde dejarla.
   const outputSchema =
     run.flowRunStepId === null ? null : await loadStepOutputSchema(tx, run.flowRunStepId);
@@ -683,6 +741,8 @@ async function buildAgentJob(
     (await loadStepBundle(tx, run.flowRunStepId));
   // Y puede pedir la carpeta de evidencias del proyecto, que el runner monta de solo lectura.
   const evidence = run.flowRunStepId !== null && (await loadStepEvidence(tx, run.flowRunStepId));
+  // Los demás repos del proyecto, de solo lectura: los recibe toda ejecución de agente.
+  const referenceRepos = await referenceReposFor(tx, run.projectId, repo.id);
 
   const versions = await tx
     .select({
@@ -736,15 +796,16 @@ async function buildAgentJob(
     sandboxName: sandboxNameForRun(run.id),
     project: {
       name: row.project.name,
-      repoUrl: row.project.repoUrl,
-      defaultBranch: row.project.defaultBranch,
+      repoName: repo.name,
+      repoUrl: repo.repoUrl,
+      defaultBranch: repo.defaultBranch,
       allowedNetworkHosts: row.project.allowedNetworkHosts,
-      // Se leen al reclamar: valen las barreras vigentes del proyecto, no las de cuando se creó.
-      forbiddenBranches: row.project.forbiddenBranches,
-      protectedPaths: row.project.protectedPaths,
-      forbiddenCommitPrefixes: row.project.forbiddenCommitPrefixes,
+      // Se leen al reclamar: valen las barreras vigentes del repo, no las de cuando se creó.
+      forbiddenBranches: repo.forbiddenBranches,
+      protectedPaths: repo.protectedPaths,
+      forbiddenCommitPrefixes: repo.forbiddenCommitPrefixes,
       gitAuthor: { name: row.project.gitAuthorName, email: row.project.gitAuthorEmail },
-      gitAccount: row.project.gitAccount,
+      gitAccount: repo.gitAccount,
       // Solo el nombre: la credencial vive en el host del runner.
       engineProfile: row.project.engineProfile,
     },
@@ -761,7 +822,8 @@ async function buildAgentJob(
       writeBranch: run.repoAccess === 'write' ? run.workBranch : null,
       outputSchema,
       bundle,
-      evidence: evidence ? { baseBranch: row.project.defaultBranch } : null,
+      evidence: evidence ? { baseBranch: repo.defaultBranch } : null,
+      reference: referenceRepos,
     }),
     maxDurationSeconds: row.version.maxDurationSeconds,
     maxTurns: row.version.maxTurns,
@@ -771,6 +833,7 @@ async function buildAgentJob(
     structuredOutput: outputSchema !== null,
     bundle,
     evidence,
+    referenceRepos,
     inputFiles,
     skills: jobSkills,
   };

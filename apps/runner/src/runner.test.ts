@@ -30,6 +30,7 @@ import { runJob } from './job.js';
 import {
   NoRepo,
   RepoMirror,
+  type CheckoutProject,
   type PushOutcome,
   type RepoJob,
   type RepoSource,
@@ -47,6 +48,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     sandboxName: `cm-${runId}`,
     project: {
       name: 'demo',
+      repoName: 'principal',
       repoUrl: 'https://github.com/example/demo.git',
       gitAccount: null,
       engineProfile: null,
@@ -71,6 +73,7 @@ function makeJob(overrides: Partial<RunnerJob> = {}): RunnerJob {
     structuredOutput: false,
     bundle: false,
     evidence: false,
+    referenceRepos: [],
     inputFiles: [],
     skills: [
       {
@@ -154,6 +157,9 @@ class FakeRepos implements RepoSource {
     this.delivered.push({ job, sandboxAlive: alive });
     this.driver.calls.push(`deliver ${job.sandboxName}`);
     return this.onDeliver(signal);
+  }
+  syncReference(): Promise<{ commit: string; changed: boolean }> {
+    return Promise.resolve({ commit: '0'.repeat(40), changed: false });
   }
 }
 
@@ -1685,6 +1691,249 @@ describe('carpeta de evidencias (evidencias del host)', () => {
     const job = makeJob({ evidence: true });
     await runJob(job, { ...env(driver), evidenceDir: root }).done;
     expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
+    expect(logs(job.runId).join('\n')).toMatch(/enlace simbólico.*queda vacía/);
+  });
+});
+
+describe('carpeta de referencia (los demás repos del proyecto)', () => {
+  const logs = (runId: string) =>
+    (controlPlane.events.get(runId) ?? []).map((event) => JSON.stringify(event.payload));
+  const backend = {
+    name: 'backend',
+    repoUrl: 'git@github.com:example/backend.git',
+    branch: 'develop',
+    gitAccount: 'banco',
+  };
+  const docs = {
+    name: 'docs',
+    repoUrl: 'https://github.com/example/docs.git',
+    branch: 'main',
+    gitAccount: null,
+  };
+
+  /** Anota qué repos se le pide traer y deja una carpeta por cada uno, como haría el espejo. */
+  class ReferenceRepos extends NoRepo {
+    synced: { project: unknown; target: string; tmpDir: string }[] = [];
+    failing = new Set<string>();
+    override async syncReference(
+      project: CheckoutProject,
+      target: string,
+      tmpDir = '',
+    ): Promise<{ commit: string; changed: boolean }> {
+      this.synced.push({ project, target, tmpDir });
+      if (this.failing.has(project.repoUrl)) throw new Error('git fetch falló (código 128)');
+      await mkdir(target, { recursive: true });
+      return { commit: 'a'.repeat(40), changed: true };
+    }
+  }
+
+  it('trae cada repo a la carpeta del proyecto y monta solo esa carpeta, de solo lectura', async () => {
+    const root = join(workDir, 'referencia');
+    await mkdir(root);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new ReferenceRepos('/srv/repos');
+    const job = makeJob({ referenceRepos: [backend, docs] });
+    await runJob(job, { ...env(driver), repos, referenceDir: root }).done;
+
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    const real = await realpath(root);
+    expect(driver.created[0]?.readOnlyMounts).toEqual([
+      { hostPath: join(real, 'demo'), sandboxPath: '/home/agent/referencia' },
+    ]);
+    // Cada repo va con sus datos (URL, branch y nombre de la cuenta) a su carpeta; lo temporal,
+    // fuera de la carpeta que se monta.
+    expect(repos.synced).toEqual([
+      {
+        project: {
+          name: 'demo',
+          repoUrl: backend.repoUrl,
+          defaultBranch: 'develop',
+          forbiddenBranches: [],
+          gitAccount: 'banco',
+        },
+        target: join(real, 'demo', 'backend'),
+        tmpDir: join(real, '.tmp'),
+      },
+      {
+        project: {
+          name: 'demo',
+          repoUrl: docs.repoUrl,
+          defaultBranch: 'main',
+          forbiddenBranches: [],
+          gitAccount: null,
+        },
+        target: join(real, 'demo', 'docs'),
+        tmpDir: join(real, '.tmp'),
+      },
+    ]);
+    expect((await readdir(join(root, 'demo'))).sort()).toEqual(['backend', 'docs']);
+    const text = logs(job.runId).join('\n');
+    expect(text).toContain('referencia: backend en aaaaaaaaaa (actualizado)');
+    expect(text).toContain('referencia: /home/agent/referencia (solo lectura');
+    // Ni la raíz del host ni la llave de nadie salen en un evento.
+    expect(text).not.toContain(real);
+  });
+
+  it('con evidencias y referencia a la vez, son dos montajes de solo lectura', async () => {
+    const reference = join(workDir, 'referencia');
+    const evidence = join(workDir, 'evidencias');
+    await mkdir(reference);
+    await mkdir(evidence);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({ evidence: true, referenceRepos: [docs] });
+    await runJob(job, {
+      ...env(driver),
+      repos: new ReferenceRepos('/srv/repos'),
+      evidenceDir: evidence,
+      referenceDir: reference,
+    }).done;
+    expect(driver.created[0]?.readOnlyMounts).toEqual([
+      { hostPath: join(await realpath(evidence), 'demo'), sandboxPath: '/home/agent/evidencias' },
+      { hostPath: join(await realpath(reference), 'demo'), sandboxPath: '/home/agent/referencia' },
+    ]);
+  });
+
+  it('un proyecto con un solo repo no monta nada ni crea carpetas, aunque el runner tenga la raíz', async () => {
+    const root = join(workDir, 'referencia');
+    await mkdir(root);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new ReferenceRepos('/srv/repos');
+    const job = makeJob();
+    await runJob(job, { ...env(driver), repos, referenceDir: root }).done;
+    expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
+    expect(repos.synced).toEqual([]);
+    expect(await readdir(root)).toEqual([]);
+  });
+
+  it('un repo que no se puede traer es un aviso: la ejecución sigue, con los demás', async () => {
+    const root = join(workDir, 'referencia');
+    await mkdir(root);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new ReferenceRepos('/srv/repos');
+    repos.failing.add(backend.repoUrl);
+    const job = makeJob({ referenceRepos: [backend, docs] });
+    await runJob(job, { ...env(driver), repos, referenceDir: root }).done;
+
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(await readdir(join(root, 'demo'))).toEqual(['docs']);
+    expect(driver.created[0]?.readOnlyMounts).toHaveLength(1);
+    expect(logs(job.runId).join('\n')).toMatch(
+      /no se pudo traer un repo de referencia.*código 128/,
+    );
+  });
+
+  it('lo que el plano de control dice de un repo se valida otra vez: uno inválido no llega a git', async () => {
+    const root = join(workDir, 'referencia');
+    await mkdir(root);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new ReferenceRepos('/srv/repos');
+    const job = makeJob({
+      referenceRepos: [
+        { ...docs, name: '../fuera' },
+        { ...docs, name: 'opcion', repoUrl: '--upload-pack=touch /tmp/x' },
+        { ...docs, name: 'rama', branch: '--force' },
+        { ...docs, name: 'cuenta', gitAccount: '--global' },
+        // Una cuenta de git solo vale con URL ssh.
+        { ...docs, name: 'https', gitAccount: 'banco' },
+        docs,
+      ],
+    });
+    await runJob(job, { ...env(driver), repos, referenceDir: root }).done;
+
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(repos.synced.map((item) => item.target)).toEqual([
+      join(await realpath(root), 'demo', 'docs'),
+    ]);
+    expect(await readdir(join(root, 'demo'))).toEqual(['docs']);
+    expect(await readdir(workDir)).not.toContain('fuera');
+    expect(logs(job.runId).filter((text) => text.includes('no se pudo traer'))).toHaveLength(5);
+  });
+
+  it('quita de la carpeta lo que ya no es un repo del proyecto, y conserva el repo propio', async () => {
+    const root = join(workDir, 'referencia');
+    await mkdir(join(root, 'demo', 'retirado'), { recursive: true });
+    // El repo propio de esta ejecución: otra ejecución del proyecto lo tiene como referencia.
+    await mkdir(join(root, 'demo', 'principal'));
+    await writeFile(join(root, 'demo', 'suelto.txt'), 'x');
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const job = makeJob({ referenceRepos: [docs] });
+    await runJob(job, {
+      ...env(driver),
+      repos: new ReferenceRepos('/srv/repos'),
+      referenceDir: root,
+    }).done;
+    expect((await readdir(join(root, 'demo'))).sort()).toEqual(['docs', 'principal']);
+  });
+
+  it('cancelar mientras trae un repo de referencia corta la espera y no crea ningún sandbox', async () => {
+    const root = join(workDir, 'referencia');
+    await mkdir(root);
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    let started: () => void = () => undefined;
+    const syncing = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    /** Un `git fetch` que no vuelve hasta que la ejecución se detiene. */
+    class SlowRepos extends ReferenceRepos {
+      override syncReference(
+        _project: CheckoutProject,
+        _target: string,
+        _tmpDir?: string,
+        signal?: AbortSignal,
+      ): Promise<{ commit: string; changed: boolean }> {
+        started();
+        return new Promise((_resolve, reject) => {
+          signal?.addEventListener('abort', () => {
+            reject(new Error('git fetch se detuvo'));
+          });
+        });
+      }
+    }
+    const job = makeJob({ referenceRepos: [backend, docs] });
+    const running = runJob(job, {
+      ...env(driver),
+      repos: new SlowRepos('/srv/repos'),
+      referenceDir: root,
+    });
+    await syncing;
+    running.stop('cancel');
+    await running.done;
+
+    expect(controlPlane.finished.get(job.runId)).toEqual({ status: 'cancelled' });
+    expect(driver.created).toEqual([]);
+    expect(await driver.list()).toEqual([]);
+  });
+
+  it('si el runner no tiene carpeta, la ejecución sigue con una vacía y un aviso', async () => {
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const mkdirs: (readonly string[])[] = [];
+    const exec = driver.exec.bind(driver);
+    driver.exec = (name, argv, options) => {
+      if (argv[0] === 'mkdir') mkdirs.push(argv);
+      return exec(name, argv, options);
+    };
+    const repos = new ReferenceRepos('/srv/repos');
+    const job = makeJob({ referenceRepos: [docs] });
+    await runJob(job, { ...env(driver), repos }).done;
+    expect(controlPlane.finished.get(job.runId)?.status).toBe('succeeded');
+    expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
+    expect(repos.synced).toEqual([]);
+    expect(mkdirs.some((argv) => argv.includes('/home/agent/referencia'))).toBe(true);
+    expect(logs(job.runId).join('\n')).toMatch(/no tiene RUNNER_REFERENCE_DIR.*queda vacía/);
+  });
+
+  it('si la carpeta del proyecto es un enlace, no la monta ni trae nada', async () => {
+    const root = join(workDir, 'referencia');
+    await mkdir(root);
+    await mkdir(join(workDir, 'fuera'));
+    await symlink(join(workDir, 'fuera'), join(root, 'demo'));
+    const driver = new FakeSandboxDriver({ script: quickScript });
+    const repos = new ReferenceRepos('/srv/repos');
+    const job = makeJob({ referenceRepos: [docs] });
+    await runJob(job, { ...env(driver), repos, referenceDir: root }).done;
+    expect(driver.created[0]?.readOnlyMounts).toBeUndefined();
+    expect(repos.synced).toEqual([]);
+    expect(await readdir(join(workDir, 'fuera'))).toEqual([]);
     expect(logs(job.runId).join('\n')).toMatch(/enlace simbólico.*queda vacía/);
   });
 });

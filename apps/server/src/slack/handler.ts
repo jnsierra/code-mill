@@ -1,6 +1,7 @@
 import {
   SLACK_ACK_REACTION,
   SLACK_STATUS_PREFIX,
+  buildChannelWithoutProjectText,
   buildThreadInstruction,
   isSlackCancelText,
   isTerminalFlowRunStatus,
@@ -297,7 +298,25 @@ export async function handleSlackEvent(
     .from(projectSlackChannels)
     .innerJoin(projects, eq(projects.id, projectSlackChannels.projectId))
     .where(eq(projectSlackChannels.slackChannelId, event.channel));
-  if (!channel) return { result: 'ignored', reason: 'channel_without_project' };
+  if (!channel) {
+    // Solo ante una mención directa, para que quien la escribió sepa por qué no pasa nada. Es un
+    // texto fijo: del mensaje no se usa nada, y el evento ya quedó deduplicado arriba.
+    if (event.type === 'app_mention') {
+      try {
+        await api.postMessage({
+          channel: event.channel,
+          threadTs: event.thread_ts ?? event.ts,
+          text: `${SLACK_STATUS_PREFIX} ${buildChannelWithoutProjectText(event.channel, context.panelUrl)}`,
+        });
+      } catch (error) {
+        context.log.info(
+          { reason: (error as Error).message, channel: event.channel },
+          'slack: no se pudo avisar de un canal sin proyecto',
+        );
+      }
+    }
+    return { result: 'ignored', reason: 'channel_without_project' };
+  }
 
   if (!(await isAllowedUser(db, channel.projectId, event.user))) {
     context.log.info(

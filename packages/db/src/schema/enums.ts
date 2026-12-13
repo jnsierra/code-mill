@@ -2,6 +2,7 @@ import {
   ENGINES,
   FLOW_RUN_STATUSES,
   FLOW_STEP_STATUSES,
+  PROJECT_REPO_KINDS,
   REPO_ACCESS,
   RUNNER_DRIVERS,
   RUN_KINDS,
@@ -21,3 +22,4 @@ export const repoAccessEnum = pgEnum('repo_access', REPO_ACCESS);
 export const flowRunStatusEnum = pgEnum('flow_run_status', FLOW_RUN_STATUSES);
 export const flowStepStatusEnum = pgEnum('flow_step_status', FLOW_STEP_STATUSES);
 export const runKindEnum = pgEnum('run_kind', RUN_KINDS);
+export const projectRepoKindEnum = pgEnum('project_repo_kind', PROJECT_REPO_KINDS);

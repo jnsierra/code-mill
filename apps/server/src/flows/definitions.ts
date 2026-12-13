@@ -13,11 +13,12 @@ import { schema, type Db } from '@code-mill/db';
 import { and, desc, eq } from 'drizzle-orm';
 import { recordAudit } from '../audit.js';
 import { HttpError, NoChangesError } from '../http-error.js';
+import { listProjectRepos } from '../projects/repos.js';
 import { inProject } from '../projects/scope.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import type { DbOrTx } from '../skills/service.js';
 
-const { agents, flowVersions, flows } = schema;
+const { agents, flowVersions, flows, projectRepos } = schema;
 
 export type FlowVersionRow = typeof flowVersions.$inferSelect;
 
@@ -60,10 +61,13 @@ export async function checkFlowDefinition(
   definition: unknown,
 ): Promise<FlowValidation> {
   const known = await db
-    .select({ name: agents.name, active: agents.active })
+    .select({ name: agents.name, active: agents.active, repo: projectRepos.name })
     .from(agents)
+    .leftJoin(projectRepos, eq(projectRepos.id, agents.repoId))
     .where(inProject(agents, projectId));
-  return validateFlowDefinition(definition, { agents: known });
+  // Y contra los repos del proyecto: un paso cita el suyo por nombre.
+  const repos = await listProjectRepos(db, projectId);
+  return validateFlowDefinition(definition, { agents: known, repos });
 }
 
 /** Los primeros problemas en una línea, nombrando el paso y el campo, y cuántos quedan sin nombrar. */

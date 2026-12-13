@@ -13,6 +13,7 @@ import {
   SANDBOX_ARTIFACTS_DIR,
   SANDBOX_BUNDLE_DIR,
   SANDBOX_EVIDENCE_DIR,
+  SANDBOX_REFERENCE_DIR,
   SANDBOX_INPUTS_DIR,
   EXTERNAL_API_PLACEHOLDER_PREFIX,
   SANDBOX_MCP_CONFIG_DIR,
@@ -39,6 +40,7 @@ import {
 } from './engine-profiles.js';
 import { EventSender } from './event-sender.js';
 import { projectEvidenceDir } from './evidence.js';
+import { checkReferenceRepo, projectReferenceDirs, pruneReference } from './reference.js';
 import type { PushOutcome, RepoSource } from './repo-mirror.js';
 
 export interface JobEnvironment {
@@ -54,6 +56,11 @@ export interface JobEnvironment {
    * recibe solo la subcarpeta de su proyecto, de solo lectura.
    */
   evidenceDir?: string | null;
+  /**
+   * Carpeta de referencia del host (`RUNNER_REFERENCE_DIR`), o `null`. Toda ejecución de un
+   * proyecto con más repos recibe la subcarpeta de su proyecto, de solo lectura.
+   */
+  referenceDir?: string | null;
   /**
    * Perfiles de suscripción de IA de este host (`RUNNER_ENGINE_PROFILES`). Un trabajo trae solo
    * el nombre del perfil de su proyecto; la credencial se lee aquí, en cada ejecución.
@@ -305,6 +312,70 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         }
       }
     }
+    // La carpeta de referencia: los demás repos del proyecto, al día y de solo lectura. Un repo
+    // que no se puede traer (red, perfil de git que falta) es un aviso, nunca un fallo: el agente
+    // sigue con la copia anterior, o sin ella.
+    let referenceMount: string | null = null;
+    if (job.referenceRepos.length > 0) {
+      if (env.referenceDir == null) {
+        events.push('log', {
+          level: 'warn',
+          text: `el proyecto tiene más repos y este runner no tiene RUNNER_REFERENCE_DIR: ${SANDBOX_REFERENCE_DIR} queda vacía`,
+        });
+      } else {
+        try {
+          const dirs = await projectReferenceDirs(env.referenceDir, job.project.name);
+          const kept = new Set<string>();
+          for (const item of job.referenceRepos) {
+            if (stopped() !== null) return stoppedResult();
+            try {
+              const repo = checkReferenceRepo(item);
+              kept.add(repo.name);
+              const synced = await env.repos.syncReference(
+                {
+                  name: job.project.name,
+                  repoUrl: repo.repoUrl,
+                  defaultBranch: repo.branch,
+                  forbiddenBranches: [],
+                  gitAccount: repo.gitAccount,
+                },
+                join(dirs.projectDir, repo.name),
+                dirs.tmpDir,
+                aborter.signal,
+              );
+              events.push('log', {
+                text: `referencia: ${repo.name} en ${synced.commit.slice(0, 10)}${synced.changed ? ' (actualizado)' : ''}`,
+              });
+            } catch (error) {
+              if (stopped() !== null) return stoppedResult();
+              events.push('log', {
+                level: 'warn',
+                text: `no se pudo traer un repo de referencia (${(error as Error).message}): el agente sigue sin su copia al día`,
+              });
+            }
+          }
+          // Lo que ya no es un repo del proyecto sale de la carpeta. El repo propio se conserva:
+          // otra ejecución del proyecto, que trabaja en otro repo, lo tiene como referencia.
+          kept.add(job.project.repoName);
+          await pruneReference(dirs.projectDir, kept);
+          referenceMount = dirs.projectDir;
+        } catch (error) {
+          events.push('log', {
+            level: 'warn',
+            text: `no se puede usar la carpeta de referencia del proyecto (${(error as Error).message}): ${SANDBOX_REFERENCE_DIR} queda vacía`,
+          });
+        }
+      }
+    }
+    if (stopped() !== null) return stoppedResult();
+    const readOnlyMounts = [
+      ...(evidenceMount === null
+        ? []
+        : [{ hostPath: evidenceMount, sandboxPath: SANDBOX_EVIDENCE_DIR }]),
+      ...(referenceMount === null
+        ? []
+        : [{ hostPath: referenceMount, sandboxPath: SANDBOX_REFERENCE_DIR }]),
+    ];
     // El repo se actualiza y el sandbox se crea de un tirón, sin que otra ejecución del mismo
     // proyecto mueva el repo entre medias. Dentro del sandbox el repo queda en la misma ruta.
     await env.repos.use(job, (repoDir) => {
@@ -316,11 +387,14 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
         memory: env.sandbox.memory,
         cpus: env.sandbox.cpus,
         allowedNetworkHosts: job.project.allowedNetworkHosts,
-        ...(evidenceMount === null
-          ? {}
-          : { readOnlyMounts: [{ hostPath: evidenceMount, sandboxPath: SANDBOX_EVIDENCE_DIR }] }),
+        ...(readOnlyMounts.length === 0 ? {} : { readOnlyMounts }),
       });
     });
+    if (referenceMount !== null) {
+      events.push('log', {
+        text: `referencia: ${SANDBOX_REFERENCE_DIR} (solo lectura, repos del proyecto ${job.project.name})`,
+      });
+    }
     if (evidenceMount !== null) {
       events.push('log', {
         text: `evidencias: ${SANDBOX_EVIDENCE_DIR} (solo lectura, carpeta del proyecto ${job.project.name})`,
@@ -408,6 +482,8 @@ export function runJob(job: RunnerJob, env: JobEnvironment): RunningJob {
       ...(bundles ? [SANDBOX_BUNDLE_DIR] : []),
       // Sin montaje, una carpeta de evidencias vacía: lo que el prompt promete existe.
       ...(job.evidence && evidenceMount === null ? [SANDBOX_EVIDENCE_DIR] : []),
+      // Lo mismo con la de referencia: el prompt la nombra si el proyecto tiene más repos.
+      ...(job.referenceRepos.length > 0 && referenceMount === null ? [SANDBOX_REFERENCE_DIR] : []),
     ]);
     if (prepared.exitCode !== 0 && stopped() === null) {
       throw new Error(`no se pudo preparar el sandbox (código ${prepared.exitCode})`);

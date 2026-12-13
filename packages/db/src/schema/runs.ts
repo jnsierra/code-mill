@@ -22,7 +22,7 @@ import { agentVersions, agents } from './agents.js';
 import { createdAt, primaryId, updatedAt } from './columns.js';
 import { repoAccessEnum, runKindEnum, runOriginEnum, runStatusEnum } from './enums.js';
 import { flowRunSteps } from './flow-runs.js';
-import { projects } from './projects.js';
+import { projectRepos, projects } from './projects.js';
 import { runners } from './runners.js';
 import { skillVersions } from './skills.js';
 
@@ -41,6 +41,11 @@ export const runs = pgTable(
     projectId: uuid('project_id')
       .notNull()
       .references(() => projects.id, { onDelete: 'restrict' }),
+    /**
+     * Repo del proyecto sobre el que trabaja. Se fija al crearla: cambiar después el repo
+     * principal del proyecto no mueve una ejecución que ya existe.
+     */
+    repoId: uuid('repo_id').notNull(),
     origin: runOriginEnum('origin').notNull(),
     /** Lo que pidió el usuario. Es un dato para el prompt; nunca se ejecuta en el host. */
     instruction: text('instruction').notNull(),
@@ -100,6 +105,12 @@ export const runs = pgTable(
       name: 'runs_project_agent_fk',
       columns: [t.projectId, t.agentId],
       foreignColumns: [agents.projectId, agents.id],
+    }).onDelete('restrict'),
+    // El repo es del mismo proyecto que la ejecución.
+    foreignKey({
+      name: 'runs_project_repo_fk',
+      columns: [t.projectId, t.repoId],
+      foreignColumns: [projectRepos.projectId, projectRepos.id],
     }).onDelete('restrict'),
     // Regla 3: una sola ejecución activa por hilo de Slack y por agente.
     uniqueIndex('runs_one_active_per_slack_thread_agent')

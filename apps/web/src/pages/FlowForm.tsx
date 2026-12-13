@@ -5,8 +5,9 @@ import {
   type Engine,
   type FlowProblem,
   type FlowStepType,
+  type ProjectRepoKind,
 } from '@code-mill/core';
-import { useMemo, useState, type ReactNode } from 'react';
+import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { FlowGraph } from '../FlowGraph.js';
 import { layoutFlowGraph } from '../lib/flow-graph.js';
 import {
@@ -60,6 +61,59 @@ export interface AgentOption {
   engine?: Engine;
 }
 
+/** Un repo del proyecto, para elegir en cuál trabaja un paso. */
+export interface RepoOption {
+  name: string;
+  kind: ProjectRepoKind;
+  active: boolean;
+  isDefault: boolean;
+}
+
+/**
+ * Los repos del proyecto llegan a los campos de un paso por contexto, no por propiedades: los usa
+ * un solo selector, varios niveles abajo. `undefined` mientras cargan.
+ */
+const FlowReposContext = createContext<readonly RepoOption[] | undefined>(undefined);
+
+/**
+ * En qué repo del proyecto trabaja el paso. Vacío no se escribe (`without`): el paso usa el repo
+ * de su agente o, en una Grabación, el del bundle o el principal.
+ */
+function RepoSelect(props: {
+  label: string;
+  value: string | undefined;
+  emptyLabel: string;
+  problems: ReactNode;
+  onChange: (repo: string | undefined) => void;
+}) {
+  const repos = useContext(FlowReposContext);
+  // Solo se ofrecen los de trabajo y activos, más el que el paso ya nombra aunque ya no sirva.
+  const usable = (repos ?? []).filter((repo) => repo.kind === 'work' && repo.active);
+  const names = usable.map((repo) => repo.name);
+  const options =
+    props.value !== undefined && !names.includes(props.value) ? [props.value, ...names] : names;
+  return (
+    <label>
+      {props.label}
+      <select
+        value={props.value ?? ''}
+        onChange={(event) => {
+          props.onChange(event.target.value === '' ? undefined : event.target.value);
+        }}
+      >
+        <option value="">{props.emptyLabel}</option>
+        {options.map((name) => (
+          <option key={name} value={name}>
+            {name}
+            {usable.find((repo) => repo.name === name)?.isDefault === true ? ' (principal)' : ''}
+          </option>
+        ))}
+      </select>
+      {props.problems}
+    </label>
+  );
+}
+
 /** Qué muestra la columna de la izquierda del diseñador. */
 export type DesignerNav = 'graph' | 'list';
 
@@ -68,6 +122,8 @@ export interface FlowFormProps {
   problems: readonly FlowProblem[];
   /** `undefined` mientras carga la lista. */
   agents: readonly AgentOption[] | undefined;
+  /** Repos del proyecto. `undefined` mientras cargan. */
+  repos?: readonly RepoOption[] | undefined;
   /** Posición del paso abierto. */
   selected: number;
   onSelect: (index: number) => void;
@@ -184,16 +240,18 @@ export function FlowForm(props: FlowFormProps) {
           <p className="muted">El flujo no tiene pasos.</p>
         ) : (
           <fieldset disabled={disabled} className="card stack designer-form">
-            <StepForm
-              key={selected}
-              draft={draft}
-              index={selected}
-              step={step}
-              problems={routed.steps[selected] ?? []}
-              agents={props.agents}
-              disabled={disabled}
-              onChange={props.onChange}
-            />
+            <FlowReposContext value={props.repos}>
+              <StepForm
+                key={selected}
+                draft={draft}
+                index={selected}
+                step={step}
+                problems={routed.steps[selected] ?? []}
+                agents={props.agents}
+                disabled={disabled}
+                onChange={props.onChange}
+              />
+            </FlowReposContext>
           </fieldset>
         )}
       </div>
@@ -846,6 +904,16 @@ function AgentBody({ draft, index, step, slots, agents, set }: BodyProps<'agent'
           </select>
           <Problems list={slots.at('config.repoAccess')} />
         </label>
+        <RepoSelect
+          label="Repo"
+          value={config.repo}
+          emptyLabel="El del agente (o el principal)"
+          problems={<Problems list={slots.at('config.repo')} />}
+          onChange={(repo) => {
+            const rest = without(config, 'repo');
+            set({ ...step, config: repo === undefined ? rest : { ...rest, repo } });
+          }}
+        />
       </div>
       {(writes || config.bundle !== undefined) && (
         <div className="stack-tight">
@@ -1868,6 +1936,20 @@ function RecordingBody({ draft, index, step, slots, set }: BodyProps<'recording'
         )}
         <Problems list={slots.at('config.source')} />
       </label>
+      <RepoSelect
+        label="Repo que se graba"
+        value={config.repo}
+        emptyLabel={
+          config.source === 'branch'
+            ? 'El del paso que dejó el bundle'
+            : 'El principal del proyecto'
+        }
+        problems={<Problems list={slots.at('config.repo')} />}
+        onChange={(repo) => {
+          const rest = without(config, 'repo');
+          set({ ...step, config: repo === undefined ? rest : { ...rest, repo } });
+        }}
+      />
       <small className="muted">
         Deja el video y los pantallazos como archivos, y <span className="mono">video</span>{' '}
         (grabado o sin-video) y <span className="mono">cambiosNativos</span> en su salida.

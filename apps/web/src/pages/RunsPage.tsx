@@ -613,6 +613,9 @@ function RunDetail({ id }: { id: string }) {
               {run.repoAccess === 'write' ? 'Branch en el que escribe' : 'Branch que lee'}
             </div>
             <div className="mono">{run.workBranch}</div>
+            <div className="muted">
+              en el repo <span className="mono">{run.repoName}</span>
+            </div>
           </div>
           <CopyButton text={run.workBranch} label="Copiar branch" />
         </div>

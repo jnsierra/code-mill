@@ -566,6 +566,7 @@ export function stepAnchors(step: DraftStep): string[] {
         ...common,
         'config.agent',
         'config.repoAccess',
+        'config.repo',
         'config.bundle',
         'config.evidence',
         'config.output',
@@ -609,7 +610,7 @@ export function stepAnchors(step: DraftStep): string[] {
         'next',
       ];
     case 'recording':
-      return [...common, 'config.test', 'config.source', 'next'];
+      return [...common, 'config.test', 'config.source', 'config.repo', 'next'];
     case 'delivery':
       return [...common, 'config.kind', 'config.text', 'config.step', 'next'];
   }

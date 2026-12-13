@@ -24,6 +24,7 @@ const {
   agentVersions,
   agents,
   flowRunSteps,
+  projectRepos,
   projects,
   runArtifacts,
   runEvents,
@@ -49,6 +50,7 @@ const summaryColumns = {
   recordingTest: runs.recordingTest,
   projectId: runs.projectId,
   projectName: projects.name,
+  repoName: projectRepos.name,
   repoAccess: runs.repoAccess,
   workBranch: runs.workBranch,
   flowRunId: flowRunSteps.flowRunId,
@@ -77,6 +79,7 @@ export async function selectRuns(
       .leftJoin(agents, eq(agents.id, runs.agentId))
       .leftJoin(agentVersions, eq(agentVersions.id, runs.agentVersionId))
       .innerJoin(projects, eq(projects.id, runs.projectId))
+      .innerJoin(projectRepos, eq(projectRepos.id, runs.repoId))
       .leftJoin(runners, eq(runners.id, runs.runnerId))
       .leftJoin(flowRunSteps, eq(flowRunSteps.id, runs.flowRunStepId))
       .leftJoin(users, eq(users.id, runs.requestedByUserId))
@@ -184,6 +187,8 @@ export function registerRunRoutes(app: FastifyInstance, db: Db, artifacts: Artif
       projectId,
       instruction: original.instruction,
       repoAccess: original.repoAccess,
+      // En el mismo repo que la original, aunque el agente tenga ahora otro asignado.
+      repoId: original.repoId,
       ...(original.repoAccess === 'read' && original.workBranch !== null
         ? { workBranch: original.workBranch }
         : {}),

@@ -13,7 +13,7 @@ import { schema, type Db } from '@code-mill/db';
 import { asc, desc, eq, inArray, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { requireAuth, requireProject } from '../auth/access-control.js';
-import { createFlowRun, requestFlowCancel } from '../flows/service.js';
+import { createFlowRun, pushedRepos, requestFlowCancel } from '../flows/service.js';
 import { HttpError } from '../http-error.js';
 import { inProject } from '../projects/scope.js';
 import type { DbOrTx } from '../skills/service.js';
@@ -278,7 +278,7 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
         .where(eq(flowRunEvents.flowRunId, id))
         .orderBy(asc(flowRunEvents.id))
         .limit(1000);
-      return { flowRun, steps, events };
+      return { flowRun, steps, events, pushedRepos: await pushedRepos(db, id) };
     },
   );
 

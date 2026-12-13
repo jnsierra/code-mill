@@ -41,7 +41,7 @@ Todos los procesos corren sin shell, con los argumentos en lista, en un grupo de
 3. **Maestro** (`~/.maestro/bin/maestro`), **ffmpeg** y **ffprobe** (`brew install ffmpeg`), y lo que el proyecto necesite para Metro y para compilar (Node, Yarn, Ruby/Bundler y CocoaPods). El runner busca `ffmpeg`, `ffprobe` y `xcrun` en su `PATH` al arrancar y no arranca si falta alguno; `RUNNER_FFMPEG` y `RUNNER_FFPROBE` permiten dar la ruta.
 4. **El archivo de credenciales de pruebas**, fuera de cualquier repo, con permisos solo para tu usuario (`chmod 600`). Su formato lo pone el script de soporte del proyecto; el runner no lo copia ni lo sube: pasa su ruta a los comandos y lee sus valores solo para tacharlos (`[oculto]`) de los eventos.
 5. **Nada escuchando en el puerto de Metro** (8081 por defecto): la grabación arranca su propio Metro sobre el branch base, y si el puerto ya está ocupado, falla. Cierra el Metro que tengas abierto a mano antes de grabar.
-6. El proyecto registrado en el panel con el **branch base** que tiene las pruebas: el runner graba `default_branch`. Si en ese branch no está la carpeta de pruebas, toda grabación falla con «El repo no tiene la carpeta de pruebas…».
+6. El proyecto registrado en el panel con el **branch base** que tiene las pruebas: el runner graba el branch base (`default_branch`) del repo de la Grabación, que es el principal del proyecto si el paso no nombra otro (`config.repo`). La receta es una por proyecto: en un proyecto con varios repos, apunta al repo que tiene la app. Si en ese branch no está la carpeta de pruebas, toda grabación falla con «El repo no tiene la carpeta de pruebas…».
 
 ## Activar la grabación en el runner
 

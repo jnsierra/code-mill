@@ -23,6 +23,7 @@ import { HttpError, NoChangesError } from '../http-error.js';
 import { isUniqueViolation } from '../pg-errors.js';
 import { createSkillSaver } from '../skills/save.js';
 import { latestVersion, loadContent } from '../skills/service.js';
+import { findProjectRepoByName, loadProjectRepo, workRepoProblem } from './repos.js';
 import { inProject } from './scope.js';
 
 const { agents, flows, projects, skills } = schema;
@@ -379,6 +380,36 @@ export async function cloneIntoProject(
         pending.push(
           `Flujo: en el origen tenía asignado el flujo «${flow?.name ?? ''}». Aquí nace sin flujo: asígnaselo en su ficha.`,
         );
+      }
+      if (source.repoId !== null && 'agentId' in saved.value) {
+        // El repo se reubica por nombre: solo si este proyecto tiene uno igual en el que se
+        // pueda trabajar. Si no, el agente nace sobre el repo principal y se avisa.
+        const repo = await loadProjectRepo(tx, sourceProjectId, source.repoId);
+        const mine =
+          repo === null ? null : await findProjectRepoByName(tx, targetProjectId, repo.name);
+        if (mine !== null && workRepoProblem(mine) === null) {
+          await tx
+            .update(agents)
+            .set({ repoId: mine.id })
+            .where(inProject(agents, targetProjectId, eq(agents.id, saved.value.agentId)));
+          // Asignar un repo es un cambio del agente: queda en la auditoría del destino.
+          await recordAudit(tx, {
+            actorUserId: actor.id,
+            projectId: targetProjectId,
+            action: 'agent.settings',
+            entityType: 'agent',
+            entityId: saved.value.agentId,
+            details: {
+              name: source.name,
+              changes: { repo: { from: null, to: mine.name } },
+              ...details,
+            },
+          });
+        } else {
+          pending.push(
+            `Repo: en el origen trabajaba sobre el repo «${repo?.name ?? ''}», que aquí no existe como repo de trabajo activo. Nace sobre el repo principal: asígnale su repo en su ficha.`,
+          );
+        }
       }
       if (!source.active) {
         pending.push('En el origen estaba inactivo; aquí nace activo.');

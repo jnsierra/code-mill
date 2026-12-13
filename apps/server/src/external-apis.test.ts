@@ -93,13 +93,12 @@ beforeAll(async () => {
   root = await ctx.loginAs('superadmin');
   lector = await ctx.loginAs('lector');
   operador = await ctx.loginAs('operador');
+  await ctx.setDefaultRepo(ctx.projectId, { repoUrl: 'https://github.com/example/demo.git' });
   const project = await root.request({
     method: 'PATCH',
     url: `/api/projects/${ctx.projectId}`,
     payload: {
       name: 'demo',
-      repoUrl: 'https://github.com/example/demo.git',
-      defaultBranch: 'main',
     },
   });
   projectId = project.json<{ project: { id: string } }>().project.id;

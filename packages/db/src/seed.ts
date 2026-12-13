@@ -1,6 +1,6 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { DEFAULT_SETTINGS, engineSchema } from '@code-mill/core';
+import { DEFAULT_PROJECT_REPO_NAME, DEFAULT_SETTINGS, engineSchema } from '@code-mill/core';
 import { and, count, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from './client.js';
@@ -8,6 +8,7 @@ import {
   agentVersionSkills,
   agentVersions,
   agents,
+  projectRepos,
   projects,
   settings,
   skillFiles,
@@ -147,12 +148,33 @@ export async function seedDatabase(
       if (!file.endsWith('.json')) continue;
       const seed = projectSeedSchema.parse(await readJson(join(seedsDir, 'projects', file)));
       seedProjectNames.push(seed.name);
-      const inserted = await tx
+      // Lo que es del repo va a su fila: el proyecto nace con su repo principal.
+      const {
+        repoUrl,
+        defaultBranch,
+        forbiddenBranches,
+        protectedPaths,
+        forbiddenCommitPrefixes,
+        ...project
+      } = seed;
+      const [inserted] = await tx
         .insert(projects)
-        .values(seed)
+        .values(project)
         .onConflictDoNothing({ target: projects.name })
         .returning({ id: projects.id });
-      if (inserted.length > 0) result.created.projects.push(seed.name);
+      if (!inserted) continue;
+      await tx.insert(projectRepos).values({
+        projectId: inserted.id,
+        name: DEFAULT_PROJECT_REPO_NAME,
+        repoUrl,
+        defaultBranch,
+        // Si faltan, valen los valores por defecto de la tabla.
+        ...(forbiddenBranches === undefined ? {} : { forbiddenBranches }),
+        ...(protectedPaths === undefined ? {} : { protectedPaths }),
+        ...(forbiddenCommitPrefixes === undefined ? {} : { forbiddenCommitPrefixes }),
+        isDefault: true,
+      });
+      result.created.projects.push(seed.name);
     }
 
     const skillNames = await listEntries(join(seedsDir, 'skills'), 'directory');

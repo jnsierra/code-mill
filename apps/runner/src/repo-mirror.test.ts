@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnProcess, type ProcessRunner } from '@code-mill/sandbox';
@@ -11,6 +11,7 @@ import { DEFAULT_HOOKS_DIR, RepoMirror, type JobProject, type RepoJob } from './
 
 const project: JobProject = {
   name: 'demo',
+  repoName: 'principal',
   repoUrl: 'https://github.com/example/demo.git',
   gitAccount: null,
   engineProfile: null,
@@ -306,6 +307,169 @@ describe('RepoMirror: con git de verdad', () => {
     // Borrar la carpeta no toca el espejo.
     await rm(join(root, 'grabacion'), { recursive: true, force: true });
     await mirror.use(local(), (dir) => readFile(join(dir, 'README.md'), 'utf8'));
+  });
+
+  describe('syncReference: copia de consulta de un repo de referencia', () => {
+    const referenceProject = { ...project, repoUrl: LOCAL_URL };
+    const dirs = async () => {
+      const tmp = join(root, 'referencia', '.tmp');
+      await mkdir(join(root, 'referencia', 'demo'), { recursive: true });
+      await mkdir(tmp);
+      return { target: join(root, 'referencia', 'demo', 'backend'), tmp };
+    };
+
+    it('deja el branch base al día, con su historia y la URL del repo como origen', async () => {
+      const mirror = localMirror();
+      const { target, tmp } = await dirs();
+      const head = git(origin, 'rev-parse', 'HEAD').trim();
+
+      const first = await mirror.syncReference(referenceProject, target, tmp);
+      expect(first).toEqual({ commit: head, changed: true });
+      expect(await readFile(join(target, 'README.md'), 'utf8')).toBe('uno\n');
+      expect(git(target, 'rev-parse', 'HEAD').trim()).toBe(head);
+      expect(git(target, 'log', '--format=%s').trim()).toBe('uno');
+      // El origen de la copia es la URL del repo: la ruta del espejo del host no entra al sandbox.
+      // (El `git` de estas pruebas cambia esa URL por la carpeta de origen local.)
+      expect(mirror.calls).toContainEqual(
+        expect.arrayContaining(['remote', 'set-url', 'origin', LOCAL_URL]),
+      );
+      expect(git(target, 'remote', 'get-url', 'origin').trim()).toBe(origin);
+      expect(await readFile(join(target, '.git', 'config'), 'utf8')).not.toContain(
+        join(root, 'espejos'),
+      );
+      // Ningún hook del repo corre en el host al sacar los archivos, y no queda nada a medias.
+      expect(mirror.calls).toContainEqual(
+        expect.arrayContaining(['-c', 'core.hooksPath=/dev/null', 'checkout', '--detach', head]),
+      );
+      expect(await readdir(tmp)).toEqual([]);
+    });
+
+    it('si ya está en el commit del remoto no toca nada; cuando el remoto avanza, la cambia de una vez', async () => {
+      const mirror = localMirror();
+      const { target, tmp } = await dirs();
+      await mirror.syncReference(referenceProject, target, tmp);
+      const before = (await stat(target)).ino;
+
+      const same = await mirror.syncReference(referenceProject, target, tmp);
+      expect(same.changed).toBe(false);
+      // La misma carpeta, no una nueva: un sandbox que la esté leyendo no nota nada.
+      expect((await stat(target)).ino).toBe(before);
+
+      await writeFile(join(origin, 'README.md'), 'dos\n');
+      await writeFile(join(origin, 'nuevo.txt'), 'x');
+      git(origin, 'add', '.');
+      git(origin, 'commit', '--quiet', '-m', 'dos');
+      const head = git(origin, 'rev-parse', 'HEAD').trim();
+      const updated = await mirror.syncReference(referenceProject, target, tmp);
+      expect(updated).toEqual({ commit: head, changed: true });
+      expect(await readFile(join(target, 'README.md'), 'utf8')).toBe('dos\n');
+      expect(await readFile(join(target, 'nuevo.txt'), 'utf8')).toBe('x');
+      // La copia anterior se quitó y no queda nada temporal.
+      expect(await readdir(tmp)).toEqual([]);
+      expect(await readdir(dirname(target))).toEqual(['backend']);
+    });
+
+    it('una copia que alguien ensució o dejó a medias se reemplaza por la del remoto', async () => {
+      const mirror = localMirror();
+      const { target, tmp } = await dirs();
+      // Una carpeta que no es un repo.
+      await mkdir(target);
+      await writeFile(join(target, 'basura.txt'), 'x');
+      const head = git(origin, 'rev-parse', 'HEAD').trim();
+      expect(await mirror.syncReference(referenceProject, target, tmp)).toEqual({
+        commit: head,
+        changed: true,
+      });
+      expect(await readdir(target)).toEqual(['.git', 'README.md']);
+    });
+
+    it('la copia trae solo el branch base: nada del trabajo de otros que haya en el espejo', async () => {
+      const mirror = localMirror();
+      const { target, tmp } = await dirs();
+      // En el remoto hay además un branch de un requerimiento, que el espejo también trae.
+      git(origin, 'checkout', '--quiet', '-b', 'code-mill/secreto');
+      await writeFile(join(origin, 'en-curso.txt'), 'trabajo de otro paso\n');
+      git(origin, 'add', '.');
+      git(origin, 'commit', '--quiet', '-m', 'en curso');
+      const other = git(origin, 'rev-parse', 'HEAD').trim();
+      git(origin, 'checkout', '--quiet', 'main');
+
+      await mirror.syncReference(referenceProject, target, tmp);
+      const espejo = mirror.dirFor(referenceProject);
+      // El espejo sí lo tiene; la copia de consulta, no: ni la referencia ni el objeto.
+      expect(git(espejo, 'cat-file', '-t', other).trim()).toBe('commit');
+      expect(() => git(target, 'cat-file', '-e', other)).toThrow();
+      const refs = git(target, 'for-each-ref', '--format=%(refname)').trim().split('\n');
+      expect(refs).toContain('refs/remotes/origin/main');
+      expect(refs.filter((ref) => !ref.endsWith('/main') && !ref.endsWith('/HEAD'))).toEqual([]);
+    });
+
+    it('se corta al cancelar: no deja una copia a medias ni toca la que había', async () => {
+      const mirror = localMirror();
+      const { target, tmp } = await dirs();
+      await mirror.syncReference(referenceProject, target, tmp);
+      const aborter = new AbortController();
+      aborter.abort();
+      await expect(
+        mirror.syncReference(referenceProject, target, tmp, aborter.signal),
+      ).rejects.toThrow();
+      expect(await readFile(join(target, 'README.md'), 'utf8')).toBe('uno\n');
+      expect(await readdir(tmp)).toEqual([]);
+    });
+
+    it('si el branch no está en el remoto falla sin tocar la copia que había', async () => {
+      const mirror = localMirror();
+      const { target, tmp } = await dirs();
+      await mirror.syncReference(referenceProject, target, tmp);
+      await expect(
+        mirror.syncReference({ ...referenceProject, defaultBranch: 'no-existe' }, target, tmp),
+      ).rejects.toThrow();
+      expect(await readFile(join(target, 'README.md'), 'utf8')).toBe('uno\n');
+      expect(await readdir(tmp)).toEqual([]);
+    });
+
+    it('no acepta carpetas relativas, un branch que parece opción ni una URL que no sea de un repo', async () => {
+      const mirror = localMirror();
+      const { target, tmp } = await dirs();
+      await expect(mirror.syncReference(referenceProject, 'relativa', tmp)).rejects.toThrow();
+      await expect(mirror.syncReference(referenceProject, target, 'tmp')).rejects.toThrow();
+      await expect(
+        mirror.syncReference({ ...referenceProject, defaultBranch: '--force' }, target, tmp),
+      ).rejects.toThrow();
+      await expect(
+        mirror.syncReference({ ...referenceProject, repoUrl: '--upload-pack=x' }, target, tmp),
+      ).rejects.toThrow();
+      expect(mirror.calls).toEqual([]);
+    });
+
+    it('con cuenta de git, solo clona y trae con la llave del perfil', async () => {
+      const key = join(root, 'llave');
+      await writeFile(key, 'x');
+      const account = { sshKey: key };
+      const mirror = createLocalMirror(
+        join(root, 'espejos'),
+        origin,
+        undefined,
+        new Map([['banco', account]]),
+      );
+      const { target, tmp } = await dirs();
+      await mirror.syncReference(
+        { ...project, repoUrl: LOCAL_SSH_URL, gitAccount: 'banco' },
+        target,
+        tmp,
+      );
+      const used = mirror.sshCommands.filter((command) => command !== undefined);
+      expect(used).toEqual([gitSshCommand(account)]);
+      // Un perfil que el runner no tiene falla antes de tocar nada.
+      await expect(
+        mirror.syncReference(
+          { ...project, repoUrl: LOCAL_SSH_URL, gitAccount: 'otra' },
+          join(dirname(target), 'web'),
+          tmp,
+        ),
+      ).rejects.toThrow(/otra/);
+      expect(await readdir(dirname(target))).toEqual(['backend']);
+    });
   });
 
   it('checkoutBase no acepta una carpeta relativa ni un branch base que parece opción', async () => {

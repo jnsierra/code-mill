@@ -165,3 +165,19 @@ export const gitAuthorEmailSchema = z
     /^[A-Za-z0-9_+][A-Za-z0-9._+-]*@[A-Za-z0-9][A-Za-z0-9.-]*$/,
     'Correo de autor inválido: algo como nombre@dominio, sin espacios',
   );
+
+// ---------- Repos de un proyecto ----------
+
+/**
+ * Nombre de un repo dentro de su proyecto. Acaba como carpeta en el host del runner y en el
+ * sandbox, y los pasos de un flujo citan el repo por él: empieza por una letra minúscula, así que
+ * no se lee como opción ni es `.` o `..`.
+ */
+export const PROJECT_REPO_NAME_PATTERN = /^[a-z][a-z0-9-]{0,39}$/;
+export const projectRepoNameSchema = z
+  .string()
+  .trim()
+  .regex(
+    PROJECT_REPO_NAME_PATTERN,
+    'El nombre del repo empieza por una letra minúscula y solo lleva minúsculas, números y guiones (40 como mucho)',
+  );

@@ -227,6 +227,19 @@ function activityText(activity: FlowProgressActivity): string {
 }
 
 /**
+ * Aviso para quien menciona a un agente en un canal que no está asociado a ningún proyecto. Texto
+ * fijo: no lleva nada del mensaje. El identificador del canal solo se muestra si tiene la forma
+ * de uno de Slack.
+ */
+export function buildChannelWithoutProjectText(channelId: string, panelUrl: string): string {
+  const id = /^[CG][A-Z0-9]{6,20}$/.test(channelId) ? ` (ID \`${channelId}\`)` : '';
+  return (
+    `Este canal${id} no está asociado a ningún proyecto, así que no puedo atender el pedido. ` +
+    `Un administrador lo asocia en el panel, en Proyectos → Canales de Slack: ${panelUrl}/proyectos`
+  );
+}
+
+/**
  * Informe de avance de un flujo en marcha, para su hilo. Lo arma el plano de control con lo que
  * ya está en la base; lo que venga de un agente (su último mensaje) va citado y escapado.
  */
