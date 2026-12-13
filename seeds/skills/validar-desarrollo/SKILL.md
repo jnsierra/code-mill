@@ -15,7 +15,7 @@ No hay nadie a quien preguntar. Si algo no se puede saber, no lo supongas a favo
 2. Lee el caso con `getJiraIssue` y `fields` explícitos: summary, description, status, issuetype, components, labels, attachment, subtasks, parent, comment. Sin `expand`. El sitio es el parámetro `sitio_jira` (úsalo como cloudId).
 3. Baja el adjunto del SPEC si existe. Se llama `SPEC-<CLAVE>.md`, pero si el caso se refinó más de una vez Jira renombra el nuevo (`SPEC-<CLAVE> (<identificador>).md`) y puede haber varios: usa **el más reciente por fecha** (el nombre no decide) y dilo en `CASO.md` si había más de uno. Lanza `jira-gestor` en uso directo y solo lectura para que pida `downloadJiraIssueAttachment`; tú ejecutas el comando de descarga, solo si lo único que hace es bajar ese archivo de un host de Atlassian, y lo guardas siempre como `/home/agent/artifacts/SPEC-<CLAVE>.md`, sin el sufijo. No copies el comando en tu respuesta.
 4. Escribe `/home/agent/artifacts/CASO.md`: clave, título, enlace, estado, componentes, etiquetas, la descripción tal cual y, si hay, los comentarios que cambian el alcance. Sin datos de clientes ni secretos.
-5. En `CASO.md`, una sección **Subtareas del refinador**: cada subtarea del caso cuyo título empieza por `[Validar]` o `[Configurar]`, una por línea, con `<CLAVE> · <título tal cual> · <abierta|hecha>` (hecha solo si su estado es de la categoría "hecho"). Son lo que `agente-refinador` dejó pendiente de una persona. Si no hay ninguna, la sección dice "Ninguna". Que estén abiertas no cambia `claro`: las juzga el paso de insumos. La sección "Pendientes de una persona" del SPEC tampoco es una pregunta sin respuesta.
+5. En `CASO.md`, una sección **Subtareas del refinador**: cada subtarea del caso cuyo título empieza por `[Validar]` o `[Configurar]`, una por línea, con `<CLAVE> · <título tal cual> · <abierta|hecha> · <bloquea|no-bloquea>` (hecha solo si su estado es de la categoría "hecho"). Para el último campo lee la descripción de cada subtarea abierta con `getJiraIssue` (solo `description`): es `bloquea` únicamente si trae una línea `Bloquea: desarrollo`; con `Bloquea: verificación`, con cualquier otra o sin esa línea es `no-bloquea`. Son lo que `agente-refinador` dejó pendiente de una persona. Si no hay ninguna, la sección dice "Ninguna". Que estén abiertas no cambia `claro`: las juzga el paso de insumos. La sección "Pendientes de una persona" del SPEC tampoco es una pregunta sin respuesta.
 
 El caso está **claro** solo si se cumple todo:
 
@@ -37,17 +37,25 @@ Recibes la salida del paso del caso y sus archivos en `/home/agent/insumos/`. Le
 
 Mira primero la sección "Subtareas del refinador" de `CASO.md`.
 
-**Si alguna está abierta, el desarrollo no empieza.** `insumos` es `faltan` y `faltantes` es solo esto, sin el formato del punto 4 y sin agregar otros faltantes:
+**Solo detienen el desarrollo las abiertas que dicen `bloquea`** (la descripción de la subtarea trae `Bloquea: desarrollo`: sin ellas no se sabe qué programar). Si hay alguna, `insumos` es `faltan` y `faltantes` es solo esto, sin el formato del punto 4 y sin agregar otros faltantes:
 
 ```
-Primero hay que hacer las subtareas que dejó agente-refinador en este caso:
-• <CLAVE> · <título tal cual>
+Primero hay que hacer las subtareas que dejó agente-refinador y que bloquean el desarrollo:
 • <CLAVE> · <título tal cual>
 
 Cuando estén hechas en Jira, vuelve a pedirme el caso.
 ```
 
-Solo las abiertas, en el orden de `CASO.md`. No sigas con el resto de la revisión: no leas Figma ni recorras el repositorio. Llena lo demás con lo que ya sabes del caso: los sistemas y su dificultad por los Componentes y el SPEC, cada plan que aplique con "Pendiente: primero las subtareas del refinador" (y "No aplica" los demás), y `notas` con "Ninguna".
+Solo esas, en el orden de `CASO.md`. No sigas con el resto de la revisión: no leas Figma ni recorras el repositorio. Llena lo demás con lo que ya sabes del caso: los sistemas y su dificultad por los Componentes y el SPEC, cada plan que aplique con "Pendiente: primero las subtareas del refinador" (y "No aplica" los demás), y `notas` con "Ninguna".
+
+**Las abiertas que dicen `no-bloquea` no detienen nada.** Sigue con la revisión completa (puntos 1 a 4) como si no estuvieran, y no las pidas como faltante: solo hacen falta para probar contra un sistema real, desplegar o aprobar, y las resuelve una persona al final. Dilas en `notas`, al comienzo, con este formato exacto (el cierre lo lee y deja la entrega "con pendientes"):
+
+```
+Subtareas abiertas que no bloquean (las cierra una persona antes del merge):
+• <CLAVE> · <título tal cual>
+```
+
+Una nota larga puede dejar fuera lo demás, pero nunca esta lista. No supongas que algo configurado ahí ya existe: si el desarrollo lo necesita para verificar, no lo des por hecho; el plan lo dice.
 
 **Las que están hechas cuentan como resueltas:** una persona ya validó o configuró eso. No lo vuelvas a pedir como faltante en el punto 3 aunque no se vea en el repositorio (un secreto cargado, un permiso en una consola), y dilo en `notas` con la clave.
 

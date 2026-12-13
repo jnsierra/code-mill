@@ -31,7 +31,7 @@ Antes de preguntar, decide con lo que leíste. No lo supongas a favor ni en cont
 - configuración fuera del repo: variables de entorno, secretos, clientes o reglas en Auth0, Firebase, las consolas de las tiendas, recursos de AWS;
 - trabajo previo en otro subsistema que este caso no incluye (Integraciones Core, Infraestructura, CI/CD).
 
-Cada pendiente es `[Validar] <qué confirmar> — <con quién o dónde>` o `[Configurar] <qué y en qué sistema>`. Solo lo que de verdad impide terminar o comprobar el desarrollo; máximo 5. No son pendientes: dependencias nuevas, cambios nativos ni que sea difícil.
+Cada pendiente es `[Validar] <qué confirmar> — <con quién o dónde>` o `[Configurar] <qué y en qué sistema>`. Solo lo que de verdad impide terminar o comprobar el desarrollo; máximo 5. Si sin un pendiente no se sabe qué programar, termina su viñeta con " — bloquea el desarrollo"; sin esa marca no detiene a la fábrica, que programa y lo deja pendiente en la entrega. No son pendientes: dependencias nuevas, cambios nativos ni que sea difícil.
 
 Lo que la persona del hilo puede responder es una **pregunta**, no un pendiente ni un motivo para no generar. Si dudas entre "no se puede" y un pendiente, pregunta.
 
