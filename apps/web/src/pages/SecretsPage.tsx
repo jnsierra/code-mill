@@ -5,7 +5,7 @@ import {
   type SecretSummary,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Loading } from '../Loading.js';
 import { apiRequest, errorMessage } from '../api.js';
 import { formatDate } from '../lib/files.js';
@@ -106,6 +106,11 @@ function SecretsTable({ secrets }: { secrets: SecretSummary[] }) {
   const scope = useProjectScope();
   const client = useQueryClient();
   const [rotating, setRotating] = useState<string | null>(null);
+  // Al pulsar «cambiar valor» el foco pasa al campo que aparece: sigue a una acción de la persona.
+  const rotatingInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (rotating !== null) rotatingInput.current?.focus();
+  }, [rotating]);
   const [value, setValue] = useState('');
   const done = () => {
     setRotating(null);
@@ -152,8 +157,8 @@ function SecretsTable({ secrets }: { secrets: SecretSummary[] }) {
                 <td className="mono">
                   {rotating === secret.id ? (
                     <input
+                      ref={rotatingInput}
                       type="password"
-                      autoFocus
                       autoComplete="new-password"
                       aria-label={`Valor nuevo de ${secret.name}`}
                       value={value}

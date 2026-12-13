@@ -1,3 +1,4 @@
+import { compareText } from './text.js';
 import { z } from 'zod';
 import { projectRepoNameSchema, repoAccessSchema } from './branches.js';
 import type { ProjectRepoKind } from './enums.js';
@@ -1447,7 +1448,7 @@ export function validateFlowDefinition(
           for (const a of writersFrom(left)) {
             for (const b of writersFrom(right)) {
               if (a.key === b.key || reaches(a.key, b.key) || reaches(b.key, a.key)) continue;
-              const pair = [a.key, b.key].sort().join(' ');
+              const pair = [a.key, b.key].sort(compareText).join(' ');
               if (reported.has(pair)) continue;
               reported.add(pair);
               add(

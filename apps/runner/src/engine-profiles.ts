@@ -231,7 +231,7 @@ export async function readEngineCredential(
     }
     raw = result.stdout;
   }
-  const value = raw.replace(/[\r\n]+$/, '');
+  const value = withoutTrailingNewlines(raw);
   if (value.trim() === '') throw new EngineCredentialError('la credencial está vacía');
   if (Buffer.byteLength(value, 'utf8') > MAX_ENGINE_CREDENTIAL_BYTES) {
     throw new EngineCredentialError('la credencial es demasiado larga');
@@ -264,4 +264,11 @@ export function engineAuthFailureMessage(
   service: EngineCredentialService,
 ): string {
   return `El motor rechazó la credencial del perfil de IA «${profile}» (${service}): puede haber caducado o no servir para este motor. Renueva la fuente de ese perfil en el host del runner (RUNNER_ENGINE_PROFILES; ver docs/perfiles-ia.md) y vuelve a lanzar. El detalle que dio el motor está en los eventos de la ejecución.`;
+}
+
+/** Quita los saltos de línea del final (un archivo o un programa suelen terminar con uno). */
+function withoutTrailingNewlines(text: string): string {
+  let end = text.length;
+  while (end > 0 && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
+  return text.slice(0, end);
 }

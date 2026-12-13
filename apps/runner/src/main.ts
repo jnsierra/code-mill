@@ -162,11 +162,13 @@ try {
   process.exit(1);
 }
 
+const sbxDriver = config.driver === 'sbx' ? new SbxDriver() : undefined;
+
 const runner = new Runner({
   controlPlane,
   ...(recorder === undefined ? {} : { recorder }),
-  ...(config.driver === 'sbx'
-    ? { driver: new SbxDriver(), repos: mirror }
+  ...(sbxDriver !== undefined
+    ? { driver: sbxDriver, repos: mirror }
     : {
         driver: new FakeSandboxDriver({
           rootDir: fakeSandboxesDir,
@@ -211,6 +213,8 @@ process.on('SIGINT', () => {
 try {
   // Sin el hook de la barrera 2 el runner no arranca: git se saltaría en silencio un hook ausente.
   if (config.driver === 'sbx') await mirror.assertHook();
+  // Ni con la red de los sandboxes abierta: el driver solo suma permisos a una base cerrada.
+  await sbxDriver?.assertNetworkDeniedByDefault();
   await runner.start();
   log(`runner en marcha contra ${config.baseUrl}`);
 } catch (error) {

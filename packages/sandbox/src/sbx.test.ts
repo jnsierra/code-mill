@@ -282,6 +282,32 @@ describe('SbxDriver: comandos', () => {
   });
 });
 
+describe('SbxDriver: política de red base', () => {
+  const check = ['sbx', '--no-input', 'policy', 'check', 'network', '--json'];
+
+  it('pasa si sbx deniega un host que nadie permite', async () => {
+    const { calls, driver } = recorder(() => ({
+      stdout: JSON.stringify({ allowed: false, deny_kind: 'implicit' }),
+    }));
+    await driver.assertNetworkDeniedByDefault();
+    expect(calls).toEqual([[...check, 'code-mill-policy-probe.invalid']]);
+  });
+
+  it('falla si la base deja salir: los sandboxes tendrían salida libre', async () => {
+    const { driver } = recorder(() => ({ stdout: JSON.stringify({ allowed: true }) }));
+    await expect(driver.assertNetworkDeniedByDefault()).rejects.toThrow(/sbx policy init deny-all/);
+  });
+
+  it.each([
+    ['sbx responde con error', { exitCode: 1, stderr: 'unknown command "check"' }],
+    ['la salida no es JSON', { stdout: 'Denied: x' }],
+    ['falta el campo allowed', { stdout: '{}' }],
+  ])('falla si no se puede saber: %s', async (_caso, result) => {
+    const { driver } = recorder(() => result);
+    await expect(driver.assertNetworkDeniedByDefault()).rejects.toThrow(/no se pudo comprobar/);
+  });
+});
+
 describe('SbxDriver: carpetas de solo lectura', () => {
   it('monta cada una como workspace extra con destino y ":ro", después del repo', async () => {
     const { calls, driver } = recorder();

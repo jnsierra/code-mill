@@ -50,11 +50,11 @@ async function loadRunner(db: DbOrTx, id: string): Promise<RunnerSummary> {
 }
 
 /**
- * Runners: son globales (atienden a todos los proyectos). Cualquier sesión los ve, sin datos de
- * ninguna ejecución; solo un `superadmin` los crea, revoca o borra.
+ * Runners: son globales (atienden a todos los proyectos). Solo un `superadmin` los ve, crea,
+ * revoca o borra: su inventario no es dato de ningún proyecto.
  */
 export function registerRunnerRoutes(app: FastifyInstance, db: Db): void {
-  app.get('/api/runners', { config: { access: 'lector' } }, async () => ({
+  app.get('/api/runners', { config: { access: 'superadmin' } }, async () => ({
     runners: await listRunners(db),
   }));
 

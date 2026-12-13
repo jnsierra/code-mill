@@ -423,7 +423,8 @@ describe('token del runner', () => {
     expect(row?.tokenHash).toMatch(/^[0-9a-f]{64}$/);
     expect(row?.tokenHash).not.toContain(runner.token);
 
-    const list = await lector.request({ method: 'GET', url: '/api/runners' });
+    expect((await lector.request({ method: 'GET', url: '/api/runners' })).statusCode).toBe(403);
+    const list = await root.request({ method: 'GET', url: '/api/runners' });
     expect(list.statusCode).toBe(200);
     expect(list.body).not.toContain(runner.token);
     expect(list.body).not.toContain(row?.tokenHash);

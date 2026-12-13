@@ -1,4 +1,4 @@
-import { SKILL_LIMITS, skillFilePathProblem } from '@code-mill/core';
+import { SKILL_LIMITS, skillFilePathProblem, compareText } from '@code-mill/core';
 import { unzipSync, zipSync } from 'fflate';
 import { HttpError } from '../http-error.js';
 
@@ -70,7 +70,7 @@ export function readSkillArchive(data: Uint8Array): SkillContent {
 
   let skillMd: string | undefined;
   const files: SkillContent['files'] = [];
-  for (const name of names.sort()) {
+  for (const name of names.sort(compareText)) {
     const bytes = entries[name];
     if (bytes === undefined) continue;
     const path = name.slice(prefix.length);

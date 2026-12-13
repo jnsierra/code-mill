@@ -71,7 +71,6 @@ export function LoginPage() {
                 name="email"
                 autoComplete="username"
                 required
-                autoFocus
                 value={email}
                 onChange={(event) => {
                   setEmail(event.target.value);

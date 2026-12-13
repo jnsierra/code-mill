@@ -18,6 +18,7 @@ import {
   type AgentVersionContent,
   type AgentVersionInput,
   type Engine,
+  compareText,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
@@ -223,7 +224,7 @@ function toInput(form: VersionForm): AgentVersionInput {
 function fingerprint(form: VersionForm): string {
   return JSON.stringify({
     ...form,
-    disallowedTools: [...new Set(form.disallowedTools)].sort(),
+    disallowedTools: [...new Set(form.disallowedTools)].sort(compareText),
     mcpServers: canonicalDrafts(form.mcpServers),
     externalApis: canonicalApis(form.externalApis),
     parameters: canonicalParameters(form.parameters),
@@ -495,9 +496,9 @@ function VersionFields(props: {
                       set('skills', next);
                     }}
                   />
-                  <span>
-                    <span className="mono">{skill.name}</span>
-                    <span className="muted"> · {skill.description}</span>
+                  <span className="mono">
+                    {skill.name}
+                    <span className="muted ui-text"> · {skill.description}</span>
                   </span>
                 </label>
                 {assigned && (

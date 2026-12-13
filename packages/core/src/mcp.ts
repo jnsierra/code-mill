@@ -1,3 +1,4 @@
+import { compareText } from './text.js';
 import { z } from 'zod';
 import type { Engine } from './enums.js';
 
@@ -112,7 +113,7 @@ export const mcpHeaderSchema = z.object({
   prefix: mcpHeaderPrefix.default(''),
 });
 
-const sortedUnique = (items: string[]): string[] => [...new Set(items)].sort();
+const sortedUnique = (items: string[]): string[] => [...new Set(items)].sort(compareText);
 
 const mcpServerBase = z.object({
   name: mcpServerName,

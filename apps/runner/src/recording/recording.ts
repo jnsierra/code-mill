@@ -6,6 +6,7 @@ import {
   RECORDING_LIMITS,
   type RunnerFinishRequest,
   type RunnerRecordingJob,
+  compareText,
 } from '@code-mill/core';
 import { MAX_ARTIFACT_BYTES } from '../artifacts.js';
 import {
@@ -890,7 +891,7 @@ export function runRecording(job: RunnerRecordingJob, env: RecordingEnvironment)
     }
     const names = (await readdir(dir).catch(() => []))
       .filter((name) => /^pantalla-\d{2}\.png$/.test(name))
-      .sort()
+      .sort(compareText)
       .slice(0, MAX_SCREENSHOTS);
     const files: string[] = [];
     for (const name of names) {

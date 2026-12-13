@@ -6,6 +6,7 @@ import {
   type McpServer,
   type McpServerInput,
   type McpType,
+  compareText,
 } from '@code-mill/core';
 
 /*
@@ -90,7 +91,7 @@ export function canonicalDrafts(drafts: readonly McpDraft[]): string {
         headers: draft.headers
           .map((header) => [header.name.trim(), header.secretId, header.prefix])
           .sort(([a = ''], [b = '']) => a.localeCompare(b)),
-        blocked: [...new Set(parseNames(draft.blockedText))].sort(),
+        blocked: [...new Set(parseNames(draft.blockedText))].sort(compareText),
       }))
       .sort((a, b) => a.name.localeCompare(b.name)),
   );

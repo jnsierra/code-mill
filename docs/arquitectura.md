@@ -141,7 +141,7 @@ sbx secret ls                  # debe mostrar: (global) service openai (oauth co
 
 El login queda en el host como secreto global. El proxy de `sbx` inyecta las credenciales; el sandbox no las ve y el plano de control no las guarda. Es la credencial de todo proyecto sin perfil de IA; un proyecto con perfil usa la suya, registrada solo para el sandbox de cada ejecución (ver [Perfiles de IA por proyecto](#perfiles-de-ia-por-proyecto)). El login global no se toca nunca desde code-mill.
 
-**Red.** Con `deny-all` cada sandbox solo alcanza al proveedor de su motor: `github.com`, `registry.npmjs.org` o `slack.com` devuelven 403. La lista de red de cada proyecto se agrega por sandbox y desaparece con él. `sbx policy log <nombre>` muestra lo permitido y lo bloqueado; es la herramienta para diagnosticar.
+**Red.** Con `deny-all` cada sandbox solo alcanza al proveedor de su motor: `github.com`, `registry.npmjs.org` o `slack.com` devuelven 403. La lista de red de cada proyecto se agrega por sandbox y desaparece con él. `sbx policy log <nombre>` muestra lo permitido y lo bloqueado; es la herramienta para diagnosticar. El runner comprueba esa base al arrancar (`SbxDriver.assertNetworkDeniedByDefault`, con `sbx policy check network`) y no arranca si un host que nadie permite puede salir, o si no lo puede saber.
 
 Versiones probadas: `sbx` v0.55.0, Claude Code 2.1.335, Codex 0.173.0. Dentro del sandbox el usuario es `agent` y su carpeta `/home/agent`.
 

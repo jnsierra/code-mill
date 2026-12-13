@@ -20,3 +20,4 @@ export * from './settings.js';
 export * from './skill-improvements.js';
 export * from './skills.js';
 export * from './slack.js';
+export * from './text.js';

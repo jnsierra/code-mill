@@ -13,6 +13,7 @@ import {
   slackRequestText,
   type FlowRunStep,
   type QuestionOption,
+  trimTrailingSlashes,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq } from 'drizzle-orm';
@@ -82,12 +83,12 @@ export type SlackOutcome =
  * panel los sigue abriendo (busca en los proyectos de la persona), pero aquí ya no se arman.
  */
 export function runUrl(panelUrl: string, projectId: string, runId: string): string {
-  return `${panelUrl.replace(/\/+$/, '')}${projectPanelPath(projectId)}/ejecuciones/${runId}`;
+  return `${trimTrailingSlashes(panelUrl)}${projectPanelPath(projectId)}/ejecuciones/${runId}`;
 }
 
 /** Dirección de una corrida de un flujo en el panel, dentro de su proyecto. */
 export function flowRunUrl(panelUrl: string, projectId: string, flowRunId: string): string {
-  return `${panelUrl.replace(/\/+$/, '')}${projectPanelPath(projectId)}/ejecuciones/flujos/${flowRunId}`;
+  return `${trimTrailingSlashes(panelUrl)}${projectPanelPath(projectId)}/ejecuciones/flujos/${flowRunId}`;
 }
 
 async function isAllowedUser(db: Db, projectId: string, slackUserId: string): Promise<boolean> {

@@ -11,6 +11,7 @@ import {
   exampleFlowFeedbackReport,
   exampleFlowOutput,
   flowOutputSchema,
+  compareText,
 } from '@code-mill/core';
 import type { FakeExecScript } from '@code-mill/sandbox';
 
@@ -48,7 +49,7 @@ async function filesUnder(dir: string): Promise<string[]> {
   return entries
     .filter((entry) => entry.isFile())
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)))
-    .sort();
+    .sort(compareText);
 }
 
 /**

@@ -244,6 +244,8 @@ export interface SbxDriverOptions {
 }
 
 const SHORT_TIMEOUT_MS = 120_000;
+/** Host que ningún proyecto puede permitir: sirve para preguntar por la política base. */
+const NETWORK_PROBE_HOST = 'code-mill-policy-probe.invalid';
 /** Tras eliminar un sandbox, lo que se espera a que su `sbx exec` del host termine solo. */
 const EXEC_GRACE_MS = 10_000;
 
@@ -567,6 +569,38 @@ export class SbxDriver implements SandboxDriver {
       },
     );
     return { custom, services };
+  }
+
+  /**
+   * Comprueba que la política de red base del host sea denegar todo (`sbx policy init deny-all`).
+   * `create` solo suma permisos encima de ella: con una base abierta, un motor con permisos
+   * omitidos tendría salida libre a internet. Pregunta por un host que nadie permite (`.invalid`
+   * está reservado) y falla si `sbx` lo deja pasar o si no se puede saber.
+   */
+  async assertNetworkDeniedByDefault(): Promise<void> {
+    const result = await this.run(
+      this.binary,
+      ['--no-input', 'policy', 'check', 'network', '--json', NETWORK_PROBE_HOST],
+      { timeoutMs: SHORT_TIMEOUT_MS },
+    );
+    let allowed: unknown;
+    try {
+      allowed = (JSON.parse(result.stdout) as { allowed?: unknown }).allowed;
+    } catch {
+      allowed = undefined;
+    }
+    if (result.exitCode !== 0 || typeof allowed !== 'boolean') {
+      throw new Error(
+        'no se pudo comprobar la política de red de sbx (`sbx policy check network`): ' +
+          'actualiza sbx y revisa que su servicio esté en marcha',
+      );
+    }
+    if (allowed) {
+      throw new Error(
+        'la política de red base de sbx no es denegar todo: los sandboxes tendrían salida libre. ' +
+          'Corre `sbx policy init deny-all` en este host',
+      );
+    }
   }
 
   private async sbx(

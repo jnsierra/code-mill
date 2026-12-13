@@ -1,4 +1,4 @@
-import { MCP_TOOL_NAME_PATTERN, type McpCheckResponse } from '@code-mill/core';
+import { MCP_TOOL_NAME_PATTERN, type McpCheckResponse, compareText } from '@code-mill/core';
 
 /*
  * Prueba de conexión de un servidor MCP remoto (HTTP transmisible): `initialize`, `tools/list` y,
@@ -186,7 +186,7 @@ export async function checkAtlassianMcp(input: McpCheckInput): Promise<McpCheckR
         .filter((name): name is string => name !== null && MCP_TOOL_NAME_PATTERN.test(name)),
     ),
   ]
-    .sort()
+    .sort(compareText)
     .slice(0, MAX_TOOLS);
 
   if (tools.includes(READ_PROBE_TOOL)) {

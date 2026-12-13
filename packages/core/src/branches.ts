@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from './text.js';
 import { z } from 'zod';
 
 /*
@@ -92,7 +93,7 @@ export const forbiddenCommitPrefixesSchema = z
 export function isProtectedPath(file: string, protectedPaths: readonly string[]): boolean {
   const target = file.toLowerCase();
   return protectedPaths.some((path) => {
-    const base = path.replace(/\/+$/, '').toLowerCase();
+    const base = trimTrailingSlashes(path).toLowerCase();
     return base !== '' && (target === base || target.startsWith(`${base}/`));
   });
 }

@@ -9,3 +9,6 @@ docs
 *.md
 docker-compose*.yml
 Dockerfile
+# Datos locales: respaldos de la base, artefactos y repos clonados por el runner.
+data
+**/data

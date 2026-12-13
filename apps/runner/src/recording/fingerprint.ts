@@ -1,3 +1,4 @@
+import { compareText } from '@code-mill/core';
 import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, readlink, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -44,7 +45,7 @@ async function nativeEntries(
     } else if (info.isSymbolicLink()) {
       entries.set(relative, `enlace ${relative} ${await readlink(absolute)}`);
     } else if (info.isDirectory()) {
-      const names = (await readdir(absolute)).sort();
+      const names = (await readdir(absolute)).sort(compareText);
       for (const name of names) await walk(`${relative}/${name}`);
     } else if (info.isFile()) {
       const hash = createHash('sha256')
@@ -53,7 +54,7 @@ async function nativeEntries(
       entries.set(relative, `archivo ${relative} ${hash}`);
     }
   };
-  for (const path of [...new Set(paths)].sort()) await walk(path);
+  for (const path of [...new Set(paths)].sort(compareText)) await walk(path);
   return entries;
 }
 
@@ -73,7 +74,7 @@ export async function nativeChanges(
   const changed = new Set<string>();
   for (const [path, entry] of base) if (branch.get(path) !== entry) changed.add(path);
   for (const path of branch.keys()) if (!base.has(path)) changed.add(path);
-  return [...changed].sort();
+  return [...changed].sort(compareText);
 }
 
 const storeSchema = z.record(z.string(), z.string());

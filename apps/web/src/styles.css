@@ -35,6 +35,12 @@ textarea.mono {
   font-size: var(--fs-mono);
 }
 
+/* Texto normal dentro de un bloque `.mono` (la descripción junto a un nombre). */
+.ui-text {
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+}
+
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;

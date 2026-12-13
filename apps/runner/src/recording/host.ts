@@ -244,10 +244,9 @@ export class HostRecordingHost implements RecordingHost {
     // corte (los procesos más nuevos, los de la grabación) no se encontraría ni se mataría.
     const found: number[] = [];
     const out = lines((line) => {
-      const match = /^\s*(\d+)\s+(.*)$/.exec(line);
-      if (match === null || !(match[2] ?? '').includes(needle)) return;
-      const pid = Number(match[1]);
-      if (pid !== process.pid && pid > 1) found.push(pid);
+      const entry = parsePsLine(line);
+      if (!entry?.command.includes(needle)) return;
+      if (entry.pid !== process.pid && entry.pid > 1) found.push(entry.pid);
     }, 'stdout');
     const result = await this.spawn('ps', ['-A', '-ww', '-o', 'pid=,command='], {
       timeoutMs: 10_000,
@@ -285,4 +284,17 @@ async function spawnProcessIn(
     if ((error as NodeJS.ErrnoException).code === 'EACCES') return 126;
     throw error;
   }
+}
+
+/**
+ * Una línea de `ps -o pid=,command=`: el pid (con espacios delante, porque `ps` lo alinea), espacio
+ * y la línea de comandos. `null` si la línea no tiene esa forma.
+ */
+export function parsePsLine(line: string): { pid: number; command: string } | null {
+  const text = line.trimStart();
+  const space = text.search(/\s/);
+  if (space <= 0) return null;
+  const digits = text.slice(0, space);
+  if (!/^\d+$/.test(digits)) return null;
+  return { pid: Number(digits), command: text.slice(space).trimStart() };
 }

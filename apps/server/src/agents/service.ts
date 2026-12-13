@@ -10,6 +10,7 @@ import {
   type AgentVersionInput,
   type ExternalApi,
   type McpServer,
+  compareText,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
@@ -193,7 +194,7 @@ function fingerprint(
     data.rolePrompt,
     data.maxDurationSeconds,
     data.maxTurns,
-    [...data.disallowedTools].sort(),
+    [...data.disallowedTools].sort(compareText),
     // Postgres reordena las claves de un `jsonb`: se vuelven a pasar por el esquema, que fija el
     // orden de las claves y de las listas, para que lo guardado y lo recibido se comparen igual.
     mcpServersSchema.parse(data.mcpServers),

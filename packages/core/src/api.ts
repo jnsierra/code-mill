@@ -1,3 +1,4 @@
+import { compareText } from './text.js';
 import { z } from 'zod';
 import {
   auditLogEntrySchema,
@@ -536,7 +537,7 @@ export const CLAUDE_HOST_ACCOUNT_TOOLS = [
 export const disallowedToolsSchema = z
   .array(engineToolNameSchema)
   .max(50)
-  .transform((tools) => [...new Set(tools)].sort());
+  .transform((tools) => [...new Set(tools)].sort(compareText));
 
 const agentName = z
   .string()

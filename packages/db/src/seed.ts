@@ -1,6 +1,11 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative, sep } from 'node:path';
-import { DEFAULT_PROJECT_REPO_NAME, DEFAULT_SETTINGS, engineSchema } from '@code-mill/core';
+import {
+  DEFAULT_PROJECT_REPO_NAME,
+  DEFAULT_SETTINGS,
+  engineSchema,
+  compareText,
+} from '@code-mill/core';
 import { and, count, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from './client.js';
@@ -323,7 +328,7 @@ async function listEntries(dir: string, kind: 'file' | 'directory'): Promise<str
       .filter((entry) => !entry.name.startsWith('.'))
       .filter((entry) => (kind === 'file' ? entry.isFile() : entry.isDirectory()))
       .map((entry) => entry.name)
-      .sort();
+      .sort(compareText);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
     throw error;
@@ -336,5 +341,5 @@ async function listFilesRecursive(dir: string): Promise<string[]> {
   return entries
     .filter((entry) => entry.isFile() && !entry.name.startsWith('.'))
     .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep).join('/'))
-    .sort();
+    .sort(compareText);
 }

@@ -7,6 +7,7 @@ import {
   type CloneItem,
   type CloneProjectResponse,
   type User,
+  compareText,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
 import { asc, eq, inArray } from 'drizzle-orm';
@@ -441,7 +442,7 @@ export async function cloneIntoProject(
             step.type === 'agent' || step.type === 'review' ? [step.config.agent] : [],
           ),
         ),
-      ].sort();
+      ].sort(compareText);
       const known =
         cited.length === 0
           ? []

@@ -8,6 +8,8 @@ import {
   type SaveSkillRequest,
   type SkillDetailResponse,
   type SkillVersionContent,
+  compareText,
+  trimSlashes,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type ChangeEvent } from 'react';
@@ -171,7 +173,7 @@ function SkillEditor(props: {
   async function addFiles(event: ChangeEvent<HTMLInputElement>) {
     const picked = [...(event.target.files ?? [])];
     event.target.value = '';
-    const prefix = folder.trim().replace(/^\/+|\/+$/g, '');
+    const prefix = trimSlashes(folder.trim());
     const added: DraftFile[] = [];
     for (const file of picked) {
       const path = prefix === '' ? file.name : `${prefix}/${file.name}`;
@@ -611,7 +613,9 @@ function VersionDiff({
   if (before.version === after.version) {
     return <p className="muted">Elige dos versiones distintas.</p>;
   }
-  const paths = [...new Set([...before.files, ...after.files].map((file) => file.path))].sort();
+  const paths = [...new Set([...before.files, ...after.files].map((file) => file.path))].sort(
+    compareText,
+  );
   const fileChanges = paths.flatMap((path) => {
     const old = before.files.find((file) => file.path === path);
     const next = after.files.find((file) => file.path === path);

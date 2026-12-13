@@ -27,6 +27,7 @@ import {
   recordingTestNameProblem,
   type EvidenceManifest,
   type EvidenceOrigin,
+  compareText,
 } from '@code-mill/core';
 
 /*
@@ -119,7 +120,7 @@ export async function storeEvidence(input: StoreEvidenceInput): Promise<string> 
   const tmp = await mkdtemp(join(tmpRoot, 'evidencia-'));
   try {
     await copyFile(input.video, join(tmp, EVIDENCE_VIDEO_FILE));
-    const shots = input.screenshots.map((shot) => shot.name).sort();
+    const shots = input.screenshots.map((shot) => shot.name).sort(compareText);
     for (const shot of input.screenshots) {
       // Dos pantallazos con el mismo nombre no se pisan: el segundo es un error.
       await copyFile(shot.path, join(tmp, shot.name), constants.COPYFILE_EXCL);
@@ -273,7 +274,7 @@ export async function addManualEvidence(input: ManualEvidenceInput): Promise<str
     }
     const names = (await readdir(dir))
       .filter((name) => extname(name).toLowerCase() === '.png')
-      .sort();
+      .sort(compareText);
     for (const name of names) {
       if (isLoginVideo(name, excluded)) {
         throw new Error(`--pantallazos: ${name} es del ingreso y nunca se guarda`);

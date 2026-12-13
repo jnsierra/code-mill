@@ -1,3 +1,4 @@
+import { compareText } from './text.js';
 import { z } from 'zod';
 import { FLOW_LIMITS, FLOW_STEP_KEY_PATTERN, formatFileSize } from './flows.js';
 import { SANDBOX_MCP_CONFIG_DIR } from './mcp.js';
@@ -589,7 +590,7 @@ export function summarizeStepEvents(
         .filter((use) => use.payload.name === 'Skill')
         .map((use) => asText(inputOf(use).skill) || '?'),
     ),
-  ].sort();
+  ].sort(compareText);
   const network = events
     .filter(
       (event) =>

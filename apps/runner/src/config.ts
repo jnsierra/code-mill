@@ -1,3 +1,4 @@
+import { trimTrailingSlashes } from '@code-mill/core';
 import { isAbsolute, resolve } from 'node:path';
 import { z } from 'zod';
 
@@ -112,7 +113,7 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env): RunnerCo
     throw new Error(`Configuración inválida: ${problems}`);
   }
   return {
-    baseUrl: parsed.data.CODE_MILL_URL.replace(/\/+$/, ''),
+    baseUrl: trimTrailingSlashes(parsed.data.CODE_MILL_URL),
     token: parsed.data.RUNNER_TOKEN,
     driver: parsed.data.RUNNER_DRIVER,
     sandbox: { memory: parsed.data.RUNNER_SANDBOX_MEMORY, cpus: parsed.data.RUNNER_SANDBOX_CPUS },
