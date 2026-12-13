@@ -293,6 +293,14 @@ describe('SbxDriver: política de red base', () => {
     expect(calls).toEqual([[...check, 'code-mill-policy-probe.invalid']]);
   });
 
+  it('pasa aunque sbx salga con código 1 al denegar (sbx 0.55)', async () => {
+    const { driver } = recorder(() => ({
+      exitCode: 1,
+      stdout: JSON.stringify({ allowed: false }),
+    }));
+    await driver.assertNetworkDeniedByDefault();
+  });
+
   it('falla si la base deja salir: los sandboxes tendrían salida libre', async () => {
     const { driver } = recorder(() => ({ stdout: JSON.stringify({ allowed: true }) }));
     await expect(driver.assertNetworkDeniedByDefault()).rejects.toThrow(/sbx policy init deny-all/);

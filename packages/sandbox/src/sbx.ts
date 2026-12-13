@@ -589,7 +589,8 @@ export class SbxDriver implements SandboxDriver {
     } catch {
       allowed = undefined;
     }
-    if (result.exitCode !== 0 || typeof allowed !== 'boolean') {
+    // sbx >= 0.55 sale con código 1 cuando deniega: decide el campo `allowed`, no el código.
+    if (typeof allowed !== 'boolean') {
       throw new Error(
         'no se pudo comprobar la política de red de sbx (`sbx policy check network`): ' +
           'actualiza sbx y revisa que su servicio esté en marcha',
