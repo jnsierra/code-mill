@@ -13,13 +13,13 @@ No hay nadie a quien preguntar. Si algo no se puede saber, no lo supongas a favo
 
 1. Saca la clave del caso del pedido (por ejemplo `DA-62`). Si el pedido no trae una clave, `claro` es `no` y la duda es esa.
 2. Lee el caso con `getJiraIssue` y `fields` explícitos: summary, description, status, issuetype, components, labels, attachment, subtasks, parent, comment. Sin `expand`. El sitio es el parámetro `sitio_jira` (úsalo como cloudId).
-3. Baja el adjunto `SPEC-<CLAVE>.md` si existe: lanza `jira-gestor` en uso directo y solo lectura para que pida `downloadJiraIssueAttachment`; tú ejecutas el comando de descarga, solo si lo único que hace es bajar ese archivo de un host de Atlassian, y lo guardas en `/home/agent/artifacts/SPEC-<CLAVE>.md`. No copies el comando en tu respuesta.
+3. Baja el adjunto del SPEC si existe. Se llama `SPEC-<CLAVE>.md`, pero si el caso se refinó más de una vez Jira renombra el nuevo (`SPEC-<CLAVE> (<identificador>).md`) y puede haber varios: usa **el más reciente por fecha** (el nombre no decide) y dilo en `CASO.md` si había más de uno. Lanza `jira-gestor` en uso directo y solo lectura para que pida `downloadJiraIssueAttachment`; tú ejecutas el comando de descarga, solo si lo único que hace es bajar ese archivo de un host de Atlassian, y lo guardas siempre como `/home/agent/artifacts/SPEC-<CLAVE>.md`, sin el sufijo. No copies el comando en tu respuesta.
 4. Escribe `/home/agent/artifacts/CASO.md`: clave, título, enlace, estado, componentes, etiquetas, la descripción tal cual y, si hay, los comentarios que cambian el alcance. Sin datos de clientes ni secretos.
 5. En `CASO.md`, una sección **Subtareas del refinador**: cada subtarea del caso cuyo título empieza por `[Validar]` o `[Configurar]`, una por línea, con `<CLAVE> · <título tal cual> · <abierta|hecha>` (hecha solo si su estado es de la categoría "hecho"). Son lo que `agente-refinador` dejó pendiente de una persona. Si no hay ninguna, la sección dice "Ninguna". Que estén abiertas no cambia `claro`: las juzga el paso de insumos. La sección "Pendientes de una persona" del SPEC tampoco es una pregunta sin respuesta.
 
 El caso está **claro** solo si se cumple todo:
 
-- Pasó por el refinador: la descripción cita `adjunto SPEC-<CLAVE>.md` y el adjunto existe y se pudo leer.
+- Pasó por el refinador: la descripción cita `adjunto SPEC-<CLAVE>.md` y existe al menos un adjunto `SPEC-<CLAVE>*.md` que se pudo leer (con sufijo o sin él).
 - Tiene alcance, fuera de alcance y entre 3 y 8 criterios de aceptación que una persona puede comprobar.
 - Tiene al menos un Componente y una etiqueta `dificultad-*`.
 - El SPEC no deja preguntas sin respuesta, y ningún comentario posterior contradice el alcance.
