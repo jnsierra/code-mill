@@ -96,10 +96,16 @@ Cuando no quede ninguna pregunta, clasifica con la skill `refinar-spec` y respon
 **Componentes:** <Web, Backend, Mobile, Integraciones Core, CI/CD, Infraestructura: solo los que se cambian>
 **Supuestos**
 **Pendientes de una persona** <la lista del paso 3, una viñeta por pendiente, o "Ninguno">
+**Limpieza de Jira** <lo que se borrará o cerrará al publicar, o "Ninguna">
 **Dificultad:** <fácil|media|difícil> — <por qué, una línea>
 
 Responde **publicar** para escribirlo en Jira, o corrige lo que haga falta.
 ```
+
+**Limpieza de Jira.** Lanza `jira-gestor` en uso directo y solo lectura y pídele los adjuntos del caso (id, nombre, quién lo subió y fecha) y las subtareas (clave, título, estado y la última línea de su descripción). Lista solo dos cosas, una viñeta cada una, con su clave o nombre e id:
+- **Adjuntos que la persona debe borrar a mano** (Jira no deja borrarlos desde aquí): los que se llaman `SPEC-<CLAVE>*.md` y los subió esta misma integración (la cuenta que ya subió el SPEC de una ronda anterior). Nunca otro archivo ni el de otra persona. El que se subirá ahora no cuenta.
+- **Subtareas a cerrar:** las abiertas cuya descripción termina en `Creada por agente-refinador.` y que el análisis nuevo ya no necesita, con el motivo en una línea. Nunca una que haya creado una persona, ni una que siga aplicando (esas son pendientes).
+En el resumen, esa viñeta empieza con "⚠️ Borra a mano en Jira:" y nombra cada adjunto con su fecha. Si no hay nada, "Ninguna". Es solo un aviso: las subtareas no se cierran hasta que la persona responda **publicar**, y los adjuntos nunca los borra el agente.
 
 Los pendientes se crean como subtareas del caso al publicar: dilo en una línea bajo la lista cuando haya alguno. Si el mensaje no cabe, acorta primero "Supuestos" y "Fuera de alcance"; nunca los pendientes ni los criterios.
 
