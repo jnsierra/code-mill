@@ -5,6 +5,8 @@ import {
   buildFlowCommandsText,
   buildThreadInstruction,
   isSlackCancelText,
+  QUICK_REPLY_PATTERN,
+  escapeSlackText,
   isSlackStatusText,
   isTerminalFlowRunStatus,
   buildAgentOfAnotherProjectText,
@@ -21,6 +23,7 @@ import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { buildProgressSnapshot } from './progress.js';
+import { STALL_VALUES, parseQuickBlockId } from './quick.js';
 import { answerFlowQuestion, createFlowRun, requestFlowCancel } from '../flows/service.js';
 import { HttpError } from '../http-error.js';
 import { createRun, requestCancel } from '../runs/service.js';
@@ -173,6 +176,100 @@ async function answererName(context: SlackHandlerContext, userId: string): Promi
 }
 
 /**
+ * Atiende un botón de respuesta rápida (se publica como mensaje de quien pulsa y sigue el camino
+ * de cualquier mensaje) o de un aviso de atasco (seguir esperando o cancelar el flujo). Se
+ * comprueba que la ejecución o el flujo sean de este agente y de este canal, que el canal siga
+ * siendo del proyecto y que quien pulsa esté permitido.
+ */
+async function handleQuickAction(
+  context: SlackHandlerContext,
+  action: SlackAction,
+  quick: { kind: 'say' | 'stall'; id: string },
+): Promise<SlackOutcome> {
+  const { db, agentId } = context;
+  const [target] =
+    quick.kind === 'say'
+      ? await db
+          .select({
+            agentId: runs.agentId,
+            projectId: runs.projectId,
+            channel: runs.slackChannelId,
+            threadTs: runs.slackThreadTs,
+          })
+          .from(runs)
+          .where(eq(runs.id, quick.id))
+      : await db
+          .select({
+            agentId: flowRuns.agentId,
+            projectId: flowRuns.projectId,
+            channel: flowRuns.slackChannelId,
+            threadTs: flowRuns.slackThreadTs,
+          })
+          .from(flowRuns)
+          .where(eq(flowRuns.id, quick.id));
+  if (
+    target?.agentId !== agentId ||
+    target.channel !== action.channel ||
+    target.threadTs === null
+  ) {
+    return { result: 'ignored', reason: 'unknown_quick_action' };
+  }
+  if ((await channelProjectId(db, action.channel)) !== target.projectId) {
+    return { result: 'ignored', reason: 'channel_of_another_project' };
+  }
+  if (!(await isAllowedUser(db, target.projectId, action.userId))) {
+    context.log.info(
+      { slackUser: action.userId, channel: action.channel },
+      'slack: usuario no permitido pulsó un botón, se ignora',
+    );
+    return { result: 'ignored', reason: 'user_not_allowed' };
+  }
+  const threadTs = target.threadTs;
+  const close = async (line: string): Promise<void> => {
+    await context.api
+      .updateMessage({
+        channel: action.channel,
+        ts: action.messageTs,
+        text: line,
+        blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: line }] }],
+      })
+      .catch(() => undefined);
+  };
+
+  if (quick.kind === 'stall') {
+    if (action.value === STALL_VALUES.cancel) {
+      try {
+        await requestFlowCancel(db, quick.id, null, new Date(), action.userId);
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error; // ya había terminado
+      }
+      await close(`🛑 Cancelado por <@${action.userId}>`);
+      return { result: 'flow_cancel_requested', flowRunId: quick.id };
+    }
+    if (action.value !== STALL_VALUES.wait) return { result: 'ignored', reason: 'unknown_value' };
+    await close(`⏳ Sigo esperando · lo decidió <@${action.userId}>`);
+    return { result: 'flow_busy', flowRunId: quick.id };
+  }
+
+  if (!QUICK_REPLY_PATTERN.test(action.value)) {
+    return { result: 'ignored', reason: 'unknown_value' };
+  }
+  await close(`✅ *${escapeSlackText(action.value)}* · lo pidió <@${action.userId}>`);
+  // Un mensaje de quien pulsa, en el hilo de la ejecución; el id lo hace único por botón.
+  return handleSlackEvent(context, {
+    eventId: `quick-${action.messageTs}-${action.userId}-${action.value}`,
+    event: {
+      type: 'message',
+      user: action.userId,
+      text: action.value,
+      channel: action.channel,
+      ts: `${String(Math.floor(Date.now() / 1000))}.${String(Date.now() % 1000).padStart(6, '0')}`,
+      thread_ts: threadTs,
+    },
+  });
+}
+
+/**
  * Atiende la pulsación de un botón de una pregunta. Nada de lo que trae se da por bueno: el
  * bloque solo dice qué paso buscar, y el valor solo se compara con las opciones guardadas. Vale
  * si quien pulsa está permitido en el proyecto y la pregunta sigue abierta; de dos pulsaciones
@@ -183,6 +280,8 @@ export async function handleSlackAction(
   action: SlackAction,
 ): Promise<SlackOutcome> {
   const { db, agentId } = context;
+  const quick = parseQuickBlockId(action.blockId);
+  if (quick !== null) return handleQuickAction(context, action, quick);
   const stepId = questionStepIdOf(action.blockId);
   if (stepId === null) return { result: 'ignored', reason: 'not_a_question' };
   const [found] = await db

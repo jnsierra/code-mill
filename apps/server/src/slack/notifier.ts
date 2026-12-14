@@ -1,15 +1,18 @@
 import {
+  SLACK_STALL_SECONDS,
   SLACK_STATUS_PREFIX,
+  parseQuickReplies,
   TERMINAL_FLOW_RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
   escapeSlackText,
+  formatSlackDuration,
   fileDeliverySchema,
   questionStepInputSchema,
   type FlowRun,
   type Run,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { access } from 'node:fs/promises';
 import { finishFileDelivery, stepFailure } from '../flows/service.js';
 import type { ArtifactStore } from '../runs/artifacts.js';
@@ -18,13 +21,14 @@ import { SlackRejectedError, type SlackApi } from './api.js';
 import type { FilesInThread } from './upload-wait.js';
 import { flowRunUrl, runUrl } from './handler.js';
 import { buildProgressSnapshot } from './progress.js';
+import { quickReplyBlocks, stallBlocks } from './quick.js';
 import {
   openQuestionBlocks,
   reflectClosedQuestion,
   updateClosedQuestionMessage,
 } from './questions.js';
 
-const { flowRunSteps, flowRuns, runArtifacts, runEvents, runs } = schema;
+const { flowRunEvents, flowRunSteps, flowRuns, runArtifacts, runEvents, runs } = schema;
 
 /** Pasado este tiempo desde que terminó, ya no se intenta publicar el final. */
 const REPORT_WINDOW_MS = 60 * 60 * 1000;
@@ -62,7 +66,7 @@ const STATUS_TEXT: Partial<Record<Run['status'], string>> = {
 async function finalMessage(
   context: NotifierContext,
   run: Run,
-): Promise<{ text: string; markdown: string }> {
+): Promise<{ text: string; markdown: string; replies: string[] }> {
   const url = runUrl(context.panelUrl, run.projectId, run.id);
   const facts = [
     STATUS_TEXT[run.status] ?? run.status,
@@ -72,6 +76,7 @@ async function finalMessage(
   const footer = `${SLACK_STATUS_PREFIX} ${facts.join(' · ')}`;
 
   let body: string;
+  let replies: string[] = [];
   if (run.status === 'succeeded') {
     // Un motor puede dar más de una respuesta (por ejemplo, al esperar una tarea en segundo
     // plano): la que vale es la última.
@@ -83,6 +88,8 @@ async function finalMessage(
       .limit(1);
     const answer = (result?.payload as { text?: unknown } | undefined)?.text;
     body = typeof answer === 'string' && answer.trim() !== '' ? answer.trim() : '(sin respuesta)';
+    // La línea «Respuestas rápidas: a | b» no se muestra: se convierte en botones.
+    ({ text: body, replies } = parseQuickReplies(body));
     if (body.length > MAX_ANSWER_CHARS) {
       body = `${body.slice(0, MAX_ANSWER_CHARS)}…\n\n(La respuesta completa está en el panel.)`;
     }
@@ -94,6 +101,7 @@ async function finalMessage(
   return {
     text: `${body}\n\n${footer} · ${url}`,
     markdown: `${body}\n\n${footer} · [ver detalle](${url})`,
+    replies,
   };
 }
 
@@ -101,7 +109,24 @@ async function report(context: NotifierContext, run: Run, api: SlackApi): Promis
   if (run.slackChannelId === null || run.slackThreadTs === null) return;
   const channel = run.slackChannelId;
   const threadTs = run.slackThreadTs;
-  await api.postMessage({ channel, threadTs, ...(await finalMessage(context, run)) });
+  const { replies, ...final } = await finalMessage(context, run);
+  await api.postMessage({ channel, threadTs, ...final });
+  if (replies.length > 0) {
+    // Botones con las respuestas que el agente propone; si Slack falla, basta con escribirlas.
+    await api
+      .postBlocks({
+        channel,
+        threadTs,
+        text: `Respuestas rápidas: ${replies.join(', ')}`,
+        blocks: quickReplyBlocks(run.id, replies),
+      })
+      .catch((error: unknown) => {
+        context.log.warn(
+          { err: error, runId: run.id },
+          'slack: no se pudieron publicar los botones',
+        );
+      });
+  }
 
   const files = await context.db
     .select({ name: runArtifacts.name, storageKey: runArtifacts.storageKey })
@@ -494,6 +519,75 @@ export async function reportFileDeliveries(context: NotifierContext): Promise<nu
 // ---------- Informe de avance ----------
 
 /**
+ * Avisa en el hilo de un flujo cuando un paso lleva mucho en marcha (`SLACK_STALL_SECONDS`, y de
+ * nuevo por cada múltiplo): el avance y dos botones, seguir esperando o cancelar. Cada aviso
+ * queda como evento `stall_alert` del flujo, que es lo que evita repetirlo. Devuelve cuántos
+ * publicó.
+ */
+export async function reportStalledSteps(context: NotifierContext): Promise<number> {
+  const now = new Date();
+  const flows = await context.db
+    .select()
+    .from(flowRuns)
+    .where(and(isNotNull(flowRuns.slackThreadTs), eq(flowRuns.status, 'running')))
+    .limit(20);
+  let reported = 0;
+  for (const flowRun of flows) {
+    if (flowRun.slackChannelId === null || flowRun.slackThreadTs === null) continue;
+    const steps = await context.db
+      .select()
+      .from(flowRunSteps)
+      .where(
+        and(
+          eq(flowRunSteps.flowRunId, flowRun.id),
+          eq(flowRunSteps.status, 'running'),
+          isNotNull(flowRunSteps.runId),
+        ),
+      );
+    for (const step of steps) {
+      const elapsed = (now.getTime() - step.createdAt.getTime()) / 1000;
+      if (elapsed < SLACK_STALL_SECONDS) continue;
+      const earlier = await context.db
+        .select({ id: flowRunEvents.id })
+        .from(flowRunEvents)
+        .where(
+          and(
+            eq(flowRunEvents.flowRunId, flowRun.id),
+            eq(flowRunEvents.type, 'stall_alert'),
+            sql`${flowRunEvents.payload}->>'stepId' = ${step.id}`,
+          ),
+        );
+      if (elapsed < SLACK_STALL_SECONDS * (earlier.length + 1)) continue;
+      const api = await context.apiFor(flowRun.agentId);
+      if (!api) continue;
+      // Se marca antes de publicar: si dos pasadas coinciden, la segunda ya ve el aviso.
+      const [event] = await context.db
+        .insert(flowRunEvents)
+        .values({ flowRunId: flowRun.id, type: 'stall_alert', payload: { stepId: step.id } })
+        .returning({ id: flowRunEvents.id });
+      try {
+        const snapshot = await buildProgressSnapshot(context.db, flowRun, now);
+        const text = `${snapshot.text}\n\n⏳ Hay un paso que lleva más de ${formatSlackDuration(SLACK_STALL_SECONDS * (earlier.length + 1))} en marcha. ¿Qué hago?`;
+        await api.postBlocks({
+          channel: flowRun.slackChannelId,
+          threadTs: flowRun.slackThreadTs,
+          text,
+          blocks: stallBlocks(flowRun.id, text),
+        });
+        reported += 1;
+      } catch (error) {
+        context.log.warn(
+          { err: error, flowRunId: flowRun.id },
+          'slack: no se pudo publicar el aviso de atasco',
+        );
+        if (event) await context.db.delete(flowRunEvents).where(eq(flowRunEvents.id, event.id));
+      }
+    }
+  }
+  return reported;
+}
+
+/**
  * Deja en el hilo de cada flujo en marcha nacido en Slack un informe de avance cuando ya pasó
  * el intervalo del ajuste `slack_progress_seconds` desde el anterior (o desde que se lanzó): qué
  * paso corre, cuánto lleva, cuántos terminaron, el costo y lo último que hizo el agente. No
@@ -669,5 +763,6 @@ export async function reportToSlack(context: NotifierContext): Promise<void> {
   await reportFileDeliveries(context);
   await reportOpenQuestions(context);
   await reportFlowProgress(context);
+  await reportStalledSteps(context);
   await reportFinishedFlowRuns(context);
 }

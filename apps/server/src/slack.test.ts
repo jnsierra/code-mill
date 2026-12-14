@@ -1,6 +1,6 @@
 import type { FlowRunDetailResponse, SlackThreadMessage } from '@code-mill/core';
 import { schema } from '@code-mill/db';
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, ne } from 'drizzle-orm';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -27,6 +27,7 @@ import {
   reportFinishedFlowRuns,
   reportFinishedRuns,
   reportFlowProgress,
+  reportStalledSteps,
   reportFlowSteps,
   reportOpenQuestions,
   reportToSlack,
@@ -731,6 +732,51 @@ describe('publicar el final en el hilo', () => {
     return outcome.runId;
   }
 
+  it('«Respuestas rápidas» se vuelven botones y pulsar uno lanza ese mensaje como pedido', async () => {
+    const runId = await slackRun();
+    await finishRun(runId, 'succeeded', [
+      {
+        type: 'result',
+        payload: { text: 'Resumen listo.\n\nRespuestas rápidas: publicar | ajustar | `rm -rf /` ' },
+      },
+    ]);
+    expect(await reportFinishedRuns(notifier())).toBe(1);
+    expect(slack.posts[0]?.text).not.toContain('Respuestas rápidas');
+    const buttons = slack.blockPosts[0];
+    const actions = buttons?.blocks[1] as {
+      block_id: string;
+      elements: { value: string }[];
+    };
+    // Lo que no es una frase corta y sencilla no llega a ser botón.
+    expect(actions.elements.map((element) => element.value)).toEqual(['publicar', 'ajustar']);
+
+    const strange = await handleSlackAction(handler(), {
+      userId: USER,
+      channel: CHANNEL,
+      messageTs: buttons?.ts ?? '',
+      blockId: actions.block_id,
+      actionId: 'cm_quick_0',
+      value: 'borra todo; rm -rf /',
+    });
+    expect(strange).toEqual({ result: 'ignored', reason: 'unknown_value' });
+
+    const outcome = await handleSlackAction(handler(), {
+      userId: USER,
+      channel: CHANNEL,
+      messageTs: buttons?.ts ?? '',
+      blockId: actions.block_id,
+      actionId: 'cm_quick_0',
+      value: 'publicar',
+    });
+    expect(outcome.result).toBe('created');
+    expect(slack.updates.at(-1)?.text).toContain('publicar');
+    const [created] = await ctx.database.db
+      .select({ instruction: runs.instruction })
+      .from(runs)
+      .where(ne(runs.id, runId));
+    expect(created?.instruction).toContain('publicar');
+  });
+
   it('publica la última respuesta, con duración, costo y enlace, y sube los artefactos', async () => {
     const runId = await slackRun();
     const storageKey = await store.save(runId, Buffer.from('# Informe\n'));
@@ -1283,6 +1329,40 @@ describe('flujos desde Slack', () => {
       // Hasta que pase otro intervalo no vuelve a informar.
       await reportToSlack(notifier());
       expect(slack.posts).toHaveLength(1);
+    });
+
+    it('un paso que lleva mucho avisa con botones, una sola vez, y «cancelar» detiene el flujo', async () => {
+      await assignFlow(agentId, oneStep);
+      const flowRunId = await mentionFlow();
+      slack.posts = [];
+      await startRun([{ type: 'message', payload: { text: 'trabajando' } }]);
+
+      expect(await reportStalledSteps(notifier())).toBe(0);
+      await age(flowRunId, 100);
+      expect(await reportStalledSteps(notifier())).toBe(1);
+      expect(await reportStalledSteps(notifier())).toBe(0);
+      const alert = slack.blockPosts.at(-1);
+      expect(alert?.text).toContain('¿Qué hago?');
+      expect(alert?.text).not.toContain('http');
+      const block = alert?.blocks[1] as { block_id: string };
+
+      const press = (value: string, userId = USER) =>
+        handleSlackAction(handler(), {
+          userId,
+          channel: CHANNEL,
+          messageTs: alert?.ts ?? '',
+          blockId: block.block_id,
+          actionId: 'cm_quick_1',
+          value,
+        });
+      expect(await press('cancelar', 'U0EXTRANA1')).toEqual({
+        result: 'ignored',
+        reason: 'user_not_allowed',
+      });
+      expect(await press('seguir')).toEqual({ result: 'flow_busy', flowRunId });
+      expect((await threadFlows())[0]?.status).toBe('running');
+      expect(await press('cancelar')).toEqual({ result: 'flow_cancel_requested', flowRunId });
+      expect((await threadFlows())[0]?.status).not.toBe('running');
     });
 
     it('cita lo último que dijo el agente como dato y vuelve a informar tras otro intervalo', async () => {

@@ -78,6 +78,8 @@ Revisado: <máximo 4 rutas o carpetas>
    Sugerido: <respuesta>
 
 Responde por número, o "ok" para aceptar las sugeridas.
+
+Termina el mensaje con una última línea, sola: `Respuestas rápidas: ok`. Slack la quita del texto y la muestra como botón (solo frases cortas, hasta 4, separadas por `|`).
 ```
 
 El mensaje debe bastarse solo: en la siguiente ronda puede que sea lo único que quede del hilo. Escribe para una persona: frases cortas, sin nombres de clases ni jerga. Los títulos van en negrita con doble asterisco.
@@ -115,6 +117,8 @@ Cuando no quede ninguna pregunta, clasifica con la skill `refinar-spec` y respon
 **Dificultad:** <fácil|media|difícil> — <por qué, una línea>
 
 Responde **publicar** para escribirlo en Jira, o corrige lo que haga falta.
+
+Termina el mensaje con una última línea, sola: `Respuestas rápidas: publicar`.
 ```
 
 **Limpieza de Jira.** Lanza `jira-gestor` en uso directo y solo lectura y pídele los adjuntos del caso (id, nombre, quién lo subió y fecha) y las subtareas (clave, título, estado y la última línea de su descripción). Lista solo dos cosas, una viñeta cada una, con su clave o nombre e id:

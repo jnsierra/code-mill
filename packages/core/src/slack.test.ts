@@ -5,6 +5,7 @@ import {
   buildFlowProgressText,
   estimateFlowPercent,
   isSlackStatusText,
+  parseQuickReplies,
   buildSlackManifest,
   buildThreadInstruction,
   isSlackCancelText,
@@ -213,5 +214,16 @@ describe('buildAgentOfAnotherProjectText', () => {
     const text = buildAgentOfAnotherProjectText();
     expect(text).toContain('Este canal es de un proyecto distinto del mío');
     expect(text).not.toMatch(/[<>@]/);
+  });
+});
+
+describe('parseQuickReplies', () => {
+  it('saca la línea del texto y deja solo frases cortas y sencillas', () => {
+    expect(
+      parseQuickReplies('Listo.\n\nRespuestas rápidas: publicar | Ok | `x; rm -rf /` | publicar'),
+    ).toEqual({ text: 'Listo.', replies: ['publicar', 'Ok'] });
+  });
+  it('sin la línea no toca el texto', () => {
+    expect(parseQuickReplies('hola')).toEqual({ text: 'hola', replies: [] });
   });
 });

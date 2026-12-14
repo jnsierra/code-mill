@@ -377,3 +377,36 @@ export function buildAgentOfAnotherProjectText(): string {
     'Menciona a un agente del proyecto de este canal, o pide a un administrador que revise a qué proyecto está asociado.'
   );
 }
+
+// ---------- Botones de respuesta rápida y aviso de atasco ----------
+
+/** Un paso que lleva tanto como esto en marcha avisa en el hilo (y otra vez por cada múltiplo). */
+export const SLACK_STALL_SECONDS = 90 * 60;
+
+/** Lo máximo de botones de respuesta rápida en un mensaje. */
+export const QUICK_REPLIES_MAX = 4;
+
+/** Una respuesta rápida es una frase corta y sencilla: se publica como mensaje de quien pulsa. */
+export const QUICK_REPLY_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N} -]{0,29}$/u;
+
+const QUICK_REPLIES_LINE = /^[ \t]*Respuestas r[aá]pidas:[ \t]*(.+?)[ \t]*$/imu;
+
+/**
+ * Si el último mensaje de un agente trae la línea `Respuestas rápidas: publicar | ajustar`, la
+ * separa del texto y devuelve las respuestas válidas (hasta `QUICK_REPLIES_MAX`, sin repetir).
+ * Lo que no sea una frase corta se descarta: nunca se convierte en botón texto arbitrario.
+ */
+export function parseQuickReplies(text: string): { text: string; replies: string[] } {
+  const match = QUICK_REPLIES_LINE.exec(text);
+  if (!match) return { text, replies: [] };
+  const replies: string[] = [];
+  for (const raw of (match[1] ?? '').split('|')) {
+    const reply = raw.trim().replace(/[`*_.]+/g, '');
+    if (QUICK_REPLY_PATTERN.test(reply) && !replies.includes(reply)) replies.push(reply);
+  }
+  const rest = text
+    .replace(match[0], '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trimEnd();
+  return { text: rest, replies: replies.slice(0, QUICK_REPLIES_MAX) };
+}

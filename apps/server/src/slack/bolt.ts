@@ -3,6 +3,11 @@ import { ErrorCode, WebClient, type KnownBlock } from '@slack/web-api';
 import { createReadStream } from 'node:fs';
 import { SlackRejectedError, type SlackApi } from './api.js';
 import { QUESTION_ACTION_PATTERN } from './questions.js';
+import { QUICK_ACTION_PATTERN } from './quick.js';
+
+const BUTTON_ACTION_PATTERN = new RegExp(
+  `${QUESTION_ACTION_PATTERN.source}|${QUICK_ACTION_PATTERN.source}`,
+);
 import type { SlackConnect } from './manager.js';
 import { uploadedFileIds, waitForFilesInThread } from './upload-wait.js';
 
@@ -159,8 +164,8 @@ export function boltConnect(log: Log): SlackConnect {
       options.onEvent({ eventId: body.event_id, event });
       await Promise.resolve();
     });
-    // Los botones de una pregunta. Se confirma la recepción a Slack y se pasa como dato.
-    app.action(QUESTION_ACTION_PATTERN, async ({ ack, body, action }) => {
+    // Los botones de una pregunta, de una respuesta rápida o de un aviso de atasco. Se confirma la recepción a Slack y se pasa como dato.
+    app.action(BUTTON_ACTION_PATTERN, async ({ ack, body, action }) => {
       await ack();
       if (body.type !== 'block_actions' || !('block_id' in action)) return;
       if (action.type !== 'button') return;
