@@ -1022,14 +1022,18 @@ describe('flujos desde Slack', () => {
     expect(slack.posts[0]?.text).not.toContain('http');
   });
 
-  it('con un flujo en curso: la mención recibe aviso y la respuesta sin mención se ignora', async () => {
+  it('con un flujo en curso, lo que no es una frase conocida recibe la lista y aclara que no hay LLM', async () => {
     await assignFlow(agentId, oneStep);
     const flowRunId = await mentionFlow();
     slack.posts = [];
 
     const plain = await handleSlackEvent(handler(), envelope(reply));
     expect(plain).toEqual({ result: 'flow_busy', flowRunId });
-    expect(slack.posts).toEqual([]);
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.posts[0]?.text).toContain('ningún LLM');
+    expect(slack.posts[0]?.text).toContain('`cómo va`'.replace('ó', 'o'));
+    expect(slack.posts[0]?.text).toContain('`cancelar`');
+    slack.posts = [];
 
     const again = await handleSlackEvent(
       handler(),
@@ -1037,8 +1041,7 @@ describe('flujos desde Slack', () => {
     );
     expect(again).toEqual({ result: 'flow_busy', flowRunId });
     expect(slack.posts).toHaveLength(1);
-    expect(slack.posts[0]?.text).toContain('Ya tengo un flujo en curso en este hilo');
-    expect(slack.posts[0]?.text).toContain(`${panel()}/ejecuciones/flujos/${flowRunId}`);
+    expect(slack.posts[0]?.text).toContain('ningún LLM');
     expect(await threadFlows()).toHaveLength(1);
     expect(await ctx.database.db.select().from(runs)).toHaveLength(1);
   });
@@ -2103,6 +2106,8 @@ describe('flujos desde Slack', () => {
         envelope(reply, { type: 'app_mention', text: `<@${BOT}> otra cosa` }, 'Ev0OTRA00002'),
       );
       expect(again).toEqual({ result: 'flow_busy', flowRunId });
+      // La respuesta lista las opciones de la pregunta abierta.
+      expect(slack.posts.at(-1)?.text).toContain('`si`');
       expect((await stepRow()).status).toBe('running');
     });
 

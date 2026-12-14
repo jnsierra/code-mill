@@ -248,7 +248,7 @@ export function estimateFlowPercent(
   return Math.min(99, Math.round((resolved / counted.length) * 100));
 }
 
-const SLACK_STATUS_WORDS = [
+export const SLACK_STATUS_WORDS = [
   'estado',
   'avance',
   'progreso',
@@ -261,6 +261,24 @@ const SLACK_STATUS_WORDS = [
   'en que vas',
   'que tal va',
 ] as const;
+
+/**
+ * Respuesta a un mensaje que no es ninguna orden conocida mientras el flujo corre. Lista lo que
+ * el sistema entiende, porque nadie recuerda las frases, y aclara que no hay un LLM leyendo el
+ * hilo. `options` son las respuestas de las preguntas abiertas en este momento, si las hay.
+ */
+export function buildFlowCommandsText(options: readonly string[]): string {
+  const quote = (words: readonly string[]) => words.map((word) => `\`${word}\``).join(', ');
+  const lines = [
+    'No entendí ese mensaje: con un flujo en curso solo reconozco frases fijas, no lo interpreta ningún LLM.',
+    `• Ver cómo va (avance, porcentaje aproximado e inconvenientes): ${quote(SLACK_STATUS_WORDS.map((w) => w))}`,
+    `• Detenerlo: ${quote(SLACK_CANCEL_WORDS)}`,
+  ];
+  if (options.length > 0) {
+    lines.push(`• Responder lo que te pregunté: pulsa un botón o escribe ${quote(options)}`);
+  }
+  return lines.join('\n');
+}
 
 /**
  * ¿El mensaje pide cómo va el flujo? Se compara el texto entero (sin mención, signos ni

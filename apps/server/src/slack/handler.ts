@@ -2,6 +2,7 @@ import {
   SLACK_ACK_REACTION,
   SLACK_STATUS_PREFIX,
   buildChannelWithoutProjectText,
+  buildFlowCommandsText,
   buildThreadInstruction,
   isSlackCancelText,
   isSlackStatusText,
@@ -508,15 +509,24 @@ export async function handleSlackEvent(
   }
 
   if (activeFlow) {
-    // Con un flujo en curso, un mensaje solo puede cancelarlo o responder una pregunta abierta
-    // (arriba). Cualquier otra respuesta sin mención se ignora: la gente puede estar conversando
-    // en el hilo.
-    if (event.type === 'app_mention') {
-      await reply(
-        `Ya tengo un flujo en curso en este hilo: ${flowRunUrl(context.panelUrl, channel.projectId, activeFlow.id)}\n` +
-          'Espera a que termine o responde `cancelar` para detenerlo.',
+    // Con un flujo en curso solo se entienden frases fijas (cancelar, estado, las opciones de
+    // una pregunta abierta). Lo demás recibe la lista de lo que sí se entiende, para que nadie
+    // tenga que recordarlas.
+    const open = await db
+      .select()
+      .from(flowRunSteps)
+      .where(
+        and(
+          eq(flowRunSteps.flowRunId, activeFlow.id),
+          eq(flowRunSteps.type, 'question'),
+          eq(flowRunSteps.status, 'running'),
+        ),
       );
-    }
+    const options = open.flatMap((step) => {
+      const input = questionStepInputSchema.safeParse(step.input);
+      return input.success ? input.data.options.map((option) => option.value) : [];
+    });
+    await reply(buildFlowCommandsText([...new Set(options)]));
     return { result: 'flow_busy', flowRunId: activeFlow.id };
   }
 
