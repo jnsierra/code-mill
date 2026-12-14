@@ -29,6 +29,7 @@ const GLOBAL_ICONS: Record<GlobalSectionPath, IconName> = {
   proyectos: 'proyectos',
   usuarios: 'usuarios',
   runners: 'runners',
+  'cuentas-ia': 'secretos',
   ajustes: 'ajustes',
 };
 

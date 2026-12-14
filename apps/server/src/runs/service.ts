@@ -46,6 +46,7 @@ import { and, asc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import { resolveAgentSkills, latestAgentVersion } from '../agents/service.js';
 import { readSecretValue } from '../secrets/store.js';
 import { recordAudit } from '../audit.js';
+import { recordRateLimits } from '../engine-usage.js';
 import {
   loadStepBundle,
   loadStepEvidence,
@@ -1085,6 +1086,7 @@ export async function appendRunnerEvents(
     const fresh = events.slice(run.runnerEventCursor - firstIndex);
     if (fresh.length > 0) {
       await appendEvents(tx, run.id, fresh);
+      await recordRateLimits(tx, run.id, fresh);
       await tx
         .update(runs)
         .set({ runnerEventCursor: run.runnerEventCursor + fresh.length })

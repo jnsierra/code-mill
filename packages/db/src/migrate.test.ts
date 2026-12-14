@@ -7,6 +7,7 @@ const EXPECTED_TABLES = [
   'agent_versions',
   'agents',
   'audit_log',
+  'engine_usage',
   'flow_run_events',
   'flow_run_feedback',
   'flow_run_steps',

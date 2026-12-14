@@ -84,6 +84,23 @@ El mensaje de un 401 se decide con una heurística sobre el texto del motor (`lo
 
 Los agentes de sistema de cada proyecto (`mejorador-de-skills` y `analista-de-corridas`) son de Claude: en un proyecto cuyo perfil solo trae `openai`, fallan. El perfil debe traer también `anthropic`.
 
+## Ver el estado de las cuentas (pantalla «Cuentas de IA»)
+
+Pantalla global, solo para superadmin. Muestra, por cuenta (el login global y cada perfil) y por motor,
+las ventanas de límite de la suscripción: estado, porcentaje usado y hora de reinicio.
+
+**De dónde sale el dato (modo pasivo).** Lo informan Claude y Codex durante las ejecuciones reales:
+el adaptador de Claude copia su `rate_limit_event` (`unifiedWindows`: `five_hour`, `seven_day`…) a un
+evento `rate_limit`, y el servidor guarda lo último visto en `engine_usage` (`recordRateLimits`). La
+cuenta sale del `engine_profile` del proyecto de la ejecución y el motor, de la versión del agente.
+
+- code-mill **no consulta ninguna cuenta ni lee credenciales** para esto: no equivale al `/usage` de Claude Code.
+- Solo se actualiza cuando esa cuenta ejecuta algo; la pantalla marca el dato viejo (más de 6 horas, o
+  una ventana que ya se reinició).
+- Codex no informa el uso mientras anda bien: solo aparece un «Límite alcanzado» sin porcentaje cuando
+  rechaza una ejecución por haber llegado al límite (detectado por el texto «usage limit» del error).
+- El letrero que dice todo esto no se puede cerrar (`UsageSourceNotice`).
+
 ## Comprobar que no queda nada
 
 ```sh

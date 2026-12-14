@@ -32,6 +32,7 @@ import { MembersPage } from './pages/MembersPage.js';
 import { Message } from './pages/Message.js';
 import { ProjectSettingsPage } from './pages/ProjectSettingsPage.js';
 import { ProjectsPage } from './pages/ProjectsPage.js';
+import { EngineUsagePage } from './pages/EngineUsagePage.js';
 import { RunnersPage } from './pages/RunnersPage.js';
 import { RunsPage } from './pages/RunsPage.js';
 import { SecretsPage } from './pages/SecretsPage.js';
@@ -65,6 +66,7 @@ const GLOBAL_PAGES: Record<GlobalSectionPath, ReactNode> = {
   proyectos: <ProjectsPage />,
   usuarios: <UsersPage />,
   runners: <RunnersPage />,
+  'cuentas-ia': <EngineUsagePage />,
   ajustes: <SettingsPage />,
 };
 

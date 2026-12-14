@@ -207,6 +207,10 @@ Se valida al arrancar (Zod estricto, ruta absoluta y sin caracteres de control, 
 
 Límites: `IdentitiesOnly` no quita las `IdentityFile` que `~/.ssh/config` tenga para ese host; se ofrecen después de la del perfil. Una llave con frase necesita estar en el agente de SSH (no hay terminal para pedirla). Un runner anterior a este cambio no conoce el campo, lo descarta y usaría la config del host: hay que actualizar los runners antes de darle cuenta a un proyecto.
 
+### Uso de las cuentas de IA (pasivo)
+
+Los motores informan el límite de su suscripción durante una ejecución (Claude: `rate_limit_event`; Codex: solo un rechazo por límite). El adaptador lo convierte en un evento `rate_limit` (solo enumerados y números, `rateLimitPayloadSchema`) y `appendRunnerEvents` guarda lo último visto por cuenta, motor y ventana en `engine_usage`; una foto más vieja no pisa una nueva. No hay sondeo ni lectura de credenciales: el dato se actualiza solo cuando la cuenta trabaja. `GET /api/engine-usage` (superadmin) y la pantalla «Cuentas de IA» lo muestran con un letrero fijo que explica su origen. Ver `docs/perfiles-ia.md`.
+
 ### Perfiles de IA por proyecto
 
 Cada proyecto puede correr con su propia suscripción de Claude y de Codex (multi-proyecto M4; lo medido con `sbx`, en [`fases/multi-proyecto/M0-viabilidad.md`](fases/multi-proyecto/M0-viabilidad.md)). El proyecto nombra un perfil (`engine_profile`): solo el **nombre**, con la misma regla que la cuenta de git (`ENGINE_PROFILE_PATTERN`, en `core`). Nulo es lo de siempre: el login global del host. La credencial nunca pasa por el plano de control ni por la base: el nombre viaja en el trabajo de agente (una grabación no usa motor y no lo lleva) y la credencial vive en el host del runner, en el archivo de `RUNNER_ENGINE_PROFILES`:

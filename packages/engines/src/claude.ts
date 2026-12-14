@@ -6,6 +6,7 @@ import {
   checkedToolNames,
   modelArgs,
   parseJsonLine,
+  rateLimitWindow,
   toText,
   type EngineAdapter,
   type EngineCommandInput,
@@ -30,6 +31,21 @@ function resultText(content: unknown): string {
 function mcpServerNames(servers: unknown): string[] | undefined {
   if (!Array.isArray(servers)) return undefined;
   return servers.map((server) => toText(asRecord(server).name));
+}
+
+/**
+ * Ventanas de límite de la suscripción que Claude informa en `rate_limit_info`: una por clave de
+ * `unifiedWindows` (`five_hour`, `seven_day`…), con su utilización. Sin ellas, la ventana única
+ * de `rateLimitType`. Es lo único que se toma del evento: nada de texto libre.
+ */
+function rateLimitEvents(info: Record<string, unknown>): RunnerEvent[] {
+  const unified = asRecord(info.unifiedWindows);
+  const windows = Object.entries(unified)
+    .slice(0, 8)
+    .map(([name, value]) => rateLimitWindow(name, asRecord(value)));
+  if (windows.length === 0) windows.push(rateLimitWindow(info.rateLimitType, info));
+  const valid = windows.filter((window) => window !== null);
+  return valid.length === 0 ? [] : [{ type: 'rate_limit', payload: { windows: valid } }];
 }
 
 class ClaudeParser implements EngineOutputParser {
@@ -83,8 +99,10 @@ class ClaudeParser implements EngineOutputParser {
           }));
       case 'result':
         return this.result(event);
+      case 'rate_limit_event':
+        return rateLimitEvents(asRecord(event.rate_limit_info));
       default:
-        return []; // rate_limit_event y demás avisos internos
+        return []; // avisos internos
     }
   }
 

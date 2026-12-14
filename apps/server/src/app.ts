@@ -20,6 +20,7 @@ import { registerFlowRoutes } from './routes/flows.js';
 import { registerProjectSlackRoutes } from './routes/project-slack.js';
 import { registerProjectRoutes } from './routes/projects.js';
 import { registerRunnerProtocolRoutes } from './routes/runner-protocol.js';
+import { registerEngineUsageRoutes } from './routes/engine-usage.js';
 import { registerRunnerRoutes } from './routes/runners.js';
 import { registerRunRoutes } from './routes/runs.js';
 import { registerSecretRoutes } from './routes/secrets.js';
@@ -147,6 +148,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerCloneRoutes(app, options.db);
   const artifacts = new ArtifactStore(options.artifactsDir);
   registerRunnerRoutes(app, options.db);
+  registerEngineUsageRoutes(app, options.db);
   registerRunRoutes(app, options.db, artifacts);
   registerSkillImprovementRoutes(app, options.db, artifacts);
   registerFlowRunRoutes(app, options.db);

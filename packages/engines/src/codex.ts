@@ -10,6 +10,9 @@ import {
   type EngineOutputParser,
 } from './adapter.js';
 
+/** Texto con que Codex rechaza una ejecución cuando la suscripción llegó a su límite. */
+const USAGE_LIMIT_MESSAGE = /usage limit/i;
+
 class CodexParser implements EngineOutputParser {
   private completed = false;
   private failure: string | null = null;
@@ -44,7 +47,18 @@ class CodexParser implements EngineOutputParser {
       case 'turn.failed': {
         const message = toText(asRecord(event.error).message) || 'Codex informó un fallo';
         this.failure = message;
-        return [{ type: 'error', payload: { message } }];
+        return [
+          { type: 'error', payload: { message } },
+          // Codex no informa el uso mientras anda bien: solo se ve cuando rechaza por el límite.
+          ...(USAGE_LIMIT_MESSAGE.test(message)
+            ? [
+                {
+                  type: 'rate_limit' as const,
+                  payload: { windows: [{ window: 'limit', status: 'rejected' }] },
+                },
+              ]
+            : []),
+        ];
       }
       case 'error':
         // No es un fallo: Codex lo emite también cuando reintenta una conexión y sigue.

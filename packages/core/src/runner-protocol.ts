@@ -52,6 +52,7 @@ export const oversizedArtifactSchema = z.object({
  * - `log`: línea de texto del sandbox o del runner.
  * - `message`, `tool_use`, `tool_result`, `result`, `error`, `usage`: lo que hace el motor.
  * - `push`: resultado de subir el branch de una ejecución que escribe (`pushEventPayloadSchema`).
+ * - `rate_limit`: límite de la suscripción que informa el motor (`rateLimitPayloadSchema`).
  */
 export const RUN_EVENT_TYPES = [
   'status',
@@ -63,6 +64,7 @@ export const RUN_EVENT_TYPES = [
   'error',
   'usage',
   'push',
+  'rate_limit',
 ] as const;
 export const runEventTypeSchema = z.enum(RUN_EVENT_TYPES);
 export type RunEventType = z.infer<typeof runEventTypeSchema>;

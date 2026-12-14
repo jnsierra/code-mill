@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { RunnerEvent } from '@code-mill/core';
-import { runnerEventSchema } from '@code-mill/core';
+import { rateLimitPayloadSchema, runnerEventSchema } from '@code-mill/core';
 import { describe, expect, it } from 'vitest';
 import type { EngineAdapter } from './adapter.js';
 import { claudeAdapter } from './claude.js';
@@ -195,6 +195,64 @@ describe('adaptador de Claude', () => {
     expect(init(undefined)?.mcpServers).toBeUndefined();
   });
 
+  it('convierte el rate_limit_event real en un evento rate_limit con la utilización de cada ventana', () => {
+    const events = replay(claudeAdapter, fixture('claude-rate-limit.jsonl')).events.filter(
+      (e) => e.type === 'rate_limit',
+    );
+    expect(events).toEqual([
+      {
+        type: 'rate_limit',
+        payload: {
+          windows: [
+            { window: 'five_hour', status: 'allowed', utilization: 0.01, resetsAt: 1797276000 },
+            { window: 'seven_day', status: 'allowed', utilization: 0.52, resetsAt: 1797328800 },
+          ],
+        },
+      },
+    ]);
+    expect(rateLimitPayloadSchema.safeParse(events[0]?.payload).success).toBe(true);
+  });
+
+  it('un rate_limit_event viejo, solo con estado, queda como una ventana sin porcentaje', () => {
+    const line = '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}';
+    expect(kinds(replay(claudeAdapter, [line]).events)).not.toContain('rate_limit'); // sin nombre de ventana no hay dato
+    const withType =
+      '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","rateLimitType":"five_hour","resetsAt":1797276000}}';
+    expect(replay(claudeAdapter, [withType]).events.filter((e) => e.type === 'rate_limit')).toEqual(
+      [
+        {
+          type: 'rate_limit',
+          payload: {
+            windows: [
+              { window: 'five_hour', status: 'rejected', utilization: null, resetsAt: 1797276000 },
+            ],
+          },
+        },
+      ],
+    );
+  });
+
+  it('no copia texto libre ni valores fuera de rango del rate_limit_event', () => {
+    const line = JSON.stringify({
+      type: 'rate_limit_event',
+      rate_limit_info: {
+        unifiedWindows: {
+          five_hour: { status: 'raro', utilization: 7, resetsAt: -1, note: 'secreto' },
+          'Mala Clave': { status: 'allowed' },
+        },
+      },
+    });
+    const events = replay(claudeAdapter, [line]).events.filter((e) => e.type === 'rate_limit');
+    expect(events).toEqual([
+      {
+        type: 'rate_limit',
+        payload: {
+          windows: [{ window: 'five_hour', status: 'unknown', utilization: null, resetsAt: null }],
+        },
+      },
+    ]);
+  });
+
   it('convierte una ejecución real grabada en eventos comunes', () => {
     const { events, outcome } = replay(claudeAdapter, fixture('claude-success.jsonl'));
 
@@ -304,6 +362,24 @@ describe('adaptador de Claude', () => {
 });
 
 describe('adaptador de Codex', () => {
+  it('un rechazo por el límite de la suscripción sale como rate_limit rechazado', () => {
+    const line = JSON.stringify({
+      type: 'turn.failed',
+      error: { message: "You've hit your usage limit. Try again later." },
+    });
+    const { events, outcome } = replay(codexAdapter, [line], 1);
+    expect(kinds(events)).toContain('rate_limit');
+    expect(events.find((event) => event.type === 'rate_limit')?.payload).toEqual({
+      windows: [{ window: 'limit', status: 'rejected' }],
+    });
+    expect(outcome.ok).toBe(false);
+  });
+
+  it('otro fallo de Codex no cuenta como límite', () => {
+    const line = JSON.stringify({ type: 'turn.failed', error: { message: 'boom' } });
+    expect(kinds(replay(codexAdapter, [line], 1).events)).not.toContain('rate_limit');
+  });
+
   it('con el modelo "default" no pasa --model: decide el motor', () => {
     const input = { prompt: 'hola', model: 'default', maxTurns: 5, disallowedTools: [] };
     expect(codexAdapter.buildCommand(input)).not.toContain('--model');

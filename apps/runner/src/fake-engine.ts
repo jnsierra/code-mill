@@ -88,6 +88,18 @@ export function fakeEngineScript(
     };
 
     say('Sandbox simulado: no se ejecuta ningún motor.');
+    if (!codex) {
+      // Como el `rate_limit_event` real de Claude, con cifras inventadas: así se recorre la
+      // pantalla «Cuentas de IA» sin gastar tokens (con el driver falso, esos números no son reales).
+      const resets = Math.floor(Date.now() / 1000) + 3 * 3600;
+      const windows = {
+        five_hour: { utilization: 0.12, resetsAt: resets, status: 'allowed' },
+        seven_day: { utilization: 0.34, resetsAt: resets + 86_400, status: 'allowed' },
+      };
+      stdout(
+        `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', resetsAt: resets, unifiedWindows: windows } })}\n`,
+      );
+    }
     for (let step = 1; step <= steps; step += 1) {
       await sleep(500);
       say(`Paso ${step} de ${steps}`);

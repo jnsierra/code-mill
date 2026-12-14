@@ -2761,3 +2761,117 @@ button.flow-node:hover .flow-node-key {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Cuentas de IA: uso de las suscripciones */
+
+.usage-source {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+  padding: var(--s-4);
+  border: 2px solid var(--brand-ink);
+  border-radius: var(--r-lg);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+}
+
+.usage-source header {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--fs-section);
+}
+
+.usage-source ul {
+  margin: 0;
+  padding-left: var(--s-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.usage-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  gap: var(--s-4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.usage-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+}
+
+.usage-card > header {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+}
+
+.usage-windows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.usage-window {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
+
+.usage-window.stale .usage-bar {
+  opacity: 0.5;
+}
+
+.usage-window-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s-2);
+}
+
+.usage-window-name {
+  font-weight: 600;
+}
+
+.usage-window-meta {
+  margin: 0;
+}
+
+.usage-stale {
+  margin: 0;
+  color: var(--st-timeout);
+  font-weight: 600;
+}
+
+.usage-bar {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.usage-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--st-done);
+}
+
+.usage-bar.st-timeout > span {
+  background: var(--st-timeout);
+}
+
+.usage-bar.st-failed > span {
+  background: var(--st-failed);
+}
+
+.usage-bar.st-cancelled > span {
+  background: var(--st-cancelled);
+}

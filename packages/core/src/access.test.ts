@@ -35,7 +35,7 @@ describe('pantallas del panel', () => {
       'miembros',
       'ajustes',
     ]);
-    expect(global).toEqual(['proyectos', 'usuarios', 'runners', 'ajustes']);
+    expect(global).toEqual(['proyectos', 'usuarios', 'runners', 'cuentas-ia', 'ajustes']);
     expect(project.filter((path) => global.includes(path))).toEqual(['ajustes']);
   });
 

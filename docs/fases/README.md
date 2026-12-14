@@ -95,6 +95,12 @@ La fábrica ejecuta las pruebas del proyecto y lee el CI antes de decir "termina
 | E2 | — | Casos, evaluaciones y comparación por la API | Pendiente |
 | E3 | — | Panel de evaluación | Pendiente |
 
+## Fuera del plan numerado
+
+| Tema | Archivo | Entrega | Estado |
+|---|---|---|---|
+| Cuentas de IA | [uso-cuentas-ia.md](uso-cuentas-ia.md) | Estado de los límites de las suscripciones en el panel, modo pasivo | Hecha (14 dic 2026); falta verla con una ejecución real |
+
 ## Aplazada
 
 | Fase | Archivo | Entrega | Estado |

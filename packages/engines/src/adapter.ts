@@ -1,7 +1,11 @@
 import {
   ENGINE_TOOL_NAME_PATTERN,
   MCP_BLOCKED_ARG_PATTERN,
+  RATE_LIMIT_STATUSES,
+  RATE_LIMIT_WINDOW_PATTERN,
   mcpBlockedToolArg,
+  type RateLimitStatus,
+  type RateLimitWindow,
   type Engine,
   type RunnerEvent,
   type RunnerMcpServer,
@@ -121,4 +125,32 @@ export function parseJsonLine(line: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+/** Estado de una ventana de límite según el motor; lo que no se reconoce queda `unknown`. */
+export function rateLimitStatus(value: unknown): RateLimitStatus {
+  return (RATE_LIMIT_STATUSES as readonly unknown[]).includes(value)
+    ? (value as RateLimitStatus)
+    : 'unknown';
+}
+
+/**
+ * Ventana de límite saneada: solo enumerados y números, nunca texto del motor. `null` si el nombre
+ * no sirve. La utilización fuera de 0 a 1 se descarta en vez de recortarla.
+ */
+export function rateLimitWindow(
+  name: unknown,
+  info: Record<string, unknown>,
+): RateLimitWindow | null {
+  if (typeof name !== 'string' || !RATE_LIMIT_WINDOW_PATTERN.test(name)) return null;
+  const utilization = asNumber(info.utilization);
+  const resetsAt = asNumber(info.resetsAt);
+  return {
+    window: name,
+    status: rateLimitStatus(info.status),
+    utilization:
+      utilization !== undefined && utilization >= 0 && utilization <= 1 ? utilization : null,
+    resetsAt:
+      resetsAt !== undefined && Number.isInteger(resetsAt) && resetsAt >= 0 ? resetsAt : null,
+  };
 }

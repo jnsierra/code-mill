@@ -58,6 +58,7 @@ export const GLOBAL_SECTIONS = [
   { path: 'proyectos', label: 'Proyectos' },
   { path: 'usuarios', label: 'Usuarios' },
   { path: 'runners', label: 'Runners' },
+  { path: 'cuentas-ia', label: 'Cuentas de IA' },
   { path: 'ajustes', label: 'Ajustes globales' },
 ] as const satisfies readonly PanelSection[];
 
