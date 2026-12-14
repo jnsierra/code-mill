@@ -3,6 +3,8 @@ import { buildAgentOfAnotherProjectText } from './slack.js';
 import {
   FLOW_PROGRESS_ACTIVITY_CHARS,
   buildFlowProgressText,
+  estimateFlowPercent,
+  isSlackStatusText,
   buildSlackManifest,
   buildThreadInstruction,
   isSlackCancelText,
@@ -121,7 +123,7 @@ describe('buildSlackManifest', () => {
 });
 
 describe('buildFlowProgressText', () => {
-  const base = { seconds: 754, finishedSteps: 3, costUsd: 0.4267, url: 'http://panel/f/1' };
+  const base = { seconds: 754, finishedSteps: 3, costUsd: 0.4267 };
 
   it('dice el tiempo, los pasos terminados, el costo y cada paso en marcha', () => {
     expect(
@@ -137,7 +139,6 @@ describe('buildFlowProgressText', () => {
         '⚙️ Avance · 12 min · 3 pasos terminados · US$ 0.43',
         '• Validar insumos · 4 min · trabajando',
         '• orq-web (vuelta 2) · 1 h 1 min · preparando el sandbox',
-        'http://panel/f/1',
       ].join('\n'),
     );
   });
@@ -147,7 +148,6 @@ describe('buildFlowProgressText', () => {
       seconds: 30,
       finishedSteps: 1,
       costUsd: null,
-      url: 'u',
       steps: [
         {
           name: 'paso <!here>',
@@ -165,6 +165,45 @@ describe('buildFlowProgressText', () => {
     expect(lines[1]?.length).toBeLessThan(FLOW_PROGRESS_ACTIVITY_CHARS + 60);
     expect(lines[2]).toBe('• b · 5 s · usando mcp__a__bU1');
     expect(lines[3]).toBe('• c · 5 s · trabajando');
+  });
+});
+
+describe('avance aproximado e inconvenientes', () => {
+  it('da porcentaje e inconvenientes y nunca un enlace', () => {
+    const text = buildFlowProgressText({
+      seconds: 60,
+      finishedSteps: 2,
+      costUsd: null,
+      steps: [],
+      percent: 40,
+      incidents: ['orq: la revisión lo devolvió, va en la vuelta 2.'],
+    });
+    expect(text).toBe(
+      '⚙️ Avance · 1 min · 2 pasos terminados · ~40 % (aprox.)\n⚠️ orq: la revisión lo devolvió, va en la vuelta 2.',
+    );
+    expect(text).not.toContain('http');
+  });
+
+  it('estima el avance sin contar las ramas que no se tomaron', () => {
+    const steps = [
+      { key: 'a', type: 'agent', next: ['c'] },
+      { key: 'c', type: 'condition', branches: [{ next: ['b'] }, { next: ['w'] }] },
+      { key: 'b', type: 'agent', next: ['e'] },
+      { key: 'w', type: 'agent', next: ['e'] },
+      { key: 'e', type: 'delivery', next: [] },
+    ];
+    const rows = [
+      { key: 'a', status: 'succeeded' },
+      { key: 'c', status: 'succeeded' },
+      { key: 'b', status: 'running' },
+    ];
+    expect(estimateFlowPercent(steps, rows)).toBe(50);
+  });
+
+  it('reconoce la pregunta de estado y nada más', () => {
+    expect(isSlackStatusText('¿Cómo va?')).toBe(true);
+    expect(isSlackStatusText(' Estado ')).toBe(true);
+    expect(isSlackStatusText('cómo va el login de la app')).toBe(false);
   });
 });
 

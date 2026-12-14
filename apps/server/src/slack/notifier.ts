@@ -2,12 +2,9 @@ import {
   SLACK_STATUS_PREFIX,
   TERMINAL_FLOW_RUN_STATUSES,
   TERMINAL_RUN_STATUSES,
-  buildFlowProgressText,
   escapeSlackText,
   fileDeliverySchema,
   questionStepInputSchema,
-  type FlowProgressActivity,
-  type FlowProgressStep,
   type FlowRun,
   type Run,
 } from '@code-mill/core';
@@ -20,13 +17,14 @@ import { readSettings } from '../runs/service.js';
 import { SlackRejectedError, type SlackApi } from './api.js';
 import type { FilesInThread } from './upload-wait.js';
 import { flowRunUrl, runUrl } from './handler.js';
+import { buildProgressSnapshot } from './progress.js';
 import {
   openQuestionBlocks,
   reflectClosedQuestion,
   updateClosedQuestionMessage,
 } from './questions.js';
 
-const { flowRunSteps, flowRuns, flowVersions, runArtifacts, runEvents, runs } = schema;
+const { flowRunSteps, flowRuns, runArtifacts, runEvents, runs } = schema;
 
 /** Pasado este tiempo desde que terminó, ya no se intenta publicar el final. */
 const REPORT_WINDOW_MS = 60 * 60 * 1000;
@@ -495,41 +493,6 @@ export async function reportFileDeliveries(context: NotifierContext): Promise<nu
 
 // ---------- Informe de avance ----------
 
-/** Lo último que hizo una ejecución viva, leído de su estado y de sus eventos. */
-async function runActivity(context: NotifierContext, run: Run): Promise<FlowProgressActivity> {
-  if (run.status === 'queued') return { kind: 'queued' };
-  if (run.status === 'preparing') return { kind: 'preparing' };
-  const [last] = await context.db
-    .select({ type: runEvents.type, payload: runEvents.payload })
-    .from(runEvents)
-    .where(and(eq(runEvents.runId, run.id), inArray(runEvents.type, ['message', 'tool_use'])))
-    .orderBy(desc(runEvents.seq))
-    .limit(1);
-  if (!last) return { kind: 'none' };
-  if (last.type === 'message') {
-    const text = last.payload.text;
-    return typeof text === 'string' ? { kind: 'message', text } : { kind: 'none' };
-  }
-  const name = last.payload.name;
-  return typeof name === 'string' ? { kind: 'tool', name } : { kind: 'none' };
-}
-
-/** Nombre de cada paso en la versión del flujo que corre; sin nombre, queda la clave. */
-async function stepNames(context: NotifierContext, flowRun: FlowRun): Promise<Map<string, string>> {
-  const [version] = await context.db
-    .select({ definition: flowVersions.definition })
-    .from(flowVersions)
-    .where(eq(flowVersions.id, flowRun.flowVersionId));
-  const names = new Map<string, string>();
-  const steps = (version?.definition as { steps?: unknown } | undefined)?.steps;
-  if (!Array.isArray(steps)) return names;
-  for (const step of steps as { key?: unknown; name?: unknown }[]) {
-    if (typeof step.key !== 'string') continue;
-    if (typeof step.name === 'string' && step.name.trim() !== '') names.set(step.key, step.name);
-  }
-  return names;
-}
-
 /**
  * Deja en el hilo de cada flujo en marcha nacido en Slack un informe de avance cuando ya pasó
  * el intervalo del ajuste `slack_progress_seconds` desde el anterior (o desde que se lanzó): qué
@@ -560,8 +523,7 @@ export async function reportFlowProgress(context: NotifierContext): Promise<numb
       .select({ step: flowRunSteps, run: runs })
       .from(flowRunSteps)
       .leftJoin(runs, eq(runs.id, flowRunSteps.runId))
-      .where(eq(flowRunSteps.flowRunId, flowRun.id))
-      .orderBy(asc(flowRunSteps.createdAt), asc(flowRunSteps.id));
+      .where(eq(flowRunSteps.flowRunId, flowRun.id));
     const working = rows.filter(({ step, run }) => step.status === 'running' && run !== null);
     if (working.length === 0) continue; // solo preguntas o entregas: no hay avance que contar
     const api = await context.apiFor(flowRun.agentId);
@@ -574,27 +536,11 @@ export async function reportFlowProgress(context: NotifierContext): Promise<numb
       .returning({ id: flowRuns.id });
     if (!claimed) continue;
     try {
-      const names = await stepNames(context, flowRun);
-      const steps: FlowProgressStep[] = [];
-      for (const { step, run } of working) {
-        if (run === null) continue;
-        steps.push({
-          name: names.get(step.stepKey) ?? step.stepKey,
-          iteration: step.iteration,
-          seconds: (now.getTime() - step.createdAt.getTime()) / 1000,
-          activity: await runActivity(context, run),
-        });
-      }
+      const snapshot = await buildProgressSnapshot(context.db, flowRun, now);
       await api.postMessage({
         channel: flowRun.slackChannelId,
         threadTs: flowRun.slackThreadTs,
-        text: buildFlowProgressText({
-          seconds: (now.getTime() - flowRun.createdAt.getTime()) / 1000,
-          finishedSteps: rows.filter(({ step }) => step.status === 'succeeded').length,
-          costUsd: flowRun.costUsd,
-          steps,
-          url: flowRunUrl(context.panelUrl, flowRun.projectId, flowRun.id),
-        }),
+        text: snapshot.text,
       });
       reported += 1;
     } catch (error) {

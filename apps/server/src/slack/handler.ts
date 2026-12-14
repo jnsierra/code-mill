@@ -4,6 +4,7 @@ import {
   buildChannelWithoutProjectText,
   buildThreadInstruction,
   isSlackCancelText,
+  isSlackStatusText,
   isTerminalFlowRunStatus,
   buildAgentOfAnotherProjectText,
   isTerminalRunStatus,
@@ -18,6 +19,7 @@ import {
 import { schema, type Db } from '@code-mill/db';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { buildProgressSnapshot } from './progress.js';
 import { answerFlowQuestion, createFlowRun, requestFlowCancel } from '../flows/service.js';
 import { HttpError } from '../http-error.js';
 import { createRun, requestCancel } from '../runs/service.js';
@@ -70,6 +72,7 @@ export type SlackOutcome =
   | { result: 'cancel_requested'; runId: string }
   | { result: 'flow_created'; flowRunId: string }
   | { result: 'flow_busy'; flowRunId: string }
+  | { result: 'flow_status'; flowRunId: string }
   | { result: 'flow_cancel_requested'; flowRunId: string }
   | { result: 'answered'; flowRunId: string; step: string; answer: string }
   | { result: 'answer_rejected'; flowRunId: string }
@@ -489,6 +492,19 @@ export async function handleSlackEvent(
     if (active) return { result: 'cancel_requested', runId: active.id };
     await reply('No hay ninguna ejecución en curso en este hilo.');
     return { result: 'nothing_to_cancel' };
+  }
+
+  if (activeFlow && isSlackStatusText(request)) {
+    // «¿Cómo va?»: se responde con lo que hay en la base (avance, inconvenientes), sin LLM.
+    const [flowRun] = await db.select().from(flowRuns).where(eq(flowRuns.id, activeFlow.id));
+    if (flowRun) {
+      const snapshot = await buildProgressSnapshot(db, flowRun, new Date());
+      await reply(
+        `${snapshot.text.replace(`${SLACK_STATUS_PREFIX} `, '')}\n` +
+          'Para detenerlo, responde `cancelar`. Si te pregunto algo, contesta con los botones.',
+      );
+    }
+    return { result: 'flow_status', flowRunId: activeFlow.id };
   }
 
   if (activeFlow) {

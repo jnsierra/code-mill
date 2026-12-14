@@ -1006,6 +1006,22 @@ describe('flujos desde Slack', () => {
     expect(await threadFlows()).toHaveLength(1);
   });
 
+  it('con un flujo en curso, «cómo va» se responde con el avance y sin enlace', async () => {
+    await assignFlow(agentId, oneStep);
+    const flowRunId = await mentionFlow();
+    slack.posts = [];
+
+    const outcome = await handleSlackEvent(
+      handler(),
+      envelope(reply, { text: 'cómo va' }, 'Ev0ESTADO0001'),
+    );
+    expect(outcome).toEqual({ result: 'flow_status', flowRunId });
+    expect(slack.posts).toHaveLength(1);
+    expect(slack.posts[0]?.text).toContain('Avance');
+    expect(slack.posts[0]?.text).toContain('% (aprox.)');
+    expect(slack.posts[0]?.text).not.toContain('http');
+  });
+
   it('con un flujo en curso: la mención recibe aviso y la respuesta sin mención se ignora', async () => {
     await assignFlow(agentId, oneStep);
     const flowRunId = await mentionFlow();
@@ -1257,7 +1273,7 @@ describe('flujos desde Slack', () => {
         {
           channel: CHANNEL,
           threadTs: THREAD,
-          text: `⚙️ Avance · 6 min · 0 pasos terminados\n• responder · 6 min · en cola, esperando un runner\n${panel()}/ejecuciones/flujos/${flowRunId}`,
+          text: `⚙️ Avance · 6 min · 0 pasos terminados · ~0 % (aprox.)\n• responder · 6 min · en cola, esperando un runner`,
         },
       ]);
 
@@ -1278,7 +1294,7 @@ describe('flujos desde Slack', () => {
 
       expect(await reportFlowProgress(notifier())).toBe(1);
       expect(slack.posts[0]?.text).toBe(
-        `⚙️ Avance · 7 min · 0 pasos terminados\n• responder · 7 min · «Leo el repo y aviso a &lt;!channel&gt; &amp; &lt;@U0OTRA&gt;»\n${panel()}/ejecuciones/flujos/${flowRunId}`,
+        `⚙️ Avance · 7 min · 0 pasos terminados · ~0 % (aprox.)\n• responder · 7 min · «Leo el repo y aviso a &lt;!channel&gt; &amp; &lt;@U0OTRA&gt;»`,
       );
 
       // Sin tokens no informa ni gasta el turno; con tokens y otro intervalo cumplido, sí.

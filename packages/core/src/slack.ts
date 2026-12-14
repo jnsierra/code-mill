@@ -187,7 +187,94 @@ export interface FlowProgress {
   costUsd: number | null;
   /** Pasos en marcha que corre un runner. */
   steps: readonly FlowProgressStep[];
-  url: string;
+  /** Avance estimado, de 0 a 100; ausente si no se pudo calcular. */
+  percent?: number | undefined;
+  /** Inconvenientes de la corrida (vueltas de revisión, pasos fallidos), una línea cada uno. */
+  incidents?: readonly string[] | undefined;
+}
+
+/** Paso de la definición, lo mínimo que hace falta para estimar el avance. */
+export interface ProgressDefinitionStep {
+  key: string;
+  type: string;
+  next?: readonly string[] | undefined;
+  /** Solo en Condición: a dónde puede ir. */
+  branches?: readonly { next: readonly string[] }[] | undefined;
+  otherwise?: readonly string[] | undefined;
+}
+
+/**
+ * Avance aproximado de un flujo: pasos ya resueltos sobre los que han corrido o aún pueden
+ * correr. Lo que queda por delante se sigue desde lo que ya tiene fila: de una Condición ya
+ * evaluada solo cuentan las ramas que arrancaron; de una sin evaluar, todas. Las Entregas solo
+ * cuentan si ya corrieron, y las Condiciones no cuentan. Es una estimación (una revisión puede
+ * dar más vueltas), por eso el texto dice «aprox.».
+ */
+export function estimateFlowPercent(
+  steps: readonly ProgressDefinitionStep[],
+  rows: readonly { key: string; status: string }[],
+): number | undefined {
+  const byKey = new Map(steps.map((step) => [step.key, step]));
+  const started = new Set(rows.map((row) => row.key));
+  const done = new Set(
+    rows.filter((row) => row.status === 'succeeded' || row.status === 'skipped').map((r) => r.key),
+  );
+  // Un paso con una vuelta en marcha no está resuelto aunque una anterior haya terminado.
+  for (const row of rows)
+    if (row.status === 'running' || row.status === 'pending') done.delete(row.key);
+  const reach = new Set<string>();
+  const visit = (key: string): void => {
+    if (reach.has(key)) return;
+    const step = byKey.get(key);
+    if (!step) return;
+    reach.add(key);
+    if (step.type === 'condition') {
+      const targets = [...(step.branches ?? []).flatMap((b) => b.next), ...(step.otherwise ?? [])];
+      const chosen = targets.filter((t) => started.has(t));
+      for (const t of started.has(key) ? chosen : targets) visit(t);
+    } else for (const t of step.next ?? []) visit(t);
+  };
+  const first = steps[0];
+  if (!first) return undefined;
+  visit(first.key);
+  for (const key of started) visit(key);
+  const counted = [...reach].filter((key) => {
+    const type = byKey.get(key)?.type;
+    if (type === 'condition') return false;
+    return type !== 'delivery' || started.has(key);
+  });
+  if (counted.length === 0) return undefined;
+  const resolved = counted.filter((key) => done.has(key)).length;
+  return Math.min(99, Math.round((resolved / counted.length) * 100));
+}
+
+const SLACK_STATUS_WORDS = [
+  'estado',
+  'avance',
+  'progreso',
+  'status',
+  'como va',
+  'como vas',
+  'como van',
+  'como sigue',
+  'en que va',
+  'en que vas',
+  'que tal va',
+] as const;
+
+/**
+ * ¿El mensaje pide cómo va el flujo? Se compara el texto entero (sin mención, signos ni
+ * tildes) con unas frases fijas: nunca se interpreta ni llega a un LLM.
+ */
+export function isSlackStatusText(text: string): boolean {
+  const clean = text
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toLowerCase()
+    .replace(/[¿?¡!.,]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (SLACK_STATUS_WORDS as readonly string[]).includes(clean);
 }
 
 /** Lo máximo que se cita de lo último que dijo el agente. */
@@ -251,12 +338,14 @@ export function buildFlowProgressText(progress: FlowProgress): string {
       ? '1 paso terminado'
       : `${String(progress.finishedSteps)} pasos terminados`,
     progress.costUsd === null ? '' : `US$ ${progress.costUsd.toFixed(2)}`,
+    progress.percent === undefined ? '' : `~${String(progress.percent)} % (aprox.)`,
   ].filter((fact) => fact !== '');
   const lines = progress.steps.map((step) => {
     const round = step.iteration > 1 ? ` (vuelta ${String(step.iteration)})` : '';
     return `• ${escapeSlackText(step.name)}${round} · ${formatSlackDuration(step.seconds)} · ${activityText(step.activity)}`;
   });
-  return [`${SLACK_STATUS_PREFIX} ${facts.join(' · ')}`, ...lines, progress.url].join('\n');
+  const incidents = (progress.incidents ?? []).map((line) => `⚠️ ${escapeSlackText(line)}`);
+  return [`${SLACK_STATUS_PREFIX} ${facts.join(' · ')}`, ...lines, ...incidents].join('\n');
 }
 
 /**
