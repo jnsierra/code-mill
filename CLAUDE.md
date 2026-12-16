@@ -215,6 +215,18 @@ En el detalle de una corrida terminada, una persona dice qué esperaba y qué se
 
 Detalle y lo que falta probar, en `docs/fases/informe-de-corrida.md`.
 
+## Guía de pruebas de una corrida
+
+En el detalle de una corrida terminada, «Qué probar» (`FlowRunTestGuide.tsx`): `POST /api/p/:projectId/flow-runs/:id/test-guide` (`operador`, `apps/server/src/flows/test-guide.ts`) lanza una ejecución normal y de solo lectura del agente `guia-de-pruebas` **de ese proyecto** (`FLOW_TEST_GUIDE_AGENT_NAME`; agente de sistema como el mejorador y el analista: lo crea `bootstrapProject`, 409 si falta o está inactivo). Lo compartido está en `packages/core/src/flow-test-guide.ts`. La guía solo sugiere pruebas: nada se ejecuta desde ella.
+
+- El material es el del analista recortado a `INDICE.md` y `ENTRADAS-Y-SALIDAS.md` (`buildTestGuideMaterial`), ya sin valores de secretos (`redactSecrets`, `loadSecretValues`); se guarda como artefactos `material-*` de la propia ejecución y la lista que el runner puede pedir queda en `flow_run_test_guides.input_files`. `loadRunInputFiles` es el único sitio que decide los archivos de entrada de una ejecución: no sirvas un artefacto por otro camino. El branch (`workBranch`) se le pasa solo si algún paso dejó un `push` en `pushed`.
+- La guía es el artefacto `guia.json`, validado con `testGuideSchema` cada vez que se lee; el panel la pinta campo por campo como texto, nunca como HTML ni Markdown. La tabla no guarda la guía, solo las marcas (`results`, por id de paso): `PUT …/test-guide/:guideId/steps/:stepId` (`operador`) marca un paso con la guía bloqueada, audita sin la nota y exige nota si falló. Una guía nueva empieza sin marcas.
+- El feedback sale de las marcas (`buildFeedbackFromTestResults`) y entra por el `POST …/feedback` del analista, que no cambió. Si cambias el esquema de la guía, cambia la skill `guiar-pruebas` y su `guia-ejemplo.json` (que `seed.test.ts` compara con `exampleTestGuide`).
+- Cada paso lleva `fase` (`feliz` o `alterno`, por defecto `feliz`) y la guía `preparacion` (`local` y `nube`): campos con valor por defecto, porque los `guia.json` viejos se releen con el mismo esquema. El MD para la IA local sale de `buildTestGuideMarkdown` (`core`, en el panel; sin servidor ni LLM): en `nube` manda desplegar el branch completo antes de probar y los rechazos solo entran si se piden. Lo que cambie en el esquema se refleja en la skill, su ejemplo y esa función. Ver `docs/fases/guia-de-pruebas/G4-md-ia-local.md`.
+- Un agente de sistema nuevo se suma en `SYSTEM_AGENT_NAMES` y en lo que cuentan `bootstrap.test.ts`, `seed.test.ts` e `isolation.test.ts`.
+
+También en la lista de ejecuciones de flujo (`GET …/flow-runs`): `q` busca por pedido, branch (con o sin `code-mill/`), prefijo del id y título del caso, `latestPerCase=true` deja la última de cada pedido; el panel lo guarda en la dirección (`lib/flow-run-search.ts`). Detalle en `docs/fases/guia-de-pruebas/`.
+
 ## Agentes y secretos
 
 `SECRETS_MASTER_KEY` (32 bytes en base64 o hexadecimal) cifra los secretos con AES-256-GCM; es obligatoria, y `app` no arranca si no descifra los secretos que ya existen. El cifrado está en `apps/server/src/secrets/crypto.ts`. Las respuestas de secretos se arman con `publicSecretColumns` (sin `encrypted_value`); para usar un valor dentro del servidor está `readSecretValue`, que ninguna ruta debe devolver y que recibe el proyecto: un secreto de otro proyecto es uno que no existe (`null`).

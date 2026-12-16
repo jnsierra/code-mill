@@ -1,5 +1,6 @@
 import {
   FLOW_ANALYST_AGENT_NAME,
+  FLOW_TEST_GUIDE_AGENT_NAME,
   PROJECT_API_PREFIX,
   SKILL_IMPROVER_AGENT_NAME,
 } from '@code-mill/core';
@@ -211,6 +212,8 @@ function resourceRoutes(owner: Seeded) {
           .replace(':id', id)
           .replace(':version', '1')
           .replace(':key', 'paso')
+          .replace(':guideId', MISSING)
+          .replace(':stepId', 'paso')
           .replace(':artifactId', owner.artifactId),
       };
     });
@@ -239,6 +242,8 @@ function payloadFor(route: string, owner: Seeded): object | undefined {
     'POST /skill-improvements/:id/reject': null,
     'POST /flow-runs/:id/cancel': null,
     'POST /flow-runs/:id/feedback': { expected: 'una cosa', delivered: 'otra' },
+    'POST /flow-runs/:id/test-guide': null,
+    'PUT /flow-runs/:id/test-guide/:guideId/steps/:stepId': { resultado: 'paso' },
     'DELETE /slack-channels/:id': null,
     'DELETE /slack-users/:id': null,
   };
@@ -690,8 +695,12 @@ describe('un id de otro proyecto en el cuerpo tampoco existe', () => {
     expect((await preview(a)).statusCode).toBe(200);
   });
 
-  it('el mejorador y el analista se buscan en el proyecto: los de A no trabajan para B', async () => {
-    for (const name of [SKILL_IMPROVER_AGENT_NAME, FLOW_ANALYST_AGENT_NAME]) {
+  it('el mejorador, el analista y la guía se buscan en el proyecto: los de A no trabajan para B', async () => {
+    for (const name of [
+      SKILL_IMPROVER_AGENT_NAME,
+      FLOW_ANALYST_AGENT_NAME,
+      FLOW_TEST_GUIDE_AGENT_NAME,
+    ]) {
       await ok(a.admin, 'POST', `${a.api}/agents`, { name, ...agentPayload() });
     }
     // Las dos corridas tienen que haber terminado para poder analizarlas.
@@ -715,7 +724,13 @@ describe('un id de otro proyecto en el cuerpo tampoco existe', () => {
         payload: { expected: 'una cosa', delivered: 'otra' },
       });
 
-    for (const launch of [improve, analyze]) {
+    const guide = (owner: Seeded) =>
+      owner.operador.request({
+        method: 'POST',
+        url: `${owner.api}/flow-runs/${owner.flowRunId}/test-guide`,
+      });
+
+    for (const launch of [improve, analyze, guide]) {
       const inB = await launch(b);
       expect(inB.statusCode, inB.body).toBe(409);
       expect(inB.json<{ error: string }>().error).toMatch(/en este proyecto/);
@@ -729,9 +744,11 @@ describe('un id de otro proyecto en el cuerpo tampoco existe', () => {
       .innerJoin(agents, eq(agents.id, runs.agentId))
       .where(eq(runs.origin, 'panel'));
     const special = launched.filter((run) =>
-      [SKILL_IMPROVER_AGENT_NAME, FLOW_ANALYST_AGENT_NAME].includes(run.name),
+      [SKILL_IMPROVER_AGENT_NAME, FLOW_ANALYST_AGENT_NAME, FLOW_TEST_GUIDE_AGENT_NAME].includes(
+        run.name,
+      ),
     );
-    expect(special).toHaveLength(2);
+    expect(special).toHaveLength(3);
     for (const run of special) {
       expect(run.projectId).toBe(a.projectId);
       expect(run.agentProject).toBe(a.projectId);

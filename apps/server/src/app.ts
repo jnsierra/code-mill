@@ -15,6 +15,7 @@ import { registerMemberRoutes } from './routes/members.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerDashboardRoutes } from './routes/dashboard.js';
 import { registerFlowRunFeedbackRoutes } from './flows/feedback.js';
+import { registerFlowRunTestGuideRoutes } from './flows/test-guide.js';
 import { registerFlowRunRoutes } from './routes/flow-runs.js';
 import { registerFlowRoutes } from './routes/flows.js';
 import { registerProjectSlackRoutes } from './routes/project-slack.js';
@@ -153,6 +154,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
   registerSkillImprovementRoutes(app, options.db, artifacts);
   registerFlowRunRoutes(app, options.db);
   registerFlowRunFeedbackRoutes(app, options.db, artifacts, options.secretsKey);
+  registerFlowRunTestGuideRoutes(app, options.db, artifacts, options.secretsKey);
   registerDashboardRoutes(app, options.db);
   registerRunnerProtocolRoutes(app, options.db, artifacts, options.secretsKey);
 

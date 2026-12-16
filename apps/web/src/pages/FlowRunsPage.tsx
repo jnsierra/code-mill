@@ -3,6 +3,9 @@ import {
   conditionStepOutputSchema,
   fileDeliverySchema,
   flowRunDetailResponseSchema,
+  FLOW_RUN_SEARCH_MAX,
+  FLOW_RUN_STATUSES,
+  flowListResponseSchema,
   flowRunListResponseSchema,
   flowRunResponseSchema,
   flowStepStatusSchema,
@@ -18,17 +21,26 @@ import {
   type FlowRunSummary,
 } from '@code-mill/core';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo } from 'react';
-import { Link, useParams } from 'react-router';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams, useSearchParams } from 'react-router';
 import { apiRequest, errorMessage } from '../api.js';
 import { CopyButton } from '../CopyButton.js';
 import { FlowRunFeedback } from '../FlowRunFeedback.js';
+import { FlowRunTestGuide } from '../FlowRunTestGuide.js';
 import { ENGINE_LABELS } from '../EngineLogo.js';
 import { FlowGraph, type FlowGraphNodeState } from '../FlowGraph.js';
 import { Icon } from '../icons.js';
 import { formatDate } from '../lib/files.js';
 import { layoutFlowGraph, takenPath } from '../lib/flow-graph.js';
 import {
+  NO_FLOW_RUN_FILTERS,
+  flowRunListQuery,
+  hasFlowRunFilters,
+  readFlowRunFilters,
+  writeFlowRunFilters,
+} from '../lib/flow-run-search.js';
+import {
+  FLOW_RUN_STATUS_LABELS,
   FLOW_STEP_STATUS_TONES,
   flowRunDuration,
   flowRunWritesBranch,
@@ -55,7 +67,8 @@ export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; n
         <thead>
           <tr>
             <th>Flujo</th>
-            <th>Pedido</th>
+            <th>Caso</th>
+            <th>Branch</th>
             <th>Agente</th>
             <th>Estado</th>
             <th className="num">Duración</th>
@@ -74,7 +87,20 @@ export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; n
                   {flowRun.id.slice(0, 8)} · v{flowRun.flowVersion}
                 </span>
               </td>
-              <td className="wrap muted">{excerpt(flowRun.instruction, 80)}</td>
+              <td className="wrap">
+                <span>{excerpt(flowRun.instruction, 80)}</span>
+                {flowRun.caseTitle !== null && (
+                  <span className="cell-sub wrap">{excerpt(flowRun.caseTitle, 90)}</span>
+                )}
+              </td>
+              <td className="row-action">
+                <span className="mono muted">{flowRun.branchName}</span>
+                <CopyButton
+                  text={flowRun.branchName}
+                  className="button quiet small"
+                  label="Copiar branch"
+                />
+              </td>
               <td className="mono muted">{flowRun.agentName}</td>
               <td>
                 <FlowStatusBadge status={flowRun.status} />
@@ -96,14 +122,38 @@ export function FlowRunsTable({ flowRuns, now }: { flowRuns: FlowRunSummary[]; n
 
 export function FlowRunList() {
   const scope = useProjectScope();
+  const [params, setParams] = useSearchParams();
+  const filters = readFlowRunFilters(params);
+  const [text, setText] = useState(filters.q);
+
+  // La búsqueda viaja a la dirección un momento después de dejar de escribir.
+  useEffect(() => {
+    if (text === filters.q) return;
+    const timer = window.setTimeout(() => {
+      setParams(writeFlowRunFilters({ ...filters, q: text }), { replace: true });
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [text, filters, setParams]);
+
+  const search = flowRunListQuery(filters);
   const list = useQuery({
-    queryKey: scope.key(...FLOW_RUNS_KEY, 'list'),
+    queryKey: scope.key(...FLOW_RUNS_KEY, 'list', search),
     queryFn: () =>
-      apiRequest(scope.api('/flow-runs?limit=100'), { schema: flowRunListResponseSchema }),
+      apiRequest(scope.api(`/flow-runs?${search}`), { schema: flowRunListResponseSchema }),
     refetchInterval: 4000,
+  });
+  const flows = useQuery({
+    queryKey: scope.key('flows'),
+    queryFn: () => apiRequest(scope.api('/flows'), { schema: flowListResponseSchema }),
   });
   const flowRuns = list.data?.flowRuns ?? [];
   const now = useNow(flowRuns.some((flowRun) => !isTerminalFlowRunStatus(flowRun.status)));
+  const filtered = hasFlowRunFilters(filters);
+  const change = (changes: Partial<typeof filters>) => {
+    setParams(writeFlowRunFilters({ ...filters, ...changes }), { replace: true });
+  };
 
   return (
     <section className="stack">
@@ -119,13 +169,96 @@ export function FlowRunList() {
           </p>
         </div>
       </div>
+      <form
+        className="card filters"
+        aria-label="Filtros"
+        onSubmit={(event) => {
+          event.preventDefault();
+        }}
+      >
+        <label className="grow">
+          Buscar caso, branch o id
+          <input
+            type="search"
+            className={text === '' ? undefined : 'active'}
+            value={text}
+            placeholder="DA-69, code-mill/c69319a8…"
+            maxLength={FLOW_RUN_SEARCH_MAX}
+            onChange={(event) => {
+              setText(event.target.value);
+            }}
+          />
+        </label>
+        <label>
+          Estado
+          <select
+            className={filters.status === '' ? undefined : 'active'}
+            value={filters.status}
+            onChange={(event) => {
+              const status = flowRunStatusSchema.safeParse(event.target.value);
+              change({ status: status.success ? status.data : '' });
+            }}
+          >
+            <option value="">Todos</option>
+            {FLOW_RUN_STATUSES.map((status) => (
+              <option key={status} value={status}>
+                {FLOW_RUN_STATUS_LABELS[status]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Flujo
+          <select
+            className={filters.flowId === '' ? undefined : 'active'}
+            value={filters.flowId}
+            onChange={(event) => {
+              change({ flowId: event.target.value });
+            }}
+          >
+            <option value="">Todos</option>
+            {(flows.data?.flows ?? []).map((flow) => (
+              <option key={flow.id} value={flow.id}>
+                {flow.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={filters.latestPerCase}
+            onChange={(event) => {
+              change({ latestPerCase: event.target.checked });
+            }}
+          />
+          Solo la última de cada caso
+        </label>
+        {filtered && (
+          <button
+            type="button"
+            className="button quiet"
+            onClick={() => {
+              setText('');
+              setParams(writeFlowRunFilters(NO_FLOW_RUN_FILTERS), { replace: true });
+            }}
+          >
+            Quitar filtros
+          </button>
+        )}
+      </form>
       {list.isPending && <Loading label="Cargando ejecuciones de flujo…" rows={5} />}
       {list.isError && (
         <p className="notice error" role="alert">
           {errorMessage(list.error)}
         </p>
       )}
-      {list.data && flowRuns.length === 0 && (
+      {list.data && flowRuns.length === 0 && filtered && (
+        <Empty title="Nada coincide">
+          Prueba con otra clave de caso, el branch completo o los primeros caracteres del id.
+        </Empty>
+      )}
+      {list.data && flowRuns.length === 0 && !filtered && (
         <Empty title="Ningún flujo ha corrido">
           Asigna un flujo a un agente y lánzalo desde "Nueva ejecución".
         </Empty>
@@ -889,6 +1022,14 @@ function FlowRunDetail({ id }: { id: string }) {
           skills que estaban vigentes al lanzarlo.
         </p>
       </div>
+
+      <FlowRunTestGuide
+        key={`guia-${id}`}
+        flowRunId={id}
+        branchName={flowRun.branchName}
+        pushed={pushedRepos.length > 0}
+        finished={finished}
+      />
 
       <h2>Pasos</h2>
       <FlowRunGraph

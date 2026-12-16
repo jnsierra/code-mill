@@ -3,6 +3,7 @@ import {
   CLAUDE_HOST_ACCOUNT_TOOLS,
   ENGINES,
   FLOW_ANALYST_AGENT_NAME,
+  FLOW_TEST_GUIDE_AGENT_NAME,
   SKILL_IMPROVER_AGENT_NAME,
   agentDetailResponseSchema,
   agentListResponseSchema,
@@ -63,7 +64,11 @@ import { useProjectScope } from '../project.js';
 const AGENTS_KEY = ['agents'] as const;
 
 /** Agentes que cada proyecto trae de fábrica y que el servidor busca por su nombre. */
-const SYSTEM_AGENTS: readonly string[] = [SKILL_IMPROVER_AGENT_NAME, FLOW_ANALYST_AGENT_NAME];
+const SYSTEM_AGENTS: readonly string[] = [
+  SKILL_IMPROVER_AGENT_NAME,
+  FLOW_ANALYST_AGENT_NAME,
+  FLOW_TEST_GUIDE_AGENT_NAME,
+];
 
 export function AgentsPage() {
   return (
@@ -129,7 +134,7 @@ function AgentList() {
                         {' '}
                         <span
                           className="badge outline"
-                          title="Lo usa la fábrica (mejora de skills o informe de una corrida). Si se desactiva o se renombra, esa función deja de estar disponible en este proyecto."
+                          title="Lo usa la fábrica (mejora de skills, informe o guía de pruebas de una corrida). Si se desactiva o se renombra, esa función deja de estar disponible en este proyecto."
                         >
                           de sistema
                         </span>

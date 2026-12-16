@@ -1,0 +1,10 @@
+{
+  "name": "guia-de-pruebas",
+  "description": "Arma, para una corrida terminada de un flujo, la guía de pruebas que una persona sigue paso a paso antes de aceptar el branch. Solo lee: deja una guía corta y concreta, y una persona decide.",
+  "engine": "claude",
+  "model": "opus",
+  "maxDurationSeconds": 1800,
+  "maxTurns": 120,
+  "disallowedTools": ["WebFetch", "WebSearch"],
+  "skills": ["guiar-pruebas"]
+}

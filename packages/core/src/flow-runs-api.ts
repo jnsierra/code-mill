@@ -28,12 +28,26 @@ export const launchFlowRunRequestSchema = z.object({
 });
 export type LaunchFlowRunRequest = z.input<typeof launchFlowRunRequestSchema>;
 
+/** Largo máximo de lo que se busca en la lista de ejecuciones de flujo. */
+export const FLOW_RUN_SEARCH_MAX = 100;
+
 export const flowRunListQuerySchema = z.object({
   status: flowRunStatusSchema.optional(),
   agentId: z.uuid().optional(),
   flowId: z.uuid().optional(),
+  /**
+   * Búsqueda libre: el pedido (la clave del caso, `DA-69`), el branch (`code-mill/c69319a8`, con o
+   * sin el prefijo), el comienzo del id o el título del caso. Sin distinguir mayúsculas.
+   */
+  q: z.string().trim().max(FLOW_RUN_SEARCH_MAX).optional(),
+  /** Solo la corrida más reciente de cada pedido (cada caso corre varias veces). */
+  latestPerCase: z
+    .enum(['true', 'false'])
+    .transform((value) => value === 'true')
+    .optional(),
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
+export type FlowRunListQuery = z.input<typeof flowRunListQuerySchema>;
 
 /** Una ejecución de flujo como la muestra el panel, con los nombres de lo que referencia. */
 export const flowRunSummarySchema = z.object({
@@ -41,6 +55,8 @@ export const flowRunSummarySchema = z.object({
   status: flowRunStatusSchema,
   origin: runOriginSchema,
   instruction: z.string(),
+  /** Título del caso, si algún paso lo dejó en su salida (`titulo`). */
+  caseTitle: z.string().nullable(),
   flowId: z.uuid(),
   flowName: z.string(),
   flowVersion: z.number().int(),

@@ -11,6 +11,7 @@ const EXPECTED_TABLES = [
   'flow_run_events',
   'flow_run_feedback',
   'flow_run_steps',
+  'flow_run_test_guides',
   'flow_runs',
   'flow_versions',
   'flows',

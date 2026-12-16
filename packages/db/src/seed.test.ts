@@ -8,6 +8,8 @@ import {
   createAgentRequestSchema,
   createProjectRequestSchema,
   exampleFlowFeedbackReport,
+  exampleTestGuide,
+  testGuideSchema,
   flowFeedbackReportSchema,
   parseSkillMd,
   settingsSchema,
@@ -57,6 +59,7 @@ describe('datos iniciales del repo', () => {
         'analizar-sonar',
         'explorar-repo',
         'figma-desarrollo',
+        'guiar-pruebas',
         'mejorar-skill',
         'preparar-java',
         'preparar-node',
@@ -67,6 +70,7 @@ describe('datos iniciales del repo', () => {
         'agente-question',
         'analista-de-corridas',
         'dev-directo',
+        'guia-de-pruebas',
         'mejorador-de-skills',
         'padre-orquestador-api',
         'padre-orquestador-movil',
@@ -123,6 +127,27 @@ describe('datos iniciales del repo', () => {
     // La muestra que lee el agente es la misma que valida el servidor.
     const sample: unknown = JSON.parse(files[0]?.content.toString() ?? '');
     expect(flowFeedbackReportSchema.parse(sample)).toEqual(exampleFlowFeedbackReport());
+  });
+
+  it('la guía de pruebas queda con su skill, y la guía de muestra cumple el esquema', async () => {
+    const { db } = database;
+    const [guide] = await db
+      .select({ engine: agentVersions.engine, disallowedTools: agentVersions.disallowedTools })
+      .from(agents)
+      .innerJoin(agentVersions, eq(agentVersions.agentId, agents.id))
+      .where(eq(agents.name, 'guia-de-pruebas'));
+    expect(guide).toEqual({ engine: 'claude', disallowedTools: ['WebFetch', 'WebSearch'] });
+
+    const files = await db
+      .select({ path: skillFiles.path, content: skillFiles.content })
+      .from(skillFiles)
+      .innerJoin(skillVersions, eq(skillVersions.id, skillFiles.skillVersionId))
+      .innerJoin(skills, eq(skills.id, skillVersions.skillId))
+      .where(eq(skills.name, 'guiar-pruebas'));
+    expect(files.map((file) => file.path)).toEqual(['guia-ejemplo.json']);
+    // La muestra que lee el agente es la misma que valida el servidor.
+    const sample: unknown = JSON.parse(files[0]?.content.toString() ?? '');
+    expect(testGuideSchema.parse(sample)).toEqual(exampleTestGuide());
   });
 
   it('los agentes padre quedan con la skill que prepara Node y su script adjunto', async () => {
@@ -201,9 +226,12 @@ describe('datos iniciales del repo', () => {
       .select({ name: agents.name, disallowedTools: agentVersions.disallowedTools })
       .from(agentVersions)
       .innerJoin(agents, eq(agents.id, agentVersions.agentId));
-    expect(versions).toHaveLength(8);
-    // El analista de corridas es el único que las declara: no navega fuera del proyecto.
-    const plain = versions.filter((version) => version.name !== FLOW_ANALYST_AGENT_NAME);
+    expect(versions).toHaveLength(9);
+    // El analista de corridas y la guía de pruebas son los únicos que las declaran: no navegan
+    // fuera del proyecto.
+    const plain = versions.filter(
+      (version) => version.name !== FLOW_ANALYST_AGENT_NAME && version.name !== 'guia-de-pruebas',
+    );
     expect(plain.map((version) => version.disallowedTools)).toEqual(plain.map(() => []));
   });
 
@@ -223,7 +251,7 @@ describe('datos iniciales del repo', () => {
 
     expect(again.created).toEqual({ projects: [], skills: [], agents: [] });
     expect(await database.db.select().from(projects)).toHaveLength(1);
-    expect(await database.db.select().from(agentVersions)).toHaveLength(8);
+    expect(await database.db.select().from(agentVersions)).toHaveLength(9);
   });
 
   it('al arrancar no recrea lo que un administrador borró', async () => {

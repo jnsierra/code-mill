@@ -41,6 +41,7 @@ El diseño está en la sección "Flujos (0.1)" de [`../arquitectura.md`](../arqu
 | Flujo de desarrollo desde Jira | [flujo-desarrollo-jira.md](flujo-desarrollo-jira.md) | Con la clave de un caso refinado: valida caso e insumos, lleva la traza en Jira, programa por sistema con Claude, revisa con Codex y entrega el branch; informe de avance cada 5 min en el hilo | Construido y probado de punta a punta con un caso de Web (7 dic 2026); falta probarlo desde Slack y con Móvil y Backend. Estado por fase en su archivo |
 | Informe de una corrida | [informe-de-corrida.md](informe-de-corrida.md) | En el detalle de una corrida terminada, una persona dice qué esperaba y qué se entregó, y el agente `analista-de-corridas` deja un informe con la causa, sugerencias por pieza y predicciones; solo sugiere | Construido y probado a mano con el runner simulado (9 dic 2026); falta probarlo con un motor real |
 | Refinador: viabilidad y subtareas | [agente-refinador.md](agente-refinador.md) | `agente-refinador` dice cuándo un requerimiento no se puede generar y para; cuando sí, al publicar crea subtareas `[Validar]` y `[Configurar]` de lo que depende de una persona | Guardado en el panel (agente v5, 10 dic 2026); sin probar con un caso real |
+| Revisar una corrida desde el panel | [guia-de-pruebas/README.md](guia-de-pruebas/README.md) | Buscar la corrida (G1), guía de pruebas hecha por un agente (G2) y feedback por paso (G3) | G1 a G3 terminadas (14 dic 2026); falta la prueba real con `sbx` |
 
 ### Pruebas manuales del 4 dic 2026
 

@@ -1,5 +1,6 @@
 import {
   FLOW_ANALYST_AGENT_NAME,
+  FLOW_TEST_GUIDE_AGENT_NAME,
   SKILL_IMPROVER_AGENT_NAME,
   createAgentRequestSchema,
   type User,
@@ -14,9 +15,13 @@ const { agents, projects, skills } = schema;
 
 /**
  * Agentes de sistema: los que el propio code-mill lanza por su nombre dentro de cada proyecto
- * (mejora de skills e informe de una corrida). Todo proyecto necesita los suyos.
+ * (mejora de skills, informe y guía de pruebas de una corrida). Todo proyecto necesita los suyos.
  */
-export const SYSTEM_AGENT_NAMES = [SKILL_IMPROVER_AGENT_NAME, FLOW_ANALYST_AGENT_NAME] as const;
+export const SYSTEM_AGENT_NAMES = [
+  SKILL_IMPROVER_AGENT_NAME,
+  FLOW_ANALYST_AGENT_NAME,
+  FLOW_TEST_GUIDE_AGENT_NAME,
+] as const;
 
 export interface BootstrapOptions {
   /** Carpeta de datos iniciales (`seeds/`): de ahí salen los agentes de sistema y sus skills. */

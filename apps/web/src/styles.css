@@ -957,6 +957,16 @@ tr.row-link {
   position: relative;
 }
 
+/* Lo que se puede pulsar dentro de una fila enlazada queda por encima del enlace que la cubre. */
+tr.row-link td.row-action > * {
+  position: relative;
+  z-index: 1;
+}
+
+tr.row-link td.row-action {
+  white-space: nowrap;
+}
+
 tr.row-link:hover td {
   background: var(--brand-soft);
 }
@@ -1501,6 +1511,19 @@ details.card > summary {
   min-width: 9rem;
   color: var(--text-2);
   font-size: var(--fs-label);
+}
+
+.filters label.grow {
+  min-width: 16rem;
+  flex: 1 1 16rem;
+}
+
+.filters label.check {
+  display: inline-flex;
+  min-width: 0;
+  height: var(--h-control);
+  align-items: center;
+  gap: var(--s-2);
 }
 
 .filters .active {
@@ -2874,4 +2897,119 @@ button.flow-node:hover .flow-node-key {
 
 .usage-bar.st-cancelled > span {
   background: var(--st-cancelled);
+}
+
+/* ---------- Guía de pruebas de una corrida ---------- */
+
+.test-guide-git code {
+  overflow-wrap: anywhere;
+}
+
+.test-guide-export {
+  padding: var(--s-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+.test-guide-export fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.test-guide-edge > summary {
+  cursor: pointer;
+  margin-bottom: var(--s-3);
+}
+
+.test-guide-progress {
+  margin: 0;
+  color: var(--text-2);
+}
+
+.test-steps {
+  display: grid;
+  gap: var(--s-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.test-step {
+  display: grid;
+  gap: var(--s-3);
+  padding: var(--s-4);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+
+.test-step.is-paso {
+  border-left-color: var(--st-done);
+}
+
+.test-step.is-fallo {
+  border-left-color: var(--st-failed);
+}
+
+.test-step.is-no-probe {
+  border-left-color: var(--st-queued);
+}
+
+.test-step-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+}
+
+.test-step-head .feedback-tag {
+  margin-left: var(--s-2);
+}
+
+.test-step-number {
+  display: inline-flex;
+  min-width: 1.75rem;
+  height: 1.75rem;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-weight: 600;
+}
+
+.test-step-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-4);
+}
+
+.test-step-readonly {
+  margin: 0;
+}
+
+.button.mark-paso[aria-pressed='true'] {
+  border-color: var(--st-done);
+  background: var(--st-done-bg);
+  color: var(--st-done);
+}
+
+.button.mark-fallo[aria-pressed='true'] {
+  border-color: var(--st-failed);
+  background: var(--st-failed-bg);
+  color: var(--st-failed);
+}
+
+.button.mark-no-probe[aria-pressed='true'] {
+  border-color: var(--st-queued);
+  background: var(--st-queued-bg);
+  color: var(--st-queued);
+}
+
+@media (max-width: 720px) {
+  .test-step-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

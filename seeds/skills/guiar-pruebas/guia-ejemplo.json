@@ -1,0 +1,37 @@
+{
+  "resumen": "Cambiar el correo exige antes un segundo factor propio de esa operación.",
+  "antesDeEmpezar": ["Un usuario de prueba con correo verificado."],
+  "preparacion": {
+    "local": [
+      "Levanta el backend con `./mvnw spring-boot:run` y apunta la app a http://localhost:8080."
+    ],
+    "nube": [
+      "Despliega el branch del backend y de la app en el ambiente dev con el pipeline `deploy-dev`.",
+      "Espera a que termine y apunta la app a la URL de dev."
+    ]
+  },
+  "pasos": [
+    {
+      "id": "cambio-con-factor",
+      "sistema": "movil",
+      "fase": "feliz",
+      "titulo": "Cambiar el correo con el segundo factor",
+      "hacer": [
+        "Abre Perfil y toca «Cambiar correo».",
+        "Escribe el código que llega al correo actual.",
+        "Escribe el correo nuevo y confirma."
+      ],
+      "esperado": "El correo queda cambiado y la app lo muestra.",
+      "datos": "Usuario de prueba del ambiente dev."
+    },
+    {
+      "id": "cambio-sin-factor",
+      "sistema": "backend",
+      "fase": "alterno",
+      "titulo": "Rechazar el cambio sin segundo factor",
+      "hacer": ["Envía la solicitud de cambio de correo sin la prueba de segundo factor."],
+      "esperado": "La respuesta es 403 y el correo no cambia."
+    }
+  ],
+  "noProbar": ["El resto de la pantalla de Perfil no cambió."]
+}

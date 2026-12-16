@@ -3,6 +3,7 @@ export * from './agents.js';
 export * from './engine-usage.js';
 export * from './enums.js';
 export * from './flow-run-feedback.js';
+export * from './flow-run-test-guides.js';
 export * from './flow-runs.js';
 export * from './flows.js';
 export * from './projects.js';

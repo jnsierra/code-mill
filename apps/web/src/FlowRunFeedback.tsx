@@ -19,7 +19,7 @@ import { StatusBadge } from './StatusBadge.js';
 import { useCanOperate } from './session.js';
 import { useProjectScope } from './project.js';
 
-const feedbackKey = (flowRunId: string) => ['flow-run-feedback', flowRunId] as const;
+export const feedbackKey = (flowRunId: string) => ['flow-run-feedback', flowRunId] as const;
 
 interface Props {
   flowRunId: string;

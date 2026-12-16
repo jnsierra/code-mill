@@ -1090,6 +1090,77 @@ describe('cancelar', () => {
   });
 });
 
+describe('buscar en la lista', () => {
+  const listOf = async (query: string, as: LoggedIn = lector): Promise<string[]> => {
+    const response = await as.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/flow-runs?${query}`,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    return flowRunListResponseSchema.parse(response.json()).flowRuns.map((row) => row.id);
+  };
+
+  it('encuentra por la clave del caso, el branch con y sin prefijo, el id y el título', async () => {
+    const first = await launch(threeSteps(), 'BUS-69');
+    const second = await launch(threeSteps(), 'BUS-70');
+    await advance();
+    await ctx.database.db
+      .update(flowRunSteps)
+      .set({ output: { titulo: 'Cambiar el correo con segundo factor' } })
+      .where(eq(flowRunSteps.flowRunId, first));
+    const branch = (await detailOf(first)).flowRun.branchName;
+
+    expect(await listOf('q=bus-69')).toEqual([first]);
+    expect(await listOf(`q=${encodeURIComponent(branch)}`)).toEqual([first]);
+    expect(await listOf(`q=${encodeURIComponent(branch.replace('code-mill/', ''))}`)).toEqual([
+      first,
+    ]);
+    expect(await listOf(`q=${second.slice(0, 8)}`)).toEqual([second]);
+    expect(await listOf(`q=${encodeURIComponent('SEGUNDO factor')}`)).toEqual([first]);
+    expect(await listOf('q=BUS-99')).toEqual([]);
+    expect((await detailOf(first)).flowRun.caseTitle).toBe('Cambiar el correo con segundo factor');
+    expect((await detailOf(second)).flowRun.caseTitle).toBeNull();
+  });
+
+  it('un comodín de LIKE escrito por la persona se busca tal cual', async () => {
+    const id = await launch(threeSteps(), 'COMODIN_100%');
+    expect(await listOf(`q=${encodeURIComponent('100%')}`)).toEqual([id]);
+    expect(await listOf(`q=${encodeURIComponent('%')}`)).toEqual([id]);
+    expect(await listOf(`q=${encodeURIComponent('COMODIN_1')}`)).toEqual([id]);
+    expect(await listOf(`q=${encodeURIComponent('COMODIN-1')}`)).toEqual([]);
+  });
+
+  it('latestPerCase deja solo la corrida más reciente de cada pedido', async () => {
+    const older = await launch(threeSteps(), 'CASO-REP');
+    const newer = await launch(threeSteps(), ' caso-rep ');
+    const other = await launch(threeSteps(), 'CASO-OTRO');
+    const all = await listOf('q=CASO-&limit=50');
+    expect(all).toEqual(expect.arrayContaining([older, newer, other]));
+    const latest = await listOf('q=CASO-&latestPerCase=true');
+    expect(latest).toEqual(expect.arrayContaining([newer, other]));
+    expect(latest).not.toContain(older);
+  });
+
+  it('no encuentra corridas de otro proyecto', async () => {
+    const id = await launch(threeSteps(), 'AISLADA-1');
+    const foreign = await ctx.loginAs('lector', { projectId: ctx.otherProjectId });
+    const response = await foreign.request({
+      method: 'GET',
+      url: `${ctx.otherProjectApi}/flow-runs?q=AISLADA-1`,
+    });
+    expect(flowRunListResponseSchema.parse(response.json()).flowRuns).toEqual([]);
+    expect(await listOf('q=AISLADA-1')).toEqual([id]);
+  });
+
+  it('rechaza una búsqueda demasiado larga', async () => {
+    const response = await lector.request({
+      method: 'GET',
+      url: `${ctx.projectApi}/flow-runs?q=${'a'.repeat(101)}`,
+    });
+    expect(response.statusCode).toBe(400);
+  });
+});
+
 describe('paso Revisión', () => {
   /** Un autor que escribe, su revisor y un paso final que solo corre si la revisión deja seguir. */
   const reviewed = (maxRounds = 2, extra: Record<string, unknown> = {}) => ({

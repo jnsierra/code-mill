@@ -9,6 +9,7 @@ import {
   userRoleSchema,
 } from './enums.js';
 import { flowFeedbackInputFileSchema } from './flow-feedback.js';
+import { testGuideResultsSchema } from './flow-test-guide.js';
 import { flowRunStatusSchema, flowStepStatusSchema } from './flow-run-status.js';
 import { flowDefinitionSchema } from './flows.js';
 import { agentParametersSchema, externalApisSchema } from './external-apis.js';
@@ -343,6 +344,22 @@ export const flowRunFeedbackSchema = z.object({
   updatedAt: date,
 });
 export type FlowRunFeedback = z.infer<typeof flowRunFeedbackSchema>;
+
+export const flowRunTestGuideSchema = z.object({
+  id,
+  /** Corrida cuyo branch se prueba. */
+  flowRunId: id,
+  /** Ejecución del agente que redacta la guía. */
+  generationRunId: id,
+  /** Lo único que el runner puede pedir como insumo de esa ejecución. */
+  inputFiles: z.array(flowFeedbackInputFileSchema),
+  /** Marcas de la persona por identificador de paso de la guía. */
+  results: testGuideResultsSchema,
+  createdByUserId: id.nullable(),
+  createdAt: date,
+  updatedAt: date,
+});
+export type FlowRunTestGuide = z.infer<typeof flowRunTestGuideSchema>;
 
 // ---------- Runners ----------
 

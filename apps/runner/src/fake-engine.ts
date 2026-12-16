@@ -8,7 +8,9 @@ import {
   SANDBOX_INPUTS_DIR,
   SANDBOX_OUTPUT_DIR,
   SANDBOX_OUTPUT_FILE,
+  FLOW_TEST_GUIDE_ARTIFACT,
   exampleFlowFeedbackReport,
+  exampleTestGuide,
   exampleFlowOutput,
   flowOutputSchema,
   compareText,
@@ -138,6 +140,19 @@ export function fakeEngineScript(
         `${JSON.stringify(exampleFlowFeedbackReport(), null, 2)}\n`,
       );
       say(`Informe simulado: ${FLOW_FEEDBACK_REPORT_ARTIFACT}.`);
+    }
+    // La guía de pruebas de una corrida: una de ejemplo, con la forma que valida el servidor.
+    if (
+      sandboxRoot !== undefined &&
+      (argv.at(-1) ?? '').includes(`llamado ${FLOW_TEST_GUIDE_ARTIFACT}`)
+    ) {
+      const dir = join(sandboxRoot, sandbox, SANDBOX_ARTIFACTS_DIR);
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, FLOW_TEST_GUIDE_ARTIFACT),
+        `${JSON.stringify(exampleTestGuide(), null, 2)}\n`,
+      );
+      say(`Guía simulada: ${FLOW_TEST_GUIDE_ARTIFACT}.`);
     }
     if (options.artifacts === true && sandboxRoot !== undefined) {
       const received = await filesUnder(join(sandboxRoot, sandbox, SANDBOX_INPUTS_DIR));

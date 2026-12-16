@@ -68,7 +68,7 @@ const seconds = (from: Date, to: Date | null): number | null =>
  * Todo lo que el analista necesita saber de una corrida, leído de la base. Solo lecturas: se
  * hace antes de la transacción que lanza el análisis.
  */
-async function loadFeedbackRun(
+export async function loadFeedbackRun(
   db: Db,
   projectId: string,
   flowRunId: string,
@@ -340,7 +340,7 @@ async function loadFeedbackRun(
  * Es un uso del valor dentro del servidor: no se devuelve ni se registra. Un secreto que ya no
  * existe o no se puede leer se salta: no hay nada suyo que buscar.
  */
-async function loadSecretValues(
+export async function loadSecretValues(
   db: Db,
   key: Buffer,
   projectId: string,

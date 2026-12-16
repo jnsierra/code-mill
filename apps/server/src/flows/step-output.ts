@@ -11,7 +11,7 @@ import { schema } from '@code-mill/db';
 import { eq } from 'drizzle-orm';
 import type { DbOrTx } from '../skills/service.js';
 
-const { flowRunFeedback, flowRunSteps, flowRuns, flowVersions } = schema;
+const { flowRunFeedback, flowRunSteps, flowRunTestGuides, flowRuns, flowVersions } = schema;
 
 /**
  * Esquema de la salida estructurada que declara el paso de un flujo, o `null` si no declara
@@ -139,6 +139,8 @@ export async function loadStepInputFiles(
  * - El paso de un flujo recibe los que el motor eligió (`loadStepInputFiles`).
  * - La ejecución que analiza una corrida recibe los de `flow_run_feedback.input_files`: el
  *   material que generó el servidor y los artefactos elegidos de los pasos de esa corrida.
+ * - La que redacta la guía de pruebas de una corrida recibe los de `flow_run_test_guides.input_files`
+ *   (el material que generó el servidor).
  * - Cualquier otra, ninguno.
  */
 export async function loadRunInputFiles(
@@ -150,6 +152,14 @@ export async function loadRunInputFiles(
     .select({ inputFiles: flowRunFeedback.inputFiles })
     .from(flowRunFeedback)
     .where(eq(flowRunFeedback.analysisRunId, run.id));
-  const parsed = flowFeedbackInputFilesSchema.safeParse(row?.inputFiles);
+  if (row) {
+    const parsed = flowFeedbackInputFilesSchema.safeParse(row.inputFiles);
+    return parsed.success ? parsed.data : [];
+  }
+  const [guide] = await db
+    .select({ inputFiles: flowRunTestGuides.inputFiles })
+    .from(flowRunTestGuides)
+    .where(eq(flowRunTestGuides.generationRunId, run.id));
+  const parsed = flowFeedbackInputFilesSchema.safeParse(guide?.inputFiles);
   return parsed.success ? parsed.data : [];
 }

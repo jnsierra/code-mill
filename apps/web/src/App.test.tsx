@@ -1278,6 +1278,7 @@ describe('App', () => {
       status: 'running',
       origin: 'panel',
       instruction: 'El botón de pagar no responde',
+      caseTitle: null,
       flowId: '55555555-5555-4555-8555-555555555555',
       flowName: 'flujo-de-desarrollo',
       flowVersion: 3,
@@ -1404,7 +1405,7 @@ describe('App', () => {
         ['flow-runs', id],
         { flowRun: { ...flowRun, ...changes }, steps: stepList, events, pushedRepos: [] },
       ],
-      [['flow-runs', 'list'], { flowRuns: [{ ...flowRun, ...changes }] }],
+      [['flow-runs', 'list', 'limit=100'], { flowRuns: [{ ...flowRun, ...changes }] }],
       [
         ['flows', flowRun.flowId, 'version', flowRun.flowVersion],
         { id: runId, version: 3, createdAt: now, createdByEmail: null, definition },

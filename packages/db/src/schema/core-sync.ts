@@ -32,6 +32,7 @@ export type CoreSync = AllTrue<
     Same<Row<typeof schema.flowRunSteps>, core.FlowRunStep>,
     Same<Row<typeof schema.flowRunEvents>, core.FlowRunEvent>,
     Same<Row<typeof schema.flowRunFeedback>, core.FlowRunFeedback>,
+    Same<Row<typeof schema.flowRunTestGuides>, core.FlowRunTestGuide>,
     Same<Omit<Row<typeof schema.runners>, 'tokenHash'>, core.Runner>,
     Same<Row<typeof schema.engineUsage>, core.EngineUsage>,
     Same<Row<typeof schema.runs>, core.Run>,

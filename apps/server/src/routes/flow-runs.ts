@@ -10,7 +10,7 @@ import {
   type FlowRunSummary,
 } from '@code-mill/core';
 import { schema, type Db } from '@code-mill/db';
-import { asc, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { asc, desc, eq, ilike, inArray, or, sql, type SQL } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { requireAuth, requireProject } from '../auth/access-control.js';
 import { createFlowRun, pushedRepos, requestFlowCancel } from '../flows/service.js';
@@ -33,7 +33,48 @@ const {
   users,
 } = schema;
 
+/**
+ * Título del caso: el campo `titulo` de la salida de algún paso de la corrida (en `desarrollo-jira`
+ * lo deja el paso `caso`). SQL escrito a mano porque Drizzle deja sin calificar las columnas de
+ * una subconsulta correlacionada.
+ */
+const caseTitle = sql<string | null>`(
+  select s.output ->> 'titulo' from flow_run_steps s
+  where s.flow_run_id = ${flowRuns.id} and jsonb_typeof(s.output -> 'titulo') = 'string'
+  order by s.created_at, s.id limit 1
+)`;
+
+/** Escapa lo que `LIKE` toma como comodín: lo que escribe una persona se busca tal cual. */
+function likeContains(text: string): string {
+  return `%${text.replace(/[\\%_]/g, '\\$&')}%`;
+}
+
+/** La condición de la búsqueda libre de la lista (ver `flowRunListQuerySchema.q`). */
+function searchCondition(q: string): SQL | undefined {
+  const withoutPrefix = q.replace(/^code-mill\//i, '');
+  return or(
+    ilike(flowRuns.instruction, likeContains(q)),
+    ilike(flowRuns.branchName, likeContains(q)),
+    ilike(sql`${flowRuns.id}::text`, `${withoutPrefix.replace(/[\\%_]/g, '\\$&')}%`),
+    sql`exists (
+      select 1 from flow_run_steps s
+      where s.flow_run_id = ${flowRuns.id}
+        and jsonb_typeof(s.output -> 'titulo') = 'string'
+        and s.output ->> 'titulo' ilike ${likeContains(q)}
+    )`,
+  );
+}
+
+/** Que no exista otra corrida más reciente del mismo pedido en el proyecto. */
+const isLatestOfCase = sql`not exists (
+  select 1 from flow_runs newer
+  where newer.project_id = ${flowRuns.projectId}
+    and lower(btrim(newer.instruction)) = lower(btrim(${flowRuns.instruction}))
+    and (newer.created_at, newer.id) > (${flowRuns.createdAt}, ${flowRuns.id})
+)`;
+
 const summaryColumns = {
+  caseTitle,
   id: flowRuns.id,
   status: flowRuns.status,
   origin: flowRuns.origin,
@@ -103,6 +144,8 @@ export function registerFlowRunRoutes(app: FastifyInstance, db: Db): void {
       query.status ? eq(flowRuns.status, query.status) : undefined,
       query.agentId ? eq(flowRuns.agentId, query.agentId) : undefined,
       query.flowId ? eq(flowRuns.flowId, query.flowId) : undefined,
+      query.q ? searchCondition(query.q) : undefined,
+      query.latestPerCase ? isLatestOfCase : undefined,
     );
     return { flowRuns: await selectFlowRuns(db, where, query.limit) };
   });

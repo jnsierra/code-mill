@@ -1,4 +1,8 @@
-import { FLOW_ANALYST_AGENT_NAME, SKILL_IMPROVER_AGENT_NAME } from '@code-mill/core';
+import {
+  FLOW_ANALYST_AGENT_NAME,
+  FLOW_TEST_GUIDE_AGENT_NAME,
+  SKILL_IMPROVER_AGENT_NAME,
+} from '@code-mill/core';
 import { schema, seedDatabase } from '@code-mill/db';
 import { and, asc, eq, inArray } from 'drizzle-orm';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +28,7 @@ const {
 } = schema;
 
 const REPO_SEEDS = fileURLToPath(new URL('../../../seeds', import.meta.url));
-const SYSTEM_SKILLS = ['analizar-corrida', 'mejorar-skill'];
+const SYSTEM_SKILLS = ['analizar-corrida', 'guiar-pruebas', 'mejorar-skill'];
 
 let ctx: TestContext;
 let root: LoggedIn;
@@ -130,7 +134,7 @@ afterAll(async () => {
 });
 
 describe('crear un proyecto', () => {
-  it('nace con el mejorador y el analista, iguales a los que carga `seedDatabase`', async () => {
+  it('nace con el mejorador, el analista y la guía de pruebas, iguales a los que carga `seedDatabase`', async () => {
     const created = await root.request({
       method: 'POST',
       url: '/api/projects',
@@ -142,6 +146,7 @@ describe('crear un proyecto', () => {
     const content = await systemContent(project.id);
     expect(content.map((agent) => agent.name)).toEqual([
       FLOW_ANALYST_AGENT_NAME,
+      FLOW_TEST_GUIDE_AGENT_NAME,
       SKILL_IMPROVER_AGENT_NAME,
     ]);
     expect(content.flatMap((agent) => agent.skills.map((skill) => skill.name))).toEqual(
@@ -170,6 +175,8 @@ describe('crear un proyecto', () => {
       'agent.create',
       'skill.create',
       'agent.create',
+      'skill.create',
+      'agent.create',
     ]);
     expect(new Set(audit.map((entry) => entry.actorUserId))).toEqual(new Set([root.user.id]));
     expect(audit[1]?.details).toMatchObject({ name: 'mejorar-skill', source: 'bootstrap' });
@@ -182,6 +189,7 @@ describe('crear un proyecto', () => {
     const list = await root.request({ method: 'GET', url: `${ctx.apiOf(project.id)}/agents` });
     expect(list.json<{ agents: { name: string }[] }>().agents.map((agent) => agent.name)).toEqual([
       FLOW_ANALYST_AGENT_NAME,
+      FLOW_TEST_GUIDE_AGENT_NAME,
       SKILL_IMPROVER_AGENT_NAME,
     ]);
   });
@@ -221,12 +229,12 @@ describe('bootstrapProject', () => {
     const first = await bootstrapProject(db(), projectId, { seedsDir: REPO_SEEDS, actor: null });
     expect(first.created).toEqual({
       agents: [...SYSTEM_AGENT_NAMES],
-      skills: ['mejorar-skill', 'analizar-corrida'],
+      skills: ['mejorar-skill', 'analizar-corrida', 'guiar-pruebas'],
     });
     const content = await systemContent(projectId);
     const audit = await auditOf(projectId);
     // Lo que hace el sistema queda sin actor.
-    expect(audit.map((entry) => entry.actorUserId)).toEqual([null, null, null, null]);
+    expect(audit.map((entry) => entry.actorUserId)).toEqual([null, null, null, null, null, null]);
 
     const second = await bootstrapProject(db(), projectId, { seedsDir: REPO_SEEDS, actor: null });
     expect(second.created).toEqual({ agents: [], skills: [] });
@@ -259,10 +267,10 @@ describe('bootstrapProject', () => {
     expect(off.statusCode).toBe(200);
 
     const result = await bootstrapProject(db(), projectId, { seedsDir: REPO_SEEDS, actor: null });
-    // Solo crea lo que falta: el analista y su skill. Ni siquiera la skill del mejorador.
+    // Solo crea lo que falta: el analista, la guía y sus skills. Ni siquiera la skill del mejorador.
     expect(result.created).toEqual({
-      agents: [FLOW_ANALYST_AGENT_NAME],
-      skills: ['analizar-corrida'],
+      agents: [FLOW_ANALYST_AGENT_NAME, FLOW_TEST_GUIDE_AGENT_NAME],
+      skills: ['analizar-corrida', 'guiar-pruebas'],
     });
     const mine = (await systemContent(projectId)).filter(
       (agent) => agent.name === SKILL_IMPROVER_AGENT_NAME,
@@ -290,7 +298,7 @@ describe('bootstrapProject', () => {
     const result = await bootstrapProject(db(), projectId, { seedsDir: REPO_SEEDS, actor: null });
     expect(result.created).toEqual({
       agents: [...SYSTEM_AGENT_NAMES],
-      skills: ['analizar-corrida'],
+      skills: ['analizar-corrida', 'guiar-pruebas'],
     });
     const improver = (await systemContent(projectId)).find(
       (agent) => agent.name === SKILL_IMPROVER_AGENT_NAME,
@@ -312,8 +320,8 @@ describe('bootstrapProject', () => {
     ];
     const mine = (await idsOf(first)).map((row) => row.id);
     const theirs = (await idsOf(second)).map((row) => row.id);
-    expect(mine).toHaveLength(4);
-    expect(theirs).toHaveLength(4);
+    expect(mine).toHaveLength(6);
+    expect(theirs).toHaveLength(6);
     expect(mine.filter((id) => theirs.includes(id))).toEqual([]);
   });
 });
@@ -333,11 +341,14 @@ describe('reactivar un proyecto', () => {
     expect(activated.statusCode, activated.body).toBe(200);
     expect((await systemContent(projectId)).map((agent) => agent.name)).toEqual([
       FLOW_ANALYST_AGENT_NAME,
+      FLOW_TEST_GUIDE_AGENT_NAME,
       SKILL_IMPROVER_AGENT_NAME,
     ]);
     const audit = await auditOf(projectId);
     expect(audit.map((entry) => entry.action)).toEqual([
       'project.activate',
+      'skill.create',
+      'agent.create',
       'skill.create',
       'agent.create',
       'skill.create',
@@ -355,7 +366,7 @@ describe('reactivar un proyecto', () => {
     }
     expect(
       (await auditOf(projectId)).filter((entry) => entry.action.endsWith('.create')),
-    ).toHaveLength(4);
+    ).toHaveLength(6);
   });
 });
 
@@ -375,6 +386,7 @@ describe('al arrancar el servidor', () => {
     ]);
     expect((await systemContent(missing)).map((agent) => agent.name)).toEqual([
       FLOW_ANALYST_AGENT_NAME,
+      FLOW_TEST_GUIDE_AGENT_NAME,
       SKILL_IMPROVER_AGENT_NAME,
     ]);
     expect(await systemContent(inactive)).toEqual([]);
