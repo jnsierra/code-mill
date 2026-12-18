@@ -24,10 +24,10 @@ Recibes la salida del paso `caso` (clave, título) y la del paso `insumos` (qué
 1. `jira-gestor`, uso directo, solo lectura: estado del caso y sus subtareas (clave, título, estado).
 2. `jira-gestor`: `iniciar <CLAVE>` para pasar el caso a la categoría "en curso". Si ya está ahí, nada.
 3. Una subtarea por cada sistema que aplica, **en este orden**: Backend, Web, Móvil. Y una más, al final, si `infra` es `si`. Créalas de una en una, con `jira-gestor` en uso directo:
-   - **Título:** `[Backend] <qué se construye, en pocas palabras>` (o `[Web]`, `[Móvil]`, `[Infra/CI]`).
+   - **Título:** `[2·Desarrollo] [Backend] <qué se construye, en pocas palabras>` (o `[2·Desarrollo] [Web]`, `[2·Desarrollo] [Móvil]`). El de infraestructura es `[3·Después de desarrollar] [Infra/CI] <qué hay que cambiar>`, porque lo hace una persona al final. La etapa va siempre delante y escrita tal cual: es lo que deja ver, desde el caso, qué subtareas son el trabajo de la fábrica y cuáles quedan para una persona.
    - **Descripción (3 a 8 líneas, lenguaje funcional, sin clases ni archivos):** qué se construye en ese sistema y cómo se sabe que está terminado, a partir del plan del sistema. Última línea: `Dificultad: <fácil|media|difícil>. Desarrollo automático de code-mill.`
    - La de `[Infra/CI]`: qué hay que cambiar y la línea `Requiere a una persona: el desarrollo automático no toca infraestructura ni pipelines.` No se inicia.
-   - **Sin duplicar:** si el caso ya tiene una subtarea cuyo título empieza por la misma etiqueta entre corchetes, no crees otra: usa esa clave y no la modifiques.
+   - **Sin duplicar:** si el caso ya tiene una subtarea cuyo título lleva la misma etiqueta de sistema (`[Backend]`, `[Web]`, `[Móvil]`, `[Infra/CI]`), al comienzo o detrás de la etapa (las creadas antes de que hubiera etapas no la traen), no crees otra: usa esa clave y no la modifiques. Las que llevan `[Validar]` o `[Configurar]` son del refinador: no las toques ni las cuentes.
 4. Salida: la clave de cada subtarea en su campo. Para un sistema que no aplica, o si no se pudo crear, el texto `ninguna`. En `notas`, lo que haya fallado; si nada, `Ninguna`.
 
 ## B. Iniciar una subtarea (la salida pide `subtarea` y `estado`, y recibes una sola clave)

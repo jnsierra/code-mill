@@ -23,12 +23,12 @@ El agente no está en `seeds/` porque cita secretos por id (MCP `atlassian`, API
 **Tres veredictos** (`refinar-preguntas`, paso 3), con los mismos criterios que la parte B de `validar-desarrollo`, para que el refinador no apruebe lo que `insumos` va a rechazar:
 
 - **No se puede generar:** contradice una decisión tomada o algo que el producto excluye; necesita una capacidad externa que no existe y que nadie va a crear; o no es un cambio de este repositorio. Responde "no se puede generar" con el porqué y qué tendría que cambiar, deja un comentario en el caso (una sola vez) y para. No hay resumen, así que "publicar" no hace nada.
-- **Se puede, con pendientes:** el resumen "listo para publicar" lleva la sección "Pendientes de una persona", con hasta 5 líneas `[Validar] …` o `[Configurar] …`.
+- **Se puede, con pendientes:** el resumen "listo para publicar" lleva la sección "Pendientes de una persona", con hasta 5 líneas `[Validar] …` o `[Configurar] …` (desde el 16 dic 2026, con la etapa delante).
 - **Se puede:** como antes; la sección dice "Ninguno".
 
 Lo que la persona del hilo puede responder sigue siendo una pregunta.
 
-**Subtareas** (`refinar-spec`, paso 6 de "Escribir en Jira"): solo al "publicar", una por pendiente, hijas del caso, creadas por `jira-gestor` en uso directo. No se inician ni se asignan. El título es el del resumen; si el caso ya tiene una con ese título, no se duplica. Las etiquetas `[Validar]` y `[Configurar]` no chocan con las de `traza-jira` (`[Backend]`, `[Web]`, `[Móvil]`, `[Infra/CI]`). Para cerrar un pendiente: una persona lo resuelve en Jira, vuelve al hilo y republica; las subtareas hechas salen de la lista.
+**Subtareas** (`refinar-spec`, paso 6 de "Escribir en Jira"): solo al "publicar", una por pendiente, hijas del caso, creadas por `jira-gestor` en uso directo. No se inician ni se asignan. El título es el del resumen; si el caso ya tiene una con ese título, no se duplica. Las etiquetas `[Validar]` y `[Configurar]` no chocan con las de `traza-jira` (`[Backend]`, `[Web]`, `[Móvil]`, `[Infra/CI]`). Desde el 16 dic 2026 el título empieza por la etapa (ver "Etapa en el título de las subtareas", al final). Para cerrar un pendiente: una persona lo resuelve en Jira, vuelve al hilo y republica; las subtareas hechas salen de la lista.
 
 **"publicar"** solo vale si el último mensaje del agente en el hilo es el resumen: después de preguntas o de un "no se puede generar", un resumen anterior ya no se publica.
 
@@ -62,3 +62,22 @@ Con un runner real (el motor simulado no ejercita roles ni skills), sobre un cas
 Probado ese día desde Slack con DA-69 (caso 2 de "Cómo verificar", sin la republicación): dos rondas de preguntas, resumen con tres pendientes y, con "publicar", SPEC, descripción, componentes, etiqueta y las subtareas DA-70 a DA-72 con el título del resumen. Costo de las cuatro ejecuciones: US$ 2,80.
 
 **Sin probar:** republicar sin duplicar, un caso sin pendientes, un caso que no se puede generar, y el flujo `desarrollo-jira` sobre un caso con subtareas abiertas (`validar-desarrollo` v3).
+
+### Etapa en el título de las subtareas (16 dic 2026)
+
+En DA-55 quedaron cuatro subtareas (DA-84 `[Configurar]`, DA-85 `[Backend]`, DA-86 `[Móvil]`, DA-87 `[Infra/CI]`) y desde el caso no se distinguía cuál era previa al desarrollo, cuál era el trabajo de la fábrica y cuál quedaba para una persona al final. Desde la tarea padre Jira solo muestra clave, título y estado, así que la etapa va en el título, delante de la etiqueta de siempre (formato elegido por el usuario):
+
+| Título | Quién la crea | Qué es |
+|---|---|---|
+| `[1·Antes de desarrollar] [Validar]` o `[Configurar] …` | `agente-refinador` | Pendiente con `Bloquea: desarrollo`: detiene a la fábrica |
+| `[2·Desarrollo] [Backend]`, `[Web]` o `[Móvil] …` | `dev-jira-subtareas` | El trabajo de la fábrica en ese sistema |
+| `[3·Después de desarrollar] [Validar]` o `[Configurar] …` | `agente-refinador` | Pendiente con `Bloquea: verificación`: lo cierra una persona antes del merge |
+| `[3·Después de desarrollar] [Infra/CI] …` | `dev-jira-subtareas` | Infraestructura o pipelines, de una persona |
+
+Lo que hay que respetar al tocarlo:
+
+- El título es para las personas. Lo que decide si una subtarea frena el desarrollo sigue siendo la línea `Bloquea:` de su descripción (`validar-desarrollo`), y `refinar-spec` la escribe de acuerdo con la etapa.
+- En el resumen de `refinar-preguntas` la etapa reemplaza a la marca " — bloquea el desarrollo" al final de la viñeta.
+- Los títulos son un contrato entre cuatro skills: `refinar-preguntas` (formato del pendiente y lectura de las existentes), `refinar-spec` (título y "sin duplicar"), `validar-desarrollo` (sección "Subtareas del refinador") y `traza-jira` parte A (título y "sin duplicar"). Las cuatro reconocen la etiqueta al comienzo o detrás de la etapa, porque las subtareas anteriores al cambio no la traen y ningún agente renombra una subtarea que ya existe.
+
+Guardado en el panel ese día (versiones en las Notas de cierre de `flujo-desarrollo-jira.md`). **Sin probar** con un caso real: publicar un caso con pendientes de las dos etapas, republicar uno con subtareas del formato anterior sin duplicarlas (DA-55, DA-69) y una corrida del flujo que cree las `[2·Desarrollo]`.

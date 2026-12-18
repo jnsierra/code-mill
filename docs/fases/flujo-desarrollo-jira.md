@@ -361,6 +361,14 @@ Decisión del usuario: SonarQube Community no analiza ramas, así que se mide el
 - **Limpieza de Jira al publicar.** El refinador anuncia en el resumen una sección "Limpieza de Jira" y, solo con "publicar", cierra con un comentario las subtareas que él creó y ya no aplican. **No puede borrar adjuntos**: el conector de Atlassian no ofrece esa operación. Lo avisa al final, claro, para que la persona borre a mano los SPEC anteriores. `validar-desarrollo` toma el `SPEC-<CLAVE>*.md` más reciente por fecha y lo guarda siempre como `SPEC-<CLAVE>.md`, porque Jira renombra con un identificador el adjunto nuevo cuando ya hay uno con ese nombre.
 - Probado con DA-69 (13 dic): publicar cerró DA-72 con comentario; el flujo se detuvo en `insumos` por DA-71, DA-78 y DA-79 (esto fue **antes** del cambio de "no bloquea"); `caso` tomó el SPEC con sufijo. Sin probar: que el flujo siga de `insumos` hacia los pasos de programación con subtareas abiertas que no bloquean.
 
+### Etapa en el título de las subtareas (16 dic 2026) — vivo en el panel, sin probar
+
+Tras DA-55: desde el caso no se distinguían las subtareas previas, las de la fábrica y las posteriores. Ahora el título empieza por la etapa: `[1·Antes de desarrollar]` y `[3·Después de desarrollar]` (pendientes del refinador, y `[Infra/CI]` en la 3) y `[2·Desarrollo]` (`[Backend]`, `[Web]`, `[Móvil]`). El formato, la tabla y lo que hay que respetar están en `agente-refinador.md`, "Etapa en el título de las subtareas". Lo que frena el desarrollo sigue siendo la línea `Bloquea:` de la descripción, no el título.
+
+Guardado en el panel (hnba-digitalapp): `refinar-preguntas` v14, `refinar-spec` v12, `validar-desarrollo` v7 y `traza-jira` v3. La v3 de `traza-jira` se guardó desde el texto vivo más este cambio, **sin** lo de SonarQube, que sigue solo en el repo: por eso el archivo de `seeds/` no es igual a lo vivo, y `guardar-version.py` lo dirá la próxima vez.
+
+Las subtareas que ya existen (DA-70 a DA-72, DA-78 a DA-80, DA-84 a DA-87…) conservan su título: ningún agente renombra una subtarea. Sin probar con un caso real.
+
 ### Queda por limpiar a mano
 
 - Jira: la subtarea **DA-63** (prueba de la fase 0, en DA-62).

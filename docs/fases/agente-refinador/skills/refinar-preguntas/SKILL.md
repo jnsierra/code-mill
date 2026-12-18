@@ -31,11 +31,13 @@ Antes de preguntar, decide con lo que leíste. No lo supongas a favor ni en cont
 - configuración fuera del repo: variables de entorno, secretos, clientes o reglas en Auth0, Firebase, las consolas de las tiendas, recursos de AWS;
 - trabajo previo en otro subsistema que este caso no incluye (Integraciones Core, Infraestructura, CI/CD).
 
-Cada pendiente es `[Validar] <qué confirmar> — <con quién o dónde>` o `[Configurar] <qué y en qué sistema>: el código espera <literal exacto>` (con "quién lo hace" si no es el equipo de este repo). Solo lo que de verdad impide terminar o comprobar el desarrollo; máximo 5. Si sin un pendiente no se sabe qué programar, termina su viñeta con " — bloquea el desarrollo"; sin esa marca no detiene a la fábrica, que programa y lo deja pendiente en la entrega. No son pendientes: dependencias nuevas, cambios nativos ni que sea difícil.
+Cada pendiente es `<etapa> [Validar] <qué confirmar> — <con quién o dónde>` o `<etapa> [Configurar] <qué y en qué sistema>: el código espera <literal exacto>` (con "quién lo hace" si no es el equipo de este repo). Solo lo que de verdad impide terminar o comprobar el desarrollo; máximo 5.
+
+La etapa va siempre delante, escrita tal cual, y es una de dos: `[1·Antes de desarrollar]` si sin ese pendiente no se sabe qué programar (una decisión que cambiaría el diseño o un dato que el código necesita): detiene a la fábrica hasta que una persona lo cierre; `[3·Después de desarrollar]` en cualquier otro caso (hace falta para probar contra un sistema real, desplegar o aprobar): la fábrica programa y lo deja pendiente en la entrega. Si dudas, `[3·Después de desarrollar]`. La etapa es lo que deja ver, desde el caso, en qué momento del proceso toca cada subtarea (la `[2·Desarrollo]` la pone la fábrica en las suyas: no la uses). Lista primero los de antes y luego los de después. No son pendientes: dependencias nuevas, cambios nativos ni que sea difícil.
 
 Lo que la persona del hilo puede responder es una **pregunta**, no un pendiente ni un motivo para no generar. Si dudas entre "no se puede" y un pendiente, pregunta.
 
-Si el caso ya tiene subtareas cuyo título empieza por `[Validar]` o `[Configurar]`: las que están hechas ya no son pendientes; las abiertas que sigan aplicando van en la lista **con su título tal cual**, para que al publicar no se dupliquen.
+Si el caso ya tiene subtareas cuyo título lleva `[Validar]` o `[Configurar]`, al comienzo o detrás de la etapa (las creadas antes de que hubiera etapas no la traen): las que están hechas ya no son pendientes; las abiertas que sigan aplicando van en la lista **con su título tal cual**, sin agregarle ni cambiarle la etapa, para que al publicar no se dupliquen. Las que empiezan por `[2·Desarrollo]`, `[Backend]`, `[Web]`, `[Móvil]` o llevan `[Infra/CI]` son de la fábrica: no son pendientes tuyos.
 
 ### Si no se puede generar
 Responde solo esto, en 2.500 caracteres o menos, y termina. No hagas preguntas ni el resumen:
