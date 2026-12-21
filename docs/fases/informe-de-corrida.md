@@ -1,6 +1,6 @@
 # Informe de una corrida a partir del feedback
 
-Trabajo añadido, fuera de la numeración. Lleva al panel la revisión que hasta ahora se hacía a mano con `docs/mejora-de-flujos.md`.
+Trabajo añadido, fuera de la numeración. Lleva al panel la revisión que hasta ahora se hacía a mano con `docs/guias/mejora-de-flujos.md`.
 
 ## Objetivo
 
@@ -46,7 +46,7 @@ De los artefactos de los pasos quedan fuera el bundle, los videos, lo que pese m
 
 ## Fuera de alcance
 
-Aplicar cambios o crear versiones desde el informe, dar el feedback desde Slack, comprobar solas las predicciones en la corrida siguiente, escribir la bitácora de `docs/mejora-de-flujos.md`, analizar una corrida abierta o una ejecución suelta, y subir el tope de archivos del runner.
+Aplicar cambios o crear versiones desde el informe, dar el feedback desde Slack, comprobar solas las predicciones en la corrida siguiente, escribir la bitácora de `docs/guias/mejora-de-flujos.md`, analizar una corrida abierta o una ejecución suelta, y subir el tope de archivos del runner.
 
 ## Criterio de terminado
 

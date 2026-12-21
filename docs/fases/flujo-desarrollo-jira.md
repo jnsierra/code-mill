@@ -153,7 +153,7 @@ Grabación del branch y video (queda para la fase 24), pull requests, orden din�
 - **Los padres no llevan Figma ni Jira.** El diseño les llega como archivos; así el token de Figma tampoco está en el sandbox que programa.
 - **Un fallo de Jira no detiene el desarrollo:** los pasos de traza devuelven `no-se-pudo` en su salida y el flujo sigue; el cierre lo lista como pendiente.
 - **`maxDurationSeconds` del flujo: 24 h; `maxCostUsd`: 60.**
-- El flujo está asignado a `agente-fabric` desde el 7 dic 2026 (pedido del usuario): `@agente-fabric DA-62` lo lanza. `dev-cara`, el agente de cara de las pruebas por la API, se borró de la base el 9 dic 2026 con sus cuatro corridas (entre ellas `3ba0c7b5`, la de DA-62): de esas corridas queda lo escrito aquí y en `docs/mejora-de-flujos.md`.
+- El flujo está asignado a `agente-fabric` desde el 7 dic 2026 (pedido del usuario): `@agente-fabric DA-62` lo lanza. `dev-cara`, el agente de cara de las pruebas por la API, se borró de la base el 9 dic 2026 con sus cuatro corridas (entre ellas `3ba0c7b5`, la de DA-62): de esas corridas queda lo escrito aquí y en `docs/guias/mejora-de-flujos.md`.
 - Agentes con MCP o API (no van en `seeds/`; roles en `flujo-desarrollo-jira/agentes/`):
 
 | Agente | Motor | Límites | MCP / API | Skills | Bloqueado |
@@ -226,7 +226,7 @@ DA-62 ("Rediseño posición consolidada del aplicativo web"), lanzado por la API
 
 El recorrido de arriba "pasó" y entregó "✅ desarrollo terminado", pero la pantalla no se parecía al diseño. Se revisó la corrida (salidas, artefactos, eventos y lo que quedó en el branch) y se cambió el flujo. **No se volvió a correr:** lo de abajo está guardado y validado, no probado.
 
-La revisión siguiente empieza por las predicciones de esta entrada en la bitácora: [../mejora-de-flujos.md](../mejora-de-flujos.md).
+La revisión siguiente empieza por las predicciones de esta entrada en la bitácora: [../guias/mejora-de-flujos.md](../guias/mejora-de-flujos.md).
 
 **Dónde falló, por orden de peso**
 

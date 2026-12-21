@@ -53,7 +53,7 @@ Dos proyectos con perfiles distintos corren con credenciales distintas (verifica
 - **Runner**: `apps/runner/src/engine-profiles.ts` (calcado de `git-accounts.ts`): carga y valida `RUNNER_ENGINE_PROFILES` al arrancar sin leer ni ejecutar ninguna fuente (archivo normal, 0600, 16 KiB como mucho y fuera de `RUNNER_WORK_DIR` y `RUNNER_EVIDENCE_DIR`; el programa de un `command` debe existir), y `readEngineCredential` la lee en cada ejecución. `runJob`: resuelve el perfil y lee la fuente **antes** de `repos.use` (sin clonar ni crear el sandbox si falla), registra la credencial justo después de crear el sandbox y deja `perfil de IA: <nombre> (<servicio>)` en los eventos. `removeSandbox` llama a `clearSecrets` siempre que el proyecto tenga perfil. `Runner` declara los nombres en cada reclamo. Con `RUNNER_DRIVER=fake` también se cargan y se declaran.
 - **401**: `looksLikeAuthFailure` mira el error del motor y lo último de su salida de error; con credencial de perfil, la ejecución falla con `engineAuthFailureMessage` (perfil y servicio, sin el texto del motor, que queda en los eventos).
 - **Panel**: campo «Perfil de IA del runner» en el formulario de proyectos (era opcional; salió trivial copiando el de la cuenta de git). No se abrió en un navegador.
-- **Documentación**: regla 5 y un párrafo en «Sandbox y motores» de `CLAUDE.md`; sección «Perfiles de IA por proyecto», regla 5, el reclamo, el dato del proyecto y «Límites conocidos» en `docs/arquitectura.md`; `.env.example`; y la guía nueva `docs/perfiles-ia.md` (configurar, qué credencial sirve, renovar una que caduca, qué se ve ante un 401 y ante cada fallo, comprobar que no queda nada).
+- **Documentación**: regla 5 y un párrafo en «Sandbox y motores» de `CLAUDE.md`; sección «Perfiles de IA por proyecto», regla 5, el reclamo, el dato del proyecto y «Límites conocidos» en `docs/arquitectura.md`; `.env.example`; y la guía nueva `docs/guias/perfiles-ia.md` (configurar, qué credencial sirve, renovar una que caduca, qué se ve ante un 401 y ante cada fallo, comprobar que no queda nada).
 
 ### Regla 5
 
@@ -80,7 +80,7 @@ El cambio a la regla 5 estaba previsto en la fase y no la relaja en silencio: se
 7. **El 401 es una heurística** (`looksLikeAuthFailure`) y solo decide el mensaje, nunca si la ejecución falló. Límite conocido: mira el error del motor y los últimos 4.000 caracteres de su salida de error, así que una ejecución con credencial de perfil que falla por otra causa pero dejó un «401» o un «unauthorized» en esa salida (el de una API que llamó el agente, por ejemplo) sale con el mensaje del perfil en `runs.error`; el texto del motor sigue en los eventos. No se añadieron grabaciones a `packages/engines/src/fixtures/` (son salidas reales): los patrones salen de los textos conocidos de cada motor y de lo que anotó la M0 (`api_key_not_supported`).
 8. **La credencial se lee antes de crear el sandbox** y se registra después. Así un perfil roto no cuesta un sandbox; a cambio el valor está en memoria del runner durante la creación.
 9. **`ENGINE_PROFILE_PATTERN` vive en `core/src/enums.ts`**, no en `api.ts` junto a `GIT_ACCOUNT_PATTERN`: `runner-protocol.ts` lo necesita y `api.ts` ya depende de él indirectamente (ciclo de importación).
-10. **`docs/perfiles-ia.md`** es un archivo nuevo: la fase pedía documentar la renovación y el 401 y no había una guía del host donde ponerlo.
+10. **`docs/guias/perfiles-ia.md`** es un archivo nuevo: la fase pedía documentar la renovación y el 401 y no había una guía del host donde ponerlo.
 
 ### Pendiente con el usuario
 
@@ -91,7 +91,7 @@ Nada de esto se hizo. Hace falta `sbx` real, credenciales reales y permiso para 
    - un control negativo por motor: con una credencial inventada el motor falla y el error debe nombrar el perfil. **Si falla con el texto del motor, hay que ampliar `looksLikeAuthFailure`** con el texto real del 401 de ese motor.
 2. **Dos credenciales distintas**: `SBX_TEST_ENGINE_PROFILES=/ruta/perfiles.json SBX_TEST_ENGINE_PROFILE_A=… SBX_TEST_ENGINE_PROFILE_B=… pnpm test:sbx` (y `SBX_TEST_ENGINE_PROFILE_CODEX=…` para Codex). Qué cuenta respondió se comprueba fuera, por el consumo en cada cuenta: es el criterio de terminado.
 3. **`claude setup-token`** como credencial `anthropic` de un perfil.
-4. **Una API key real de OpenAI** (`sk-…`) como credencial `openai`: la M0 cree que no sirve. Según salga, corregir «Qué credencial sirve» en `docs/perfiles-ia.md`.
+4. **Una API key real de OpenAI** (`sk-…`) como credencial `openai`: la M0 cree que no sirve. Según salga, corregir «Qué credencial sirve» en `docs/guias/perfiles-ia.md`.
 5. **Refresco de una fuente `command`**: que un programa que cambia de valor entre dos ejecuciones dé a cada una el suyo (con el driver falso se probó la lectura por ejecución de un archivo; con `sbx` real, no). No se prueba el refresco a mitad de una ejecución: el diseño no lo hace.
 6. **Caducidad real**: dejar caducar (o revocar) una credencial de suscripción y ver el mensaje.
 7. **Recorrido a mano** con un runner real: un proyecto con perfil y otro sin él; cancelar **mientras el sandbox se prepara** y reiniciar `app` a mitad de una ejecución (los dos casos que `CLAUDE.md` pide repetir tras tocar el ciclo de una ejecución), y comprobar con `sbx secret ls` que no queda ningún secreto `cm-`. Buscar después el valor en la base y en los registros.

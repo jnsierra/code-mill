@@ -66,7 +66,7 @@ Funciona con Claude y Codex.
 5. `runner` (`job.ts`): registrar antes del motor, borrar en la misma limpieza que elimina el
    sandbox (antes de informar el final) y barrer al arrancar los que dejó un runner muerto.
 6. `web`: editor en la versión del agente, vista previa y diff; claro y oscuro.
-7. Documentación: `arquitectura.md` (regla 5), `CLAUDE.md`, `proyectos-con-agentes.md`.
+7. Documentación: `arquitectura.md` (regla 5), `CLAUDE.md`, `docs/guias/proyectos-con-agentes.md`.
 8. Migrar el refinador: API `figma` y parámetro `sitio_jira`; quitar el sitio del rol y de las
    skills; borrar el secreto global de `sbx`.
 

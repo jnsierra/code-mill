@@ -6,7 +6,7 @@ Que toda referencia entre agentes, skills, flujos y secretos se resuelva y valid
 
 ## Requisitos previos
 
-M2. Leer `CLAUDE.md` (Proyectos y skills, Agentes y secretos, Runner y cola, Flujos, Slack) y `docs/alta-de-agente.md`.
+M2. Leer `CLAUDE.md` (Proyectos y skills, Agentes y secretos, Runner y cola, Flujos, Slack) y `docs/guias/alta-de-agente.md`.
 
 ## Tareas
 
@@ -111,7 +111,7 @@ Todas leen por id algo cuyo dueño ya se comprobó, o son globales a propósito:
 
 **M6**
 - Clonar un agente, una skill, un flujo o un secreto entre proyectos: sigue sin existir. Es también la respuesta a «una skill o un secreto que dos proyectos quieren compartir»: hoy cada uno tiene el suyo (no apareció ningún caso que obligara a decidirlo en esta fase).
-- **Los mismos tokens de Slack en agentes de dos proyectos.** Nada lo impide: cada proyecto guarda sus secretos, y el mismo par de tokens se puede pegar en los dos (tienta al crear el agente de cara de `hnba-digitalapp` reutilizando una app que ya existe). Habría dos listeners de una misma app de Slack, uno por agente, y lo que cada uno recibe decide si la mención se atiende o se contesta «este canal es de un proyecto distinto del mío». No se comprobó cómo reparte Slack los eventos entre dos conexiones de la misma app. Hasta decidirlo: **una app de Slack por agente**, como dice `docs/alta-de-agente.md`. Si se quiere impedir, se puede comparar la huella de los tokens al sincronizar los listeners.
+- **Los mismos tokens de Slack en agentes de dos proyectos.** Nada lo impide: cada proyecto guarda sus secretos, y el mismo par de tokens se puede pegar en los dos (tienta al crear el agente de cara de `hnba-digitalapp` reutilizando una app que ya existe). Habría dos listeners de una misma app de Slack, uno por agente, y lo que cada uno recibe decide si la mención se atiende o se contesta «este canal es de un proyecto distinto del mío». No se comprobó cómo reparte Slack los eventos entre dos conexiones de la misma app. Hasta decidirlo: **una app de Slack por agente**, como dice `docs/guias/alta-de-agente.md`. Si se quiere impedir, se puede comparar la huella de los tokens al sincronizar los listeners.
 - Un proyecto **inactivo** que se reactiva no recibe sus agentes de sistema hasta el siguiente arranque (el bootstrap corre al crear y al arrancar, no al activar). Si molesta, llamarlo en `PATCH /api/projects/:id` cuando `active` pasa a `true`.
 - Un agente de sistema renombrado deja de encontrarse por su nombre, y el siguiente arranque crea otro con el nombre original. Es coherente con «se buscan por nombre», pero conviene decirlo en la documentación de administración.
 - Prueba manual con dos proyectos: el recorrido con `RUNNER_DRIVER=fake` y menciones reales en dos canales (aquí solo con el Slack de mentira de las pruebas).

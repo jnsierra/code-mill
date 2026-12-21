@@ -56,7 +56,7 @@ Una entrada por revisión, la más reciente arriba. El detalle largo va en el do
 
 ### 1. `desarrollo-jira` · DA-62 · 8 dic 2026
 
-- **Corrida:** `3ba0c7b5` (flujo v3, 7 dic 2026, 50 min, US$ 7,56). Detalle: [fases/flujo-desarrollo-jira.md](fases/flujo-desarrollo-jira.md), "Revisión tras DA-62".
+- **Corrida:** `3ba0c7b5` (flujo v3, 7 dic 2026, 50 min, US$ 7,56). Detalle: [fases/flujo-desarrollo-jira.md](../fases/flujo-desarrollo-jira.md), "Revisión tras DA-62".
 - **Síntoma:** terminó como "✅ desarrollo terminado" y la pantalla no se parecía al Figma (cabecera y menú claros, sin íconos, sin fondo de marca, sin panel de movimientos).
 - **Causa:** el design system del proyecto le ganó al Figma sin que nadie hubiera dicho quién manda; quien programó descartó cada elemento citando una regla del proyecto.
 - **Agravó:** nadie comprobaba el parecido (el revisor no abrió las imágenes y su rol aceptaba lo "pendiente"); `terminado: no` no lo leía nadie; la entrega decía "terminado" siempre; el diseño llegaba como un resumen de 2 KB y dos imágenes pequeñas.

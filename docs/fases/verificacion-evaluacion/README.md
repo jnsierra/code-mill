@@ -3,7 +3,7 @@
 Dos requerimientos que salieron de revisar cómo trabajan las fábricas internas más citadas (Stripe, Spotify, Ramp): lo que las distingue no es el modelo, es cómo comprueban el trabajo.
 
 1. **Verificación.** Hoy lo único que juzga el trabajo de un agente es otro agente (el paso Revisión), y ya hubo un flujo que terminó "aprobado" sin hacer lo pedido. La fábrica pasa a ejecutar las pruebas del proyecto y a leer el CI antes de decir "terminado".
-2. **Banco de casos.** Saber si una versión nueva de un flujo o de un agente es mejor es manual (bitácora de [`../../mejora-de-flujos.md`](../../mejora-de-flujos.md)). Las corridas reales se guardan como casos y una configuración nueva se compara contra la vigente.
+2. **Banco de casos.** Saber si una versión nueva de un flujo o de un agente es mejor es manual (bitácora de [`../../guias/mejora-de-flujos.md`](../../guias/mejora-de-flujos.md)). Las corridas reales se guardan como casos y una configuración nueva se compara contra la vigente.
 
 El segundo va después porque usa la señal del primero.
 

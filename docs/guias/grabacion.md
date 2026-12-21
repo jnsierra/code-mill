@@ -2,7 +2,7 @@
 
 Un paso **Grabación** de un flujo corre en el Mac del runner una prueba de Maestro que ya existe en el repo del proyecto y entrega el video y unos pantallazos como archivos del paso. Graba el **branch base** (`source: base`, desde la fase 20) o el **branch que escribió un agente** (`source: branch`, desde la fase 21).
 
-El diseño está en «Grabación en el host» de [`arquitectura.md`](arquitectura.md). Esta guía dice cómo preparar el Mac y cómo escribir la receta.
+El diseño está en «Grabación en el host» de [`arquitectura.md`](../arquitectura.md). Esta guía dice cómo preparar el Mac y cómo escribir la receta.
 
 ## Qué corre en el host (regla 10)
 
@@ -188,7 +188,7 @@ El servidor del bundle responde `/status` con `packager-status:running` y la car
 
 Si el runner tiene `RUNNER_EVIDENCE_DIR` (ruta absoluta de una carpeta que exista), cada grabación que **pasa** deja una copia del video y los pantallazos que subió en `<raíz>/<proyecto>/<prueba>/<commit>/`, con `evidencia.json` (prueba, commit grabado, origen `base` o `branch`, branch, fecha e id de la ejecución). Nunca copia los videos de `excludeVideos` ni nada del archivo de credenciales; si la prueba falla, no copia nada. La copia es atómica y, si falla, la grabación vale igual con un aviso en su log. Se conservan las 5 más recientes del runner por prueba y por origen.
 
-Un paso Agente con `"evidence": true` recibe la carpeta de su proyecto, de solo lectura, en `/home/agent/evidencias`: así un agente verificador puede entregar un video ya grabado en vez de grabar otra vez. Solo vale un video cuyo commit sea el actual del branch base. Diseño, ejemplo de flujo y prueba manual: [`fases/evidencias.md`](fases/evidencias.md).
+Un paso Agente con `"evidence": true` recibe la carpeta de su proyecto, de solo lectura, en `/home/agent/evidencias`: así un agente verificador puede entregar un video ya grabado en vez de grabar otra vez. Solo vale un video cuyo commit sea el actual del branch base. Diseño, ejemplo de flujo y prueba manual: [`fases/evidencias.md`](../fases/evidencias.md).
 
 ### Agregar un video a mano
 

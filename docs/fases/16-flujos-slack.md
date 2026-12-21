@@ -19,7 +19,7 @@ De la fase 15 (leer sus notas de cierre): `createFlowRun` está en `apps/server/
 - [x] Paso Entrega, variantes texto y nombre de branch. El texto puede incluir campos de salidas anteriores, insertados como dato.
 - [x] Aviso en el hilo cuando un paso falla, con el nombre del paso.
 - [x] Comprobar que Slack sigue entregando cada mención dos veces y se crea un solo flujo.
-- [x] Actualizar `docs/alta-de-agente.md`: asignar un flujo y cómo se comporta el hilo.
+- [x] Actualizar `docs/guias/alta-de-agente.md`: asignar un flujo y cómo se comporta el hilo.
 
 ## Fuera de alcance
 
@@ -55,7 +55,7 @@ Pruebas en `apps/server/src/slack.test.ts` con el Slack de mentira. Prueba manua
   - `slack/notifier.ts`: `reportFlowSteps`, `reportFinishedFlowRuns` y `reportToSlack`, que es lo que ahora llama el sondeo de `SlackManager`. `reportFinishedRuns` ya no mira las ejecuciones de los pasos.
 - **Panel**: solo dos textos (pantalla del agente y lista de flujos) que decían que Slack todavía lanzaba ejecuciones sueltas. La vista del flujo ya muestra la salida de un paso Entrega (lo entregado) sin cambios.
 - **Pruebas nuevas**: 16 en `apps/server/src/slack.test.ts` ("flujos desde Slack") y 3 en `packages/core/src/flows.test.ts` (`renderFlowText`). Se ajustaron dos que daban por hecho que una Entrega no se ejecutaba.
-- `docs/arquitectura.md` ("Slack en la 0.1", modelo de datos, tipos de paso, reglas), `docs/alta-de-agente.md` y `CLAUDE.md` quedaron actualizados.
+- `docs/arquitectura.md` ("Slack en la 0.1", modelo de datos, tipos de paso, reglas), `docs/guias/alta-de-agente.md` y `CLAUDE.md` quedaron actualizados.
 
 ### Cómo se cubrió el criterio de terminado
 

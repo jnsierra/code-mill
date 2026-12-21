@@ -1,8 +1,8 @@
 # Perfiles de IA por proyecto
 
-Para quien administra el host de un runner. Un perfil de IA hace que las ejecuciones de un proyecto corran con una suscripción de Claude y de Codex distinta del login global de `sbx`. El diseño está en [`arquitectura.md`](arquitectura.md#perfiles-de-ia-por-proyecto) y lo medido con `sbx`, en [`fases/multi-proyecto/M0-viabilidad.md`](fases/multi-proyecto/M0-viabilidad.md).
+Para quien administra el host de un runner. Un perfil de IA hace que las ejecuciones de un proyecto corran con una suscripción de Claude y de Codex distinta del login global de `sbx`. El diseño está en [`arquitectura.md`](../arquitectura.md#perfiles-de-ia-por-proyecto) y lo medido con `sbx`, en [`fases/multi-proyecto/M0-viabilidad.md`](../fases/multi-proyecto/M0-viabilidad.md).
 
-> **Estado (11 dic 2026):** el código está terminado y probado con el driver falso. Falta la prueba con `sbx` y credenciales reales; lo pendiente está en [`fases/multi-proyecto/M4-perfiles-ia.md`](fases/multi-proyecto/M4-perfiles-ia.md). Hasta entonces, lo que esta guía dice de qué credencial sirve sale de la M0.
+> **Estado (11 dic 2026):** el código está terminado y probado con el driver falso. Falta la prueba con `sbx` y credenciales reales; lo pendiente está en [`fases/multi-proyecto/M4-perfiles-ia.md`](../fases/multi-proyecto/M4-perfiles-ia.md). Hasta entonces, lo que esta guía dice de qué credencial sirve sale de la M0.
 
 ## Qué vive dónde
 

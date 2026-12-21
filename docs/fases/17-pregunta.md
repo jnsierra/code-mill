@@ -56,7 +56,7 @@ Pruebas con el Slack de mentira: botón, texto, usuario no permitido, doble puls
   - `routes/flow-runs.ts`: los dos campos nuevos en la vista de un paso. No hay rutas nuevas.
 - **Panel**: en la vista del flujo, un paso Pregunta muestra la pregunta, las opciones, lo que queda mientras espera, qué pasa si nadie responde, y la respuesta con quién la dio y cómo. La bitácora muestra hasta cuándo espera y la respuesta. El asistente de Slack del agente dice que hay que volver a pegar el manifiesto.
 - **Pruebas nuevas**: 28 en `apps/server/src/slack.test.ts` ("preguntas con botones" y una del gestor de listeners), 4 en `packages/core/src/flow-runs-api.test.ts` (nuevo) y 4 en `apps/web/src/App.test.tsx`. Se ajustaron dos de `core` (el manifiesto y la lista de lo que el motor no ejecuta).
-- `docs/arquitectura.md` (modelo de datos, Pregunta, estados, "Slack en la 0.1", reglas), `docs/alta-de-agente.md` y `CLAUDE.md` quedaron actualizados.
+- `docs/arquitectura.md` (modelo de datos, Pregunta, estados, "Slack en la 0.1", reglas), `docs/guias/alta-de-agente.md` y `CLAUDE.md` quedaron actualizados.
 
 ### Cómo se cubrió el criterio de terminado
 

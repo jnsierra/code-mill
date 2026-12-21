@@ -24,7 +24,7 @@ Que cada versión de un agente declare servidores MCP **remotos** (http o sse) y
 4. Motores: `--mcp-config=<archivo>` junto a `--strict-mcp-config`; bloqueos `mcp__…` en `--disallowedTools`.
 5. Runner: revalida, escribe el archivo con permisos 0600, lo copia al sandbox y no lo registra.
 6. Panel: editor en la versión del agente, vista previa y diff.
-7. Documentación: `arquitectura.md` (reglas 5 y 9, adaptadores), `proyectos-con-agentes.md`, `CLAUDE.md`.
+7. Documentación: `arquitectura.md` (reglas 5 y 9, adaptadores), `docs/guias/proyectos-con-agentes.md`, `CLAUDE.md`.
 
 ## Fuera de alcance
 

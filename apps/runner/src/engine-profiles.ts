@@ -263,7 +263,7 @@ export function engineAuthFailureMessage(
   profile: string,
   service: EngineCredentialService,
 ): string {
-  return `El motor rechazó la credencial del perfil de IA «${profile}» (${service}): puede haber caducado o no servir para este motor. Renueva la fuente de ese perfil en el host del runner (RUNNER_ENGINE_PROFILES; ver docs/perfiles-ia.md) y vuelve a lanzar. El detalle que dio el motor está en los eventos de la ejecución.`;
+  return `El motor rechazó la credencial del perfil de IA «${profile}» (${service}): puede haber caducado o no servir para este motor. Renueva la fuente de ese perfil en el host del runner (RUNNER_ENGINE_PROFILES; ver docs/guias/perfiles-ia.md) y vuelve a lanzar. El detalle que dio el motor está en los eventos de la ejecución.`;
 }
 
 /** Quita los saltos de línea del final (un archivo o un programa suelen terminar con uno). */

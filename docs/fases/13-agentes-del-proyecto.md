@@ -16,7 +16,7 @@ Fase 12 (para que el trabajo quede en un branch). Acceso de solo lectura al proy
 - [x] Comprobar que los hooks del proyecto se ejecutan dentro del sandbox y con qué herramientas cuentan; instalar lo que falte o documentar el límite.
 - [x] Comprobar qué ve el agente del proyecto cuando le falta un MCP (Jira, Figma) y redactar la instrucción del padre para trabajar sin ellos.
 - [x] Escribir uno o dos agentes padre de ejemplo (prompt de rol y skills) y guardarlos en `seeds/`.
-- [x] Guía `docs/proyectos-con-agentes.md`: cómo escribir un agente padre, qué tipos de skill se pueden invocar, y el aviso de que registrar un proyecto es confiar en su contenido. Poner ese aviso también en la pantalla Proyectos.
+- [x] Guía `docs/guias/proyectos-con-agentes.md`: cómo escribir un agente padre, qué tipos de skill se pueden invocar, y el aviso de que registrar un proyecto es confiar en su contenido. Poner ese aviso también en la pantalla Proyectos.
 - [x] Si algo de lo probado contradice el diseño, actualizar `docs/arquitectura.md` y las fases afectadas.
 
 ## Fuera de alcance
@@ -62,7 +62,7 @@ Fueron 10 ejecuciones con motor (9 con Claude `sonnet`, unos 4 USD en total; 1 c
 
 - **`seeds/skills/preparar-node`**: `SKILL.md` y `scripts/instalar-node.sh`. Instala Node en `~/.local/node` y enlaza `node`, `npm`, `yarn` y `pnpm` en `~/.local/bin`.
 - **`seeds/agents/padre-desarrollo`** y **`seeds/agents/padre-orquestador-web`**, los dos con Claude `sonnet` y la skill `preparar-node`.
-- **`docs/proyectos-con-agentes.md`**: la guía.
+- **`docs/guias/proyectos-con-agentes.md`**: la guía.
 - **Panel**: aviso de confianza en la lista de Proyectos y en "Nuevo proyecto" (`TrustNotice` en `ProjectsPage.tsx`, clase `.notice.block`).
 - **Adaptadores** (`packages/engines`): los dos motores arrancan sin servidores MCP, y el primer evento de Claude lleva `mcpServers`.
 - **Pruebas nuevas**: los seeds cumplen las reglas del panel y cargan con su script adjunto (`packages/db/src/seed.test.ts`); la barra solo la puede poner el prompt de rol (`packages/core/src/prompt.test.ts`); los comandos de los motores y `mcpServers` (`packages/engines/src/engines.test.ts`); el aviso del panel (`apps/web/src/App.test.tsx`); y `pnpm test:sbx` exige que Claude arranque con cero servidores MCP.
