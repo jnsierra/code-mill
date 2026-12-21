@@ -36,7 +36,7 @@ Si `lsmod` no muestra nada: `sudo apt install -y cpu-checker && sudo kvm-ok`.
 - **Hay KVM**: sigue toda la guía.
 - **No hay KVM** (lo normal en un WorkSpace o en una instancia EC2 que no sea bare metal ni tenga virtualización anidada): sigue los pasos 2 a 5 y después lee «Sin KVM».
 
-Con el repo ya clonado y la skill copiada (paso 3), `.claude/skills/montar-ubuntu/scripts/comprobar-host.sh` hace estas comprobaciones y las de los pasos siguientes, sin cambiar nada.
+Con el repo ya clonado (paso 3), `.claude/skills/montar-ubuntu/scripts/comprobar-host.sh` hace estas comprobaciones y las de los pasos siguientes, sin cambiar nada.
 
 ## Paso 2. Instalar las herramientas
 
@@ -78,14 +78,7 @@ pnpm install
 
 El remoto es privado: el equipo necesita una llave SSH (o credenciales https) con acceso de lectura.
 
-**La skill no viene con el clon.** La carpeta `.claude/` no está en git (está excluida en el equipo donde se desarrolla), así que `/montar-ubuntu` y sus scripts hay que copiarlos a mano desde ese equipo:
-
-```sh
-# En el Mac, desde la raíz del repo:
-scp -r .claude/skills/montar-ubuntu <usuario>@<ubuntu>:code-mill/.claude/skills/
-```
-
-(antes, en el Ubuntu: `mkdir -p ~/code-mill/.claude/skills`). Sin la skill, la guía se sigue a mano igual.
+La skill `/montar-ubuntu` viene con el clon: `.claude/skills/montar-ubuntu/` está versionada (el resto de `.claude/` no). La carpeta puede llamarse distinto de `~/code-mill` según el remoto que se clone; donde la guía dice `~/code-mill`, es la raíz del repo.
 
 ## Paso 4. Configurar `.env`
 

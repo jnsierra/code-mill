@@ -14,7 +14,7 @@ Revisado contra el historial de git el 21 dic 2026 (73 commits, hasta `5396ab3`)
 | Sistema visual del panel, claro y oscuro | [sistema-visual-del-panel.md](sistema-visual-del-panel.md) | Terminado |
 | Alta de un agente en Slack sin código | [`../guias/alta-de-agente.md`](../guias/alta-de-agente.md) | Terminado |
 | Despliegue en el Linux de destino (fase 11) | [`../fases/11-linux-aws.md`](../fases/11-linux-aws.md) | Aplazado |
-| Guía y skill para montar code-mill en un Ubuntu (un solo equipo, sin TLS) | [`../guias/montar-en-ubuntu.md`](../guias/montar-en-ubuntu.md), skill `.claude/skills/montar-ubuntu/` | Escrita (21 dic 2026); sin probar en Ubuntu |
+| Guía y skill para montar code-mill en un Ubuntu (un solo equipo, sin TLS) | [`../guias/montar-en-ubuntu.md`](../guias/montar-en-ubuntu.md), skill `.claude/skills/montar-ubuntu/` (versionada) | Escrita (21 dic 2026); sin probar en Ubuntu |
 
 ## Versión 0.1: flujos que encadenan agentes
 
