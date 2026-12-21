@@ -10,6 +10,7 @@ Todo el contexto del proyecto está en esta carpeta. Antes de hacer un cambio o 
 | Cómo está construida la fábrica y qué reglas no se rompen | [`arquitectura.md`](arquitectura.md) y `CLAUDE.md` (raíz del repo) |
 | Qué fase sigue y en qué estado quedó cada una | [`fases/README.md`](fases/README.md) |
 | Cómo se usa o se configura algo en el host o en el panel | [`guias/`](guias/) |
+| Cómo se monta code-mill en un Ubuntu | [`guias/montar-en-ubuntu.md`](guias/montar-en-ubuntu.md) (skill `/montar-ubuntu`) |
 | Qué se revisó de seguridad y qué quedó pendiente | [`revisiones/`](revisiones/) |
 | Qué hace falta en AWS para el runner en Mac o el despliegue | [`infra/`](infra/) |
 
@@ -19,7 +20,7 @@ Todo el contexto del proyecto está en esta carpeta. Antes de hacer un cambio o 
 |---|---|
 | [`requerimientos/`](requerimientos/) | El catálogo: una fila por requerimiento con su documento y su estado. Aquí viven además los documentos de los requerimientos que no tienen una fase propia |
 | [`fases/`](fases/) | El plan de trabajo por fases: objetivo, tareas, criterio de terminado y notas de cierre de cada una. La mayoría de los requerimientos están descritos aquí |
-| [`guias/`](guias/) | Guías de uso: alta de un agente en Slack, grabación, perfiles de IA, proyectos con agentes propios y mejora de flujos |
+| [`guias/`](guias/) | Guías de uso: alta de un agente en Slack, grabación, perfiles de IA, proyectos con agentes propios, mejora de flujos y montaje en Ubuntu |
 | [`revisiones/`](revisiones/) | Revisiones de seguridad, con fecha |
 | [`infra/`](infra/) | Infraestructura en AWS. Los identificadores de la cuenta no están en los documentos: van en `.env.aws` |
 | [`arquitectura.md`](arquitectura.md), `arquitectura.drawio` | El diseño completo |

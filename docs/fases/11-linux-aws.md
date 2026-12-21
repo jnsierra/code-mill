@@ -1,6 +1,8 @@
 # Fase 11. Linux/AWS
 
 > **Aplazada.** Queda fuera de la versión 0.1. Se retoma después de la fase 24.
+>
+> Desde el 21 dic 2026 hay una guía para montar code-mill en un Ubuntu tal como está hoy (un solo equipo, panel solo en `localhost`, sin TLS): [`../guias/montar-en-ubuntu.md`](../guias/montar-en-ubuntu.md), con la skill `/montar-ubuntu`. No cierra ninguna tarea de esta fase y no se ha probado en Ubuntu; lo que se descubra al recorrerla se anota allí y aquí.
 
 ## Objetivo
 
