@@ -125,10 +125,23 @@ Docker arranca solo con el sistema y los dos servicios tienen `restart: unless-s
 ```sh
 sbx login                          # abre el navegador para entrar a Docker
 sbx policy init deny-all           # el runner no arranca si la base no es denegar todo
-sbx secret set anthropic           # credencial de Claude; la pide por teclado
-sbx secret set openai              # credencial de Codex
-sbx secret ls                      # deben verse anthropic y openai
 ```
+
+Credenciales de los motores, con las **suscripciones** de Claude y de ChatGPT (login OAuth, como en el Mac; el procedimiento de origen está en «Host del runner» de [`../arquitectura.md`](../arquitectura.md)):
+
+```sh
+# Claude: necesita terminal interactiva.
+sbx run --name prueba              # abre Claude Code dentro de un sandbox
+# dentro: /login, completar el flujo en el navegador, /exit
+sbx rm prueba
+
+# Codex:
+sbx secret set openai --oauth      # abre el navegador; expira si no se completa en unos minutos
+
+sbx secret ls                      # (global) service anthropic y openai, los dos «oauth configured»
+```
+
+Los dos flujos abren un navegador: en un WorkSpace con escritorio se completan ahí mismo. En un equipo sin navegador no se ha probado; la alternativa es una clave o un token por teclado (`sbx secret set anthropic`, `sbx secret set openai`), que para Codex con una API key de plataforma tampoco está probada.
 
 - Sin navegador: `sbx login --username <id de Docker> --password-stdin`, con un token de acceso personal de Docker (alcance de lectura) por la entrada estándar.
 - **Dónde quedan las credenciales.** Con escritorio, en el llavero (GNOME Keyring o KDE Wallet). Sin un servicio de llavero en marcha, en un archivo bajo `~/.config/com.docker.sandboxes`, protegido solo por permisos: cualquier proceso de ese usuario puede leerlo. Usa un usuario dedicado para el runner.

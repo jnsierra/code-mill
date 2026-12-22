@@ -81,7 +81,7 @@ if tiene sbx; then
   for servicio in anthropic openai; do
     case " $servicios " in
       *" $servicio "*) ok "credencial de $servicio" ;;
-      *) falta "credencial de $servicio: sbx secret set $servicio" ;;
+      *) falta "credencial de $servicio: falta el login (guía, paso 6)" ;;
     esac
   done
 elif [ "$KVM" = 1 ]; then

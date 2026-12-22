@@ -63,9 +63,11 @@ Estos comandos piden datos por teclado; los corre la persona:
 ```sh
 sbx login
 sbx policy init deny-all
-sbx secret set anthropic
-sbx secret set openai
+sbx run --name prueba            # Claude: dentro, /login, completar el flujo y /exit; después sbx rm prueba
+sbx secret set openai --oauth    # Codex: abre el navegador
 ```
+
+Es el login OAuth de las suscripciones de Claude y de ChatGPT, el mismo del Mac. No lo cambies por `sbx secret set anthropic` con una clave salvo que la persona lo pida.
 
 Comprueba con el diagnóstico, no con `sbx secret ls` a la vista.
 
